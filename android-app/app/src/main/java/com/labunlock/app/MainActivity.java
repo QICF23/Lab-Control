@@ -1,0 +1,2615 @@
+package com.labunlock.app;
+
+import android.animation.ObjectAnimator;
+import android.Manifest;
+import android.app.Activity;
+import android.content.pm.PackageManager;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.CancellationSignal;
+import android.view.WindowInsets;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.widget.ProgressBar;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.DhcpInfo;
+import android.net.wifi.WifiManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ReplacementSpan;
+import android.view.Gravity;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.animation.LinearInterpolator;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.Socket;
+import java.net.URL;
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import android.content.res.Configuration;
+import android.graphics.drawable.RippleDrawable;
+import android.os.Build;
+import android.util.Base64;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.view.MotionEvent;
+import android.widget.HorizontalScrollView;
+import java.security.KeyStore;
+import java.text.SimpleDateFormat;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import java.util.HashMap;
+import java.util.Map;
+import android.app.Notification;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.view.HapticFeedbackConstants;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+
+public class MainActivity extends Activity {
+
+    int BG, SURFACE, INK, MUTED, LINE, ACCENT, ACCENT_SOFT, NEUTRAL_SOFT,
+            OK, OK_SOFT, BAD, BAD_SOFT, WARN, WARN_SOFT, FIELD_BG, FIELD_BORDER;
+    int TOUCH, ROW, SMALL; // tap-target sizes, set once density is known
+    static final String TOKEN_KEY_ALIAS = "labunlock_token_key";
+    int filterStatus = 0;          // 0 all, 1 online, 2 offline
+    String filterGroup = null;     // null = all groups
+    boolean selectMode = false;
+    final Set<Pc> selected = new HashSet<Pc>();
+    static final int PORT = 8765;
+
+    static class Job {
+        final String action;
+        volatile boolean cancelled = false;
+        volatile HttpURLConnection conn;
+        Job(String action) { this.action = action; }
+    }
+
+    static class Pc {
+        String name, ip, mac = "", msg = "", group = "";
+        int status = 0; // 0 unknown, 1 on, 2 off, 4 wrong token (3 is shown while a job runs)
+        long lastSeen = 0;
+        Boolean locked = null; // null = unknown (off, or an older agent that doesn't report it)
+        volatile Job job;  // non-null while an action is running on this PC
+        Pc(String name, String ip, String mac) { this.name = name; this.ip = ip; this.mac = mac; }
+    }
+
+    static class Result {
+        boolean reachable, ok, authFail;
+        String message = "", pcName = "", mac = "";
+        Boolean locked = null;
+    }
+
+    final List<Pc> pcs = new java.util.concurrent.CopyOnWriteArrayList<Pc>();
+    final ExecutorService pool = Executors.newCachedThreadPool();
+    final Handler ui = new Handler(Looper.getMainLooper());
+    SharedPreferences prefs;
+    boolean sessionUnlocked = false;
+    LinearLayout listLayout;
+    TextView statsView;
+    ImageButton refreshBtn; // kept only so the (unused) spin helpers below still compile
+    ImageButton themeBtn;
+    ObjectAnimator refreshAnim;
+    final AtomicInteger refreshPending = new AtomicInteger(0);
+    WifiManager.MulticastLock multicastLock;
+    volatile boolean flowRunning = false, discovering = false;
+
+    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    GradientDrawable rounded(int color, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        return g;
+    }
+
+    GradientDrawable bordered(int color, int radiusDp) {
+        GradientDrawable g = rounded(color, radiusDp);
+        g.setStroke(Math.max(1, dp(1)), LINE);
+        return g;
+    }
+
+    TextView text(String s, int sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    Drawable icon(int res, int tint, int sizeDp) {
+        Drawable d = getDrawable(res).mutate();
+        d.setTint(tint);
+        d.setBounds(0, 0, dp(sizeDp), dp(sizeDp));
+        return d;
+    }
+
+    // Inline icon span: Android anchors a left compound drawable to the
+    // button edge while centering only the text, so icon and label drift
+    // apart. Putting the icon inside the text makes icon+gap+label one
+    // centered group on every button width.
+    static class IconSpan extends ReplacementSpan {
+        final Drawable d; final int w, h;
+        IconSpan(Drawable d, int w, int h) { this.d = d; this.w = w; this.h = h; }
+        public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            if (fm != null) {
+                int half = h / 2;
+                fm.ascent = Math.min(fm.ascent, -half);
+                fm.descent = Math.max(fm.descent, half);
+                fm.top = Math.min(fm.top, -half);
+                fm.bottom = Math.max(fm.bottom, half);
+            }
+            return w;
+        }
+        public void draw(Canvas canvas, CharSequence text, int start, int end,
+                         float x, int top, int y, int bottom, Paint paint) {
+            int cy = (top + bottom) / 2;
+            canvas.save();
+            canvas.translate(x, cy - h / 2f);
+            d.setBounds(0, 0, w, h);
+            d.draw(canvas);
+            canvas.restore();
+        }
+    }
+
+    static class GapSpan extends ReplacementSpan {
+        final int w;
+        GapSpan(int w) { this.w = w; }
+        public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) { return w; }
+        public void draw(Canvas canvas, CharSequence text, int start, int end,
+                         float x, int top, int y, int bottom, Paint paint) { }
+    }
+
+    void setIconLabel(Button b, String label, int iconRes, int tint, int iconDp) {
+        b.setCompoundDrawables(null, null, null, null);
+        SpannableString ss = new SpannableString("\uFFFC\uFFFC" + label);
+        ss.setSpan(new IconSpan(icon(iconRes, tint, iconDp), dp(iconDp), dp(iconDp)),
+                0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        ss.setSpan(new GapSpan(dp(8)), 1, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.setText(ss);
+    }
+
+    Drawable ripple(Drawable content) {
+        return new RippleDrawable(ColorStateList.valueOf(nightMode ? 0x33FFFFFF : 0x33000000), content, null);
+    }
+
+    Button baseButton(String label, int textColor, int bg, boolean border) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(14);
+        b.setAllCaps(false);
+        b.setTextColor(textColor);
+        b.setBackground(ripple(border ? bordered(bg, 12) : rounded(bg, 12)));
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setStateListAnimator(null);
+        b.setElevation(0);
+        b.setPadding(dp(8), 0, dp(8), 0);
+        b.setGravity(Gravity.CENTER);
+        return b;
+    }
+
+    Button filledButton(String label, int iconRes) {
+        Button b = baseButton(label, ACCENT, ACCENT_SOFT, false);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        if (iconRes != 0) setIconLabel(b, label, iconRes, ACCENT, 18);
+        return b;
+    }
+
+    Button softButton(String label, int iconRes) {
+        Button b = baseButton(label, ACCENT, ACCENT_SOFT, false);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        if (iconRes != 0) setIconLabel(b, label, iconRes, ACCENT, 18);
+        return b;
+    }
+
+    Button neutralButton(String label, int iconRes) {
+        Button b = baseButton(label, INK, SURFACE, true);
+        if (iconRes != 0) setIconLabel(b, label, iconRes, MUTED, 18);
+        return b;
+    }
+
+    LinearLayout.LayoutParams blp2(LinearLayout.LayoutParams src) {
+        return new LinearLayout.LayoutParams(src.width, src.height);
+    }
+
+    ImageButton colorIconButton(int res, int tint, int bg, String desc) {
+        ImageButton b = new ImageButton(this);
+        b.setImageDrawable(icon(res, tint, 20));
+        b.setContentDescription(desc);
+        GradientDrawable g = rounded(bg, 12);
+        b.setBackground(ripple(g));
+        b.setPadding(dp(10), dp(10), dp(10), dp(10));
+        b.setStateListAnimator(null);
+        b.setElevation(0);
+        return b;
+    }
+
+    ImageButton iconButton(int res, String desc) {
+        ImageButton b = new ImageButton(this);
+        b.setImageDrawable(icon(res, INK, 22));
+        b.setContentDescription(desc);
+        b.setBackground(ripple(rounded(0x00000000, 12)));
+        b.setPadding(dp(13), dp(13), dp(13), dp(13));
+        b.setStateListAnimator(null);
+        b.setElevation(0);
+        return b;
+    }
+
+    LinearLayout.LayoutParams lp(int w, int h, int weight) {
+        return new LinearLayout.LayoutParams(w, h, weight);
+    }
+
+    LinearLayout.LayoutParams lpTop(int w, int h, int weight, int topDp) {
+        LinearLayout.LayoutParams p = lp(w, h, weight);
+        p.topMargin = dp(topDp);
+        return p;
+    }
+
+    View gap(int wDp) { return new View(this); }
+
+    EditText field(String hint, boolean password) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setTextSize(15);
+        e.setTextColor(INK);
+        e.setHintTextColor(MUTED);
+        GradientDrawable bg = bordered(FIELD_BG, 11);
+        bg.setStroke(dp(1), FIELD_BORDER);
+        e.setBackground(bg);
+        e.setPadding(dp(13), dp(11), dp(13), dp(11));
+        e.setSingleLine(true);
+        if (password) e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        return e;
+    }
+
+    final Runnable autoRefresh = new Runnable() {
+        public void run() {
+            refreshAll();
+            ui.postDelayed(this, 30000);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        setTheme(resolveNight() ? android.R.style.Theme_Material_NoActionBar
+                              : android.R.style.Theme_Material_Light_NoActionBar);
+        super.onCreate(saved);
+        applyPalette();
+        getWindow().setStatusBarColor(BG);
+        TOUCH = dp(40); ROW = dp(44); SMALL = dp(36);
+        prefs = getSharedPreferences("labunlock", MODE_PRIVATE);
+        migrateToken();
+        load();
+        requestNotificationPermission();
+        if (pinSet() && !sessionUnlocked) { showPinGate(); return; }
+        sessionUnlocked = true;
+        buildMainUi();
+    }
+
+    void buildMainUi() {
+
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setBackgroundColor(BG);
+
+        // ---- sticky header ----
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setBackgroundColor(SURFACE);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        final ImageButton menuBtn = iconButton(R.drawable.ic_menu, "মেনু");
+        menuBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showMenu(menuBtn); }
+        });
+        bar.addView(menuBtn, lp(TOUCH, TOUCH, 0));
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tbp = lp(0, -2, 1);
+        tbp.leftMargin = dp(2);
+        bar.addView(titleBox, tbp);
+        titleBox.addView(text("LabUnlock", 17, INK, true));
+        statsView = text("অবস্থা যাচাই হচ্ছে…", 12, MUTED, false);
+        titleBox.addView(statsView);
+        themeBtn = iconButton(themeIconRes(), "থিম");
+        themeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { themeDialog(); }
+        });
+        bar.addView(themeBtn, lp(TOUCH, TOUCH, 0));
+        header.addView(bar);
+        View hairline = new View(this);
+        hairline.setBackgroundColor(LINE);
+        header.addView(hairline, lp(-1, Math.max(1, dp(1)), 0));
+        screen.addView(header, lp(-1, -2, 0));
+
+        // ---- pull-to-refresh: an icon grows out from under the menu bar (15) ----
+        pullIcon = new ImageView(this);
+        pullIcon.setImageDrawable(icon(R.drawable.ic_refresh, ACCENT, 22));
+        pullBar = new LinearLayout(this);
+        pullBar.setOrientation(LinearLayout.VERTICAL);
+        pullBar.setGravity(Gravity.CENTER);
+        pullBar.addView(pullIcon, lp(dp(22), dp(22), 0));
+        pullBar.setLayoutParams(lp(-1, 0, 0));
+        screen.addView(pullBar);
+
+        final float[] downY = {0f};
+        final boolean[] pulling = {false};
+        final ScrollView scroll = new ScrollView(this) {
+            private float interceptStartY;
+            @Override
+            public boolean onInterceptTouchEvent(MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        interceptStartY = e.getY();
+                        break;
+                    case MotionEvent.ACTION_MOVE:
+                        // a real pull-down: take the gesture over from whatever
+                        // child is under the finger (card, button, chip...) before
+                        // its own click or long-press can fire
+                        if (getScrollY() == 0 && e.getY() - interceptStartY > dp(16)) {
+                            return true;
+                        }
+                        break;
+                }
+                return super.onInterceptTouchEvent(e);
+            }
+        };
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downY[0] = e.getY();
+                        pulling[0] = false;
+                        break;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dy = e.getY() - downY[0];
+                        if (scroll.getScrollY() == 0 && dy > 0) {
+                            pulling[0] = true;
+                            setPullHeight((int) Math.min(dp(64), dy * 0.6f));
+                            pullIcon.setRotation(dy * 3f);
+                        }
+                        break;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        if (pulling[0]) {
+                            pulling[0] = false;
+                            if (pullBar.getLayoutParams().height >= dp(40)) startPullRefresh();
+                            else animatePullHeight(0);
+                        }
+                        break;
+                }
+                return false;
+            }
+        });
+        screen.addView(scroll, lp(-1, 0, 1));
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(16), dp(16), dp(28));
+        scroll.addView(root);
+
+        // (2) section label for the bulk actions
+        root.addView(text("দ্রুত অ্যাকশন (সব পিসি)", 13, MUTED, true), lpTop(-1, -2, 0, 0));
+
+        headline = filledButton("সব চালু ও আনলক", R.drawable.ic_power);
+        headline.setTextSize(16);
+        headline.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { bulkWakeClick(); }
+        });
+        root.addView(headline, lpTop(-1, dp(52), 0, 8));
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(row1, lpTop(-1, -2, 0, 8));
+        allUnlock = softButton("সব আনলক", R.drawable.ic_unlock);
+        allUnlock.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { bulkClick("unlock"); } });
+        allLock = neutralButton("সব লক", R.drawable.ic_lock);
+        allLock.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { bulkClick("lock"); } });
+        allOff = baseButton("সব বন্ধ", BAD, BAD_SOFT, false);
+        allOff.setTypeface(Typeface.DEFAULT_BOLD);
+        setIconLabel(allOff, "সব বন্ধ", R.drawable.ic_power, BAD, 18);
+        allOff.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { bulkClick("shutdown"); } });
+        row1.addView(allUnlock, lp(0, ROW, 1));
+        row1.addView(gap(8), lp(dp(8), 1, 0));
+        row1.addView(allLock, lp(0, ROW, 1));
+        row1.addView(gap(8), lp(dp(8), 1, 0));
+        row1.addView(allOff, lp(0, ROW, 1));
+
+        LinearLayout discoverRow = new LinearLayout(this);
+        discoverRow.setOrientation(LinearLayout.HORIZONTAL);
+        discoverRow.setGravity(Gravity.CENTER_VERTICAL);
+        discoverBtn = neutralButton("নেটওয়ার্কে পিসি খুঁজুন", R.drawable.ic_search);
+        discoverBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { discover(); } });
+        discoverSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        discoverSpinner.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+        discoverSpinner.setVisibility(View.GONE);
+        discoverRow.addView(discoverBtn, lp(0, ROW, 1));
+        LinearLayout.LayoutParams dsp = lp(dp(22), dp(22), 0);
+        dsp.leftMargin = dp(10);
+        discoverRow.addView(discoverSpinner, dsp);
+        root.addView(discoverRow, lpTop(-1, ROW, 0, 8));
+
+        LinearLayout listHeader = new LinearLayout(this);
+        listHeader.setOrientation(LinearLayout.HORIZONTAL);
+        listHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView listTitle = text("পিসিসমূহ", 15, INK, true);
+        listHeader.addView(listTitle, lp(0, -2, 1));
+        selectAllBox = new ImageView(this);
+        selectAllBox.setPadding(dp(2), dp(2), dp(2), dp(2));
+        selectAllBox.setBackground(ripple(rounded(0x00000000, 6)));
+        selectAllBox.setContentDescription("সব নির্বাচন করুন");
+        selectAllBox.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { toggleSelectAll(); }
+        });
+        LinearLayout.LayoutParams sab = lp(dp(22), dp(22), 0);
+        listHeader.addView(selectAllBox, sab);
+        root.addView(listHeader, lpTop(-1, -2, 0, 22));
+        listLayout = new LinearLayout(this);
+        listLayout.setOrientation(LinearLayout.VERTICAL);
+        root.addView(listLayout, lpTop(-1, -2, 0, 10));
+
+        setContentView(screen);
+        applyBarInsets(screen, 0, 0, 0, 0);
+        render();
+        // (14/13) first-run wizard when there is nothing set up yet
+        if (!prefs.getBoolean("setup_done", false) && pcs.isEmpty()) {
+            ui.postDelayed(new Runnable() { public void run() { setupWizard(0); } }, 400);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (pinSet() && !sessionUnlocked) { showPinGate(); return; }
+        ui.removeCallbacks(autoRefresh);
+        ui.post(autoRefresh);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        ui.removeCallbacks(autoRefresh);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // leaving the app re-locks it; the PIN screen reappears on return
+        if (pinSet()) sessionUnlocked = false;
+    }
+
+    // ---------- app lock (PIN) ----------
+    boolean pinSet() {
+        return prefs != null && prefs.getString("pin_hash", null) != null;
+    }
+
+    String hashPin(String pin, byte[] salt) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md.update(salt);
+            md.update(pin.getBytes("UTF-8"));
+            return Base64.encodeToString(md.digest(), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    void setPin(String pin) {
+        byte[] salt = new byte[16];
+        new SecureRandom().nextBytes(salt);
+        String saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP);
+        prefs.edit().putString("pin_salt", saltB64).putString("pin_hash", hashPin(pin, salt)).apply();
+    }
+
+    boolean checkPin(String pin) {
+        String saltB64 = prefs.getString("pin_salt", null);
+        String hashB64 = prefs.getString("pin_hash", null);
+        if (saltB64 == null || hashB64 == null) return false;
+        byte[] salt = Base64.decode(saltB64, Base64.NO_WRAP);
+        return hashPin(pin, salt).equals(hashB64);
+    }
+
+    void clearPin() {
+        prefs.edit().remove("pin_salt").remove("pin_hash").apply();
+    }
+
+    // Full-screen gate shown instead of the main UI until the right PIN is entered.
+    void showPinGate() {
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setGravity(Gravity.CENTER);
+        v.setBackgroundColor(BG);
+        v.setPadding(dp(32), dp(32), dp(32), dp(32));
+
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(icon(R.drawable.ic_lock, ACCENT, 40));
+        LinearLayout.LayoutParams ivp = lp(dp(40), dp(40), 0);
+        ivp.gravity = Gravity.CENTER_HORIZONTAL;
+        v.addView(iv, ivp);
+
+        TextView t = text("অ্যাপ লক করা আছে", 17, INK, true);
+        t.setGravity(Gravity.CENTER);
+        v.addView(t, lpTop(-1, -2, 0, 16));
+
+        final EditText pinF = field("PIN দিন", false);
+        pinF.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        pinF.setGravity(Gravity.CENTER);
+        v.addView(pinF, lpTop(-1, -2, 0, 14));
+
+        Button go = filledButton("আনলক", 0);
+        go.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View vv) {
+                String val = pinF.getText().toString().trim();
+                if (checkPin(val)) {
+                    sessionUnlocked = true;
+                    buildMainUi();
+                    ui.removeCallbacks(autoRefresh);
+                    ui.post(autoRefresh);
+                } else {
+                    toast("ভুল PIN");
+                    pinF.setText("");
+                }
+            }
+        });
+        v.addView(go, lpTop(-1, ROW, 0, 14));
+
+        if (biometricAvailable()) {
+            Button bio = filledButton("ফিঙ্গারপ্রিন্ট দিয়ে আনলক", 0);
+            bio.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View vv) { tryBiometricUnlock(); }
+            });
+            v.addView(bio, lpTop(-1, ROW, 0, 10));
+        }
+
+        setContentView(v);
+        applyBarInsets(v, dp(32), dp(32), dp(32), dp(32));
+        if (biometricAvailable()) tryBiometricUnlock();
+    }
+
+    // ---------- app lock (fingerprint, PIN stays as fallback) ----------
+    boolean biometricAvailable() {
+        if (Build.VERSION.SDK_INT < 28) return false;
+        if (Build.VERSION.SDK_INT >= 29) {
+            BiometricManager bm = (BiometricManager) getSystemService(BIOMETRIC_SERVICE);
+            return bm != null && bm.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS;
+        }
+        return true; // API 28: no canAuthenticate(); the prompt errors out if unusable
+    }
+
+    void tryBiometricUnlock() {
+        if (Build.VERSION.SDK_INT < 28 || sessionUnlocked) return;
+        try {
+            BiometricPrompt prompt = new BiometricPrompt.Builder(this)
+                    .setTitle("ফিঙ্গারপ্রিন্ট দিয়ে আনলক")
+                    .setSubtitle("অথবা PIN ব্যবহার করুন")
+                    .setNegativeButton("PIN ব্যবহার করুন", getMainExecutor(),
+                            new DialogInterface.OnClickListener() {
+                                public void onClick(DialogInterface di, int w) {
+                                    // stay on the PIN gate
+                                }
+                            })
+                    .build();
+            prompt.authenticate(new CancellationSignal(), getMainExecutor(),
+                    new BiometricPrompt.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(
+                                BiometricPrompt.AuthenticationResult result) {
+                            sessionUnlocked = true;
+                            buildMainUi();
+                            ui.removeCallbacks(autoRefresh);
+                            ui.post(autoRefresh);
+                        }
+                        // onAuthenticationError / onAuthenticationFailed:
+                        // do nothing, the PIN field stays usable as fallback.
+                    });
+        } catch (Exception ignored) {
+            // no usable biometric hardware/enrollment: PIN fallback remains
+        }
+    }
+
+    // ---------- platform helpers (targetSdk 36) ----------
+    void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);
+        }
+    }
+
+    // Edge-to-edge (enforced from targetSdk 35): pad the root view by the
+    // status/navigation bar insets so content is never hidden under them.
+    void applyBarInsets(final View root, final int baseL, final int baseT,
+                        final int baseR, final int baseB) {
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                int top, bottom;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets bars =
+                            insets.getInsets(WindowInsets.Type.systemBars());
+                    top = bars.top;
+                    bottom = bars.bottom;
+                } else {
+                    top = insets.getSystemWindowInsetTop();
+                    bottom = insets.getSystemWindowInsetBottom();
+                }
+                v.setPadding(baseL, baseT + top, baseR, baseB + bottom);
+                return insets;
+            }
+        });
+        root.requestApplyInsets();
+    }
+
+    // Menu entry: set a PIN, change it, or remove app lock.
+    void appLockDialog() {
+        if (!pinSet()) {
+            setPinDialog(null);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("অ্যাপ লক")
+                .setMessage("অ্যাপ লক এখন চালু আছে। ছেড়ে গেলে আবার PIN বা ফিঙ্গারপ্রিন্ট চাইবে।")
+                .setPositiveButton("PIN পরিবর্তন", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) { verifyThenPinChange(); }
+                })
+                .setNeutralButton("লক বন্ধ করুন", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) { verifyThenPinRemove(); }
+                })
+                .setNegativeButton("বাতিল", null).show();
+    }
+
+    void verifyThenPinChange() {
+        LinearLayout box = dialogBox();
+        final EditText cur = field("বর্তমান PIN", false);
+        cur.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        box.addView(cur);
+        new AlertDialog.Builder(this).setTitle("বর্তমান PIN দিন").setView(box)
+                .setPositiveButton("পরবর্তী", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        if (checkPin(cur.getText().toString().trim())) setPinDialog(null);
+                        else toast("ভুল PIN");
+                    }
+                })
+                .setNegativeButton("বাতিল", null).show();
+    }
+
+    void verifyThenPinRemove() {
+        LinearLayout box = dialogBox();
+        final EditText cur = field("বর্তমান PIN", false);
+        cur.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        box.addView(cur);
+        new AlertDialog.Builder(this).setTitle("লক বন্ধ করতে PIN দিন").setView(box)
+                .setPositiveButton("বন্ধ করুন", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        if (checkPin(cur.getText().toString().trim())) {
+                            clearPin();
+                            toast("অ্যাপ লক বন্ধ করা হয়েছে");
+                        } else toast("ভুল PIN");
+                    }
+                })
+                .setNegativeButton("বাতিল", null).show();
+    }
+
+    void setPinDialog(String ignored) {
+        LinearLayout box = dialogBox();
+        final EditText p1 = field("নতুন PIN (৪-৬ সংখ্যা)", false);
+        p1.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        final EditText p2 = field("আবার লিখুন", false);
+        p2.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        box.addView(p1);
+        box.addView(p2, lpTop(-1, -2, 0, 8));
+        new AlertDialog.Builder(this).setTitle("অ্যাপ লকের PIN সেট করুন").setView(box)
+                .setPositiveButton("সংরক্ষণ", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        String a = p1.getText().toString().trim();
+                        String b = p2.getText().toString().trim();
+                        if (a.length() < 4 || a.length() > 6) { toast("PIN ৪ থেকে ৬ সংখ্যার হতে হবে"); return; }
+                        if (!a.equals(b)) { toast("দুটো PIN মেলেনি"); return; }
+                        setPin(a);
+                        sessionUnlocked = true;
+                        toast("অ্যাপ লক চালু হয়েছে");
+                    }
+                })
+                .setNegativeButton("বাতিল", null).show();
+    }
+
+    void showMenu(View anchor) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(SURFACE);
+        panel.setPadding(0, dp(18), 0, dp(12));
+        TextView title = text("LabUnlock", 17, INK, true);
+        title.setPadding(dp(20), 0, dp(20), dp(10));
+        panel.addView(title, lp(-1, -2, 0));
+        View hairline = new View(this);
+        hairline.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams hp = lp(-1, Math.max(1, dp(1)), 0);
+        hp.bottomMargin = dp(6);
+        panel.addView(hairline, hp);
+        String[] labels = {"ম্যানুয়ালি পিসি যোগ করুন", "টোকেন সেটিংস", "কার্যের ইতিহাস",
+                "প্রথম সেটআপ (উইজার্ড)", "অ্যাপ লক"};
+        int[] icons = {R.drawable.ic_plus, R.drawable.ic_key, R.drawable.ic_check,
+                R.drawable.ic_monitor, R.drawable.ic_lock};
+        for (int i = 0; i < labels.length; i++) {
+            final int id = i + 1;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+            row.setPadding(dp(20), 0, dp(16), 0);
+            row.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT)));
+            ImageView iv = new ImageView(this);
+            iv.setImageDrawable(icon(icons[i], ACCENT, 22));
+            row.addView(iv, lp(dp(22), dp(22), 0));
+            TextView label = text(labels[i], 15, INK, false);
+            LinearLayout.LayoutParams llp = lp(-2, -2, 0);
+            llp.leftMargin = dp(12);
+            row.addView(label, llp);
+            row.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    dlg.dismiss();
+                    if (id == 1) manualAddDialog();
+                    else if (id == 2) tokenDialog();
+                    else if (id == 3) showHistory();
+                    else if (id == 4) setupWizard(0);
+                    else appLockDialog();
+                }
+            });
+            panel.addView(row, lp(-1, dp(52), 0));
+        }
+        dlg.setContentView(panel);
+        dlg.setCanceledOnTouchOutside(true);
+        Window w = dlg.getWindow();
+        if (w != null) {
+            int screenW = getResources().getDisplayMetrics().widthPixels;
+            int drawerW = Math.min((int) (screenW * 0.72f), dp(320));
+            w.setLayout(drawerW, ViewGroup.LayoutParams.MATCH_PARENT);
+            w.setGravity(Gravity.LEFT | Gravity.TOP);
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.setDimAmount(0.35f);
+            panel.setTranslationX(-drawerW);
+            panel.animate().translationX(0).setDuration(220).start();
+        }
+        dlg.show();
+    }
+
+    LinearLayout dialogBox() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(6), dp(20), 0);
+        return box;
+    }
+
+    void tokenDialog() { tokenDialogThen(null); }
+
+    void tokenDialogThen(final Runnable after) {
+        LinearLayout box = dialogBox();
+        final EditText tokenF = field("সব পিসিতে ব্যবহৃত গোপন টোকেন", true);
+        tokenF.setText(token());
+        LinearLayout tokenRow = new LinearLayout(this);
+        tokenRow.setOrientation(LinearLayout.HORIZONTAL);
+        tokenRow.setGravity(Gravity.CENTER_VERTICAL);
+        tokenRow.addView(tokenF, lp(0, -2, 1));
+        final ImageButton eyeBtn = iconButton(R.drawable.ic_eye, "টোকেন দেখুন");
+        LinearLayout.LayoutParams elp = lp(TOUCH, TOUCH, 0);
+        elp.leftMargin = dp(6);
+        tokenRow.addView(eyeBtn, elp);
+        final boolean[] shown = {false};
+        eyeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                shown[0] = !shown[0];
+                int sel = tokenF.getSelectionStart();
+                tokenF.setInputType(InputType.TYPE_CLASS_TEXT | (shown[0]
+                        ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                        : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+                if (sel >= 0) tokenF.setSelection(Math.min(sel, tokenF.getText().length()));
+                eyeBtn.setImageDrawable(icon(shown[0] ? R.drawable.ic_eye_off : R.drawable.ic_eye, INK, 22));
+                eyeBtn.setContentDescription(shown[0] ? "টোকেন লুকান" : "টোকেন দেখুন");
+            }
+        });
+        box.addView(tokenRow);
+        TextView hint = text("সব পিসিতে একই টোকেন থাকতে হবে। ফোনে এটি Android Keystore দিয়ে এনক্রিপ্ট করে রাখা হয়।", 12, MUTED, false);
+        box.addView(hint, lpTop(-1, -2, 0, 8));
+        new AlertDialog.Builder(this)
+                .setTitle("টোকেন সেটিংস")
+                .setView(box)
+                .setPositiveButton("সংরক্ষণ", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        String v = tokenF.getText().toString().trim();
+                        if (v.isEmpty()) { toast("টোকেন খালি রাখা যাবে না"); return; }
+                        saveToken(v);
+                        toast("টোকেন সংরক্ষিত হয়েছে");
+                        if (after != null) after.run(); else refreshAll();
+                    }
+                })
+                .setNegativeButton("বাতিল", null).show();
+    }
+
+    void manualAddDialog() {
+        LinearLayout box = dialogBox();
+        final EditText nameF = field("পিসির নাম  •  যেমন Lab-01", false);
+        final EditText ipF = field("IP ঠিকানা  •  যেমন 192.168.0.101", false);
+        final EditText macF = field("MAC ঠিকানা  •  অন করার জন্য ঐচ্ছিক", false);
+        final EditText groupF = field("গ্রুপ  •  যেমন ল্যাব-১ (ঐচ্ছিক)", false);
+        box.addView(nameF);
+        box.addView(ipF, lpTop(-1, -2, 0, 8));
+        box.addView(macF, lpTop(-1, -2, 0, 8));
+        box.addView(groupF, lpTop(-1, -2, 0, 8));
+        new AlertDialog.Builder(this)
+                .setTitle("ম্যানুয়ালি পিসি যোগ করুন")
+                .setView(box)
+                .setPositiveButton("যোগ করুন", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        String ip = ipF.getText().toString().trim();
+                        String name = nameF.getText().toString().trim();
+                        String macRaw = macF.getText().toString().trim();
+                        String group = groupF.getText().toString().trim();
+                        if (!validIp(ip)) { toast("সঠিক IP ঠিকানা দিন"); return; }
+                        String mac = macRaw.isEmpty() ? "" : normalizeMac(macRaw);
+                        if (mac == null) { toast("MAC ঠিকানা ঠিক নয় (যেমন AA:BB:CC:DD:EE:FF)"); return; }
+                        Pc pc = findByIp(ip);
+                        if (pc == null) { pc = new Pc(name.isEmpty() ? ip : name, ip, mac); pcs.add(pc); }
+                        else { if (!name.isEmpty()) pc.name = name; if (!mac.isEmpty()) pc.mac = mac; }
+                        if (!group.isEmpty()) pc.group = group;
+                        save(); render();
+                        toast(pc.name + " যোগ হয়েছে");
+                        refreshOne(pc, null);
+                    }
+                })
+                .setNegativeButton("বাতিল", null).show();
+    }
+
+    LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(bordered(SURFACE, 16));
+        c.setPadding(dp(16), dp(16), dp(16), dp(16));
+        return c;
+    }
+
+    void toast(final String s) {
+        ui.post(new Runnable() {
+            public void run() { Toast.makeText(MainActivity.this, s, Toast.LENGTH_SHORT).show(); }
+        });
+    }
+
+    SecretKey tokenKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (!ks.containsAlias(TOKEN_KEY_ALIAS)) {
+            KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+            kg.init(new KeyGenParameterSpec.Builder(TOKEN_KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build());
+            return kg.generateKey();
+        }
+        return (SecretKey) ks.getKey(TOKEN_KEY_ALIAS, null);
+    }
+
+    void saveToken(String plain) {
+        try {
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, tokenKey());
+            byte[] enc = c.doFinal(plain.getBytes("UTF-8"));
+            String v = Base64.encodeToString(c.getIV(), Base64.NO_WRAP) + ":"
+                    + Base64.encodeToString(enc, Base64.NO_WRAP);
+            prefs.edit().putString("token_enc", v).remove("token").apply();
+        } catch (Exception e) {
+            toast("টোকেন সংরক্ষণ করা যায়নি");
+        }
+    }
+
+    String token() {
+        try {
+            String v = prefs.getString("token_enc", null);
+            if (v == null) return "";
+            String[] parts = v.split(":");
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, tokenKey(),
+                    new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
+            return new String(c.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), "UTF-8").trim();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // move a token saved by older versions (plain text) into the Keystore-encrypted store
+    void migrateToken() {
+        String legacy = prefs.getString("token", null);
+        if (legacy != null) saveToken(legacy.trim());
+    }
+
+
+    Pc findByIp(String ip) {
+        for (Pc p : pcs) if (p.ip.equals(ip)) return p;
+        return null;
+    }
+
+    void load() {
+        pcs.clear();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("pcs", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                Pc p = new Pc(o.optString("name"), o.optString("ip"), o.optString("mac"));
+                p.group = o.optString("group");
+                p.lastSeen = o.optLong("seen", 0);
+                pcs.add(p);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    synchronized void save() {
+        try {
+            JSONArray arr = new JSONArray();
+            for (Pc p : pcs) {
+                JSONObject o = new JSONObject();
+                o.put("name", p.name); o.put("ip", p.ip); o.put("mac", p.mac);
+                o.put("group", p.group); o.put("seen", p.lastSeen);
+                arr.put(o);
+            }
+            prefs.edit().putString("pcs", arr.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    void render() {
+        ui.post(new Runnable() {
+            public void run() { renderNow(); }
+        });
+    }
+
+    void renderNow() {
+        refreshBulkLabels();
+        refreshSelectAllBox();
+        int on = 0;
+        for (Pc p : pcs) if (p.status == 1) on++;
+        statsView.setText(pcs.isEmpty() ? "কোনো পিসি যুক্ত নেই" : (on + " / " + pcs.size() + " পিসি অনলাইন"));
+        listLayout.removeAllViews();
+
+        if (phoneIp() == null) listLayout.addView(wifiBanner());              // (10)
+        if (!pcs.isEmpty()) listLayout.addView(filterBar());                  // (5)
+        if (selectMode) listLayout.addView(selectBar());                      // (4)
+
+        if (pcs.isEmpty()) {
+            LinearLayout empty = card();
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(20), dp(30), dp(20), dp(30));
+            ImageView iconView = new ImageView(this);
+            iconView.setImageDrawable(icon(R.drawable.ic_monitor, MUTED, 36));
+            LinearLayout.LayoutParams ivp = lp(dp(36), dp(36), 0);
+            ivp.gravity = Gravity.CENTER_HORIZONTAL;
+            empty.addView(iconView, ivp);
+            TextView title = text("এখনো কোনো পিসি যোগ করা হয়নি", 15, INK, true);
+            title.setGravity(Gravity.CENTER);
+            empty.addView(title, lpTop(-1, -2, 0, 12));
+            TextView desc = text("উপরের \"নেটওয়ার্কে পিসি খুঁজুন\" চাপলেই ল্যাবের পিসিগুলো তালিকায় চলে আসবে।", 12, MUTED, false);
+            desc.setGravity(Gravity.CENTER);
+            empty.addView(desc, lpTop(-1, -2, 0, 5));
+            listLayout.addView(empty);
+            return;
+        }
+
+        List<Pc> visible = visiblePcs();
+        if (visible.isEmpty()) {
+            TextView none = text("এই ফিল্টারে কোনো পিসি নেই", 13, MUTED, false);
+            none.setGravity(Gravity.CENTER);
+            listLayout.addView(none, lpTop(-1, -2, 0, 24));
+            return;
+        }
+        for (Pc pc : visible) listLayout.addView(selectMode ? compactCard(pc) : pcCard(pc));
+    }
+
+    TextView lockPill(boolean locked) {
+        TextView t = text(locked ? "লকড" : "আনলকড", 11, locked ? BAD : OK, true);
+        t.setPadding(dp(8), dp(2), dp(8), dp(2));
+        t.setBackground(rounded(locked ? BAD_SOFT : OK_SOFT, 10));
+        return t;
+    }
+
+    int statusColor(int status, Boolean locked) {
+        switch (status) {
+            case 1:  return locked != null && locked ? BAD : OK;
+            case 2:  return BAD;
+            case 3:  return WARN;
+            case 4:  return BAD;
+            default: return MUTED;
+        }
+    }
+
+    View statusDot(int status, Boolean locked) {
+        View dot = new View(this);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(statusColor(status, locked));
+        dot.setBackground(g);
+        return dot;
+    }
+
+    // A short label only where color alone would be ambiguous: the lock
+    // state (when known) and a wrong-token error. Plain online/offline/
+    // busy/unknown get no label at all -- just the dot above.
+    String statusLabel(int status, Boolean locked) {
+        if (status == 1 && locked != null) return locked ? "লকড" : "আনলকড";
+        if (status == 4) return "টোকেন ভুল";
+        return null;
+    }
+
+    View pcCard(final Pc pc) {
+        final Job job = pc.job;
+        final boolean busy = job != null;
+        final boolean on = !busy && pc.status == 1;
+        final List<Button> others = new ArrayList<Button>();
+
+        LinearLayout c = card();
+        LinearLayout.LayoutParams cp = lp(-1, -2, 0);
+        cp.bottomMargin = dp(12);
+        c.setLayoutParams(cp);
+        c.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View v) {
+                buzz(35);
+                enterSelect(pc);
+                return true;
+            }
+        });
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        top.addView(titleBox, lp(0, -2, 1));
+
+        // name row: a status dot at the very start, then name, then group
+        LinearLayout nameRow = new LinearLayout(this);
+        nameRow.setOrientation(LinearLayout.HORIZONTAL);
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        int st = busy ? 3 : pc.status;
+        Boolean lk = busy ? null : pc.locked;
+        LinearLayout.LayoutParams dotLp = lp(dp(9), dp(9), 0);
+        dotLp.rightMargin = dp(8);
+        nameRow.addView(statusDot(st, lk), dotLp);
+
+        TextView nameView = text(pc.name, 16, INK, true);
+        nameView.setSingleLine(true);
+        nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        nameRow.addView(nameView, lp(0, -2, 1));
+
+        String stLabel = statusLabel(st, lk);
+        if (stLabel != null) {
+            LinearLayout.LayoutParams lblLp = lp(-2, -2, 0);
+            lblLp.leftMargin = dp(6);
+            nameRow.addView(text(stLabel, 11, statusColor(st, lk), true), lblLp);
+        }
+        if (!pc.group.isEmpty()) {
+            LinearLayout.LayoutParams glp = lp(-2, -2, 0);
+            glp.leftMargin = dp(6);
+            nameRow.addView(text(pc.group, 11, MUTED, false), glp);
+        }
+        titleBox.addView(nameRow);
+
+        // ip / mac row: long-press either to copy it
+        LinearLayout idRow = new LinearLayout(this);
+        idRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView ipView = text(pc.ip, 12, MUTED, false);
+        ipView.setOnLongClickListener(new View.OnLongClickListener() {
+            public boolean onLongClick(View v) { copyToClipboard("IP ঠিকানা", pc.ip); return true; }
+        });
+        idRow.addView(ipView);
+        if (!pc.mac.isEmpty()) {
+            idRow.addView(text("  •  ", 12, MUTED, false));
+            TextView macView = text(pc.mac, 12, MUTED, false);
+            macView.setOnLongClickListener(new View.OnLongClickListener() {
+                public boolean onLongClick(View v) { copyToClipboard("MAC ঠিকানা", pc.mac); return true; }
+            });
+            idRow.addView(macView);
+        }
+        titleBox.addView(idRow, lpTop(-1, -2, 0, 5));
+
+        if (!on && pc.lastSeen > 0) {
+            titleBox.addView(text("শেষ সাড়া: " + ago(pc.lastSeen), 11, MUTED, false), lpTop(-1, -2, 0, 3));
+        }
+
+        // Power: off -> wake and unlock. While waking, tapping again cancels.
+        ImageButton power = new ImageButton(this);
+        boolean waking = busy && job.action.equals("wake");
+        int powerTint = on ? OK : busy ? WARN : ACCENT;
+        int powerBg = on ? OK_SOFT : busy ? WARN_SOFT : ACCENT_SOFT;
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(powerBg);
+        power.setBackground(ripple(circle));
+        power.setImageDrawable(icon(R.drawable.ic_power, powerTint, 22));
+        power.setPadding(dp(13), dp(13), dp(13), dp(13));
+        power.setStateListAnimator(null);
+        power.setElevation(0);
+        power.setContentDescription(on ? "পিসি চালু আছে" : waking ? "থামান" : "চালু করে আনলক করুন");
+        power.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (pc.job != null && pc.job.action.equals("wake")) cancelPc(pc);
+                else if (pc.job != null) toast("এই পিসিতে একটি কাজ চলছে");
+                else if (pc.status == 1) toast(pc.name + " ইতিমধ্যে চালু আছে");
+                else wakeAndUnlockOne(pc);
+            }
+        });
+        LinearLayout.LayoutParams pp = lp(TOUCH, TOUCH, 0);
+        pp.leftMargin = dp(10);
+        top.addView(power, pp);
+        c.addView(top);
+
+        if (pc.mac.isEmpty()) {
+            c.addView(text("অন করতে MAC ঠিকানা লাগবে। সম্পাদনা থেকে যোগ করুন।", 11, WARN, false),
+                    lpTop(-1, -2, 0, 8));
+        }
+        // Hide the message once a PC is stably online: the dot, the lock
+        // label and the name above it already say everything a routine
+        // "it's on"-type status message would repeat. Still show it while
+        // a job is in progress (e.g. "...পাঠানো হচ্ছে") or when something
+        // needs attention (offline, busy result, wrong token).
+        if (!pc.msg.isEmpty() && !(pc.status == 1 && !busy)) {
+            c.addView(text(pc.msg, 12, (pc.status == 2 || pc.status == 4) && !busy ? BAD : MUTED, false),
+                    lpTop(-1, -2, 0, 8));
+        }
+
+        // primary: lock / unlock
+        LinearLayout primary = new LinearLayout(this);
+        primary.setOrientation(LinearLayout.HORIZONTAL);
+        c.addView(primary, lpTop(-1, -2, 0, 14));
+        Button lock = neutralButton("লক", R.drawable.ic_lock);
+        styleRunning(lock, busy && job.action.equals("lock"), busy, others);
+        lock.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { actionTap(pc, "lock", false); }
+        });
+        Button unlock = filledButton("আনলক", R.drawable.ic_unlock);
+        styleRunning(unlock, busy && job.action.equals("unlock"), busy, others);
+        unlock.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { actionTap(pc, "unlock", false); }
+        });
+        primary.addView(lock, lp(0, ROW, 1));
+        primary.addView(gap(8), lp(dp(8), 1, 0));
+        primary.addView(unlock, lp(0, ROW, 1));
+
+        // secondary: sleep / restart / shutdown (shutdown red, confirmed)
+        LinearLayout secondary = new LinearLayout(this);
+        secondary.setOrientation(LinearLayout.HORIZONTAL);
+        c.addView(secondary, lpTop(-1, -2, 0, 8));
+        String[] acts = {"sleep", "restart", "shutdown"};
+        String[] actLabels = {"স্লিপ", "রিস্টার্ট", "বন্ধ"};
+        int[] actIcons = {R.drawable.ic_moon, R.drawable.ic_restart, R.drawable.ic_power};
+        int[] actFg = {MUTED, MUTED, BAD};
+        int[] actBg = {NEUTRAL_SOFT, NEUTRAL_SOFT, BAD_SOFT};
+        for (int i = 0; i < acts.length; i++) {
+            final String action = acts[i];
+            Button b = baseButton(actLabels[i], actFg[i], actBg[i], false);
+            b.setTextSize(12);
+            b.setPadding(dp(2), dp(6), dp(2), dp(6));
+            b.setCompoundDrawables(null, icon(actIcons[i], actFg[i], 17), null, null);
+            b.setCompoundDrawablePadding(dp(3));
+            styleRunning(b, busy && job.action.equals(action), busy, others);
+            b.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { actionTap(pc, action, true); }
+            });
+            if (i > 0) secondary.addView(gap(6), lp(dp(6), 1, 0));
+            secondary.addView(b, lp(0, dp(50), 1));
+        }
+
+        // manage: edit / remove
+        LinearLayout manage = new LinearLayout(this);
+        manage.setOrientation(LinearLayout.HORIZONTAL);
+        manage.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        c.addView(manage, lpTop(-1, -2, 0, 6));
+        Button edit = baseButton("সম্পাদনা", MUTED, 0x00000000, false);
+        edit.setTextSize(12);
+        setIconLabel(edit, "সম্পাদনা", R.drawable.ic_edit, MUTED, 15);
+        edit.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { editDialog(pc); } });
+        Button remove = baseButton("মুছুন", BAD, 0x00000000, false);
+        remove.setTextSize(12);
+        setIconLabel(remove, "মুছুন", R.drawable.ic_trash, BAD, 15);
+        remove.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            AlertDialog.Builder b = new AlertDialog.Builder(MainActivity.this)
+                .setMessage(pc.name + " তালিকা থেকে মুছবেন?");
+            b.setPositiveButton("মুছুন", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface di, int w) { pcs.remove(pc); save(); render(); }
+            });
+            b.setNegativeButton("বাতিল", null).show();
+        }});
+        manage.addView(edit, lp(-2, SMALL, 0));
+        manage.addView(gap(4), lp(dp(4), 1, 0));
+        manage.addView(remove, lp(-2, SMALL, 0));
+
+        // while one action runs, the other buttons on this PC are off
+        for (Button b : others) { b.setEnabled(false); b.setAlpha(0.45f); }
+        return c;
+    }
+
+    // A button that is running shows "থামান" and stays tappable; the rest are inactive.
+    void styleRunning(Button b, boolean mine, boolean busy, List<Button> others) {
+        if (mine) {
+            b.setText("থামান");
+            b.setCompoundDrawables(null, null, null, null);
+            b.setTextColor(BAD);
+            b.setBackground(ripple(bordered(BAD_SOFT, 12)));
+        } else if (busy) {
+            others.add(b);
+        }
+    }
+
+    // Tap on a card button: cancel if it is the one running, otherwise start it.
+    void actionTap(Pc pc, String action, boolean confirmFirst) {
+        if (pc.job != null && pc.job.action.equals(action)) { cancelPc(pc); return; }
+        if (confirmFirst) confirmThen(pc, action);
+        else doAction(pc, action);
+    }
+
+    void editDialog(final Pc pc) {
+        LinearLayout box = dialogBox();
+        final EditText nameF = field("নাম", false);
+        nameF.setText(pc.name);
+        final EditText groupF = field("গ্রুপ (যেমন ল্যাব-১), ঐচ্ছিক", false);
+        groupF.setText(pc.group);
+        final EditText macF = field("MAC ঠিকানা (AA:BB:CC:DD:EE:FF)", false);
+        macF.setText(pc.mac);
+        box.addView(nameF);
+        box.addView(groupF, lpTop(-1, -2, 0, 8));
+        box.addView(macF, lpTop(-1, -2, 0, 8));
+        new AlertDialog.Builder(this)
+                .setTitle(pc.ip)
+                .setView(box)
+                .setPositiveButton("সংরক্ষণ", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        String macRaw = macF.getText().toString().trim();
+                        String mac = macRaw.isEmpty() ? "" : normalizeMac(macRaw);
+                        if (mac == null) { toast("MAC ঠিকানা ঠিক নয়"); return; }
+                        String n = nameF.getText().toString().trim();
+                        if (!n.isEmpty()) pc.name = n;
+                        pc.group = groupF.getText().toString().trim();
+                        pc.mac = mac;
+                        save(); render();
+                    }
+                })
+                .setNegativeButton("বাতিল", null).show();
+    }
+
+    String label(String action) {
+        if (action.equals("unlock")) return "আনলক";
+        if (action.equals("lock")) return "লক";
+        if (action.equals("sleep")) return "স্লিপ";
+        if (action.equals("restart")) return "রিস্টার্ট";
+        if (action.equals("shutdown")) return "বন্ধ";
+        if (action.equals("test")) return "টেস্ট";
+        return "অবস্থা যাচাই";
+    }
+
+    String confirmText(String action) {
+        if (action.equals("sleep"))
+            return "পিসিটি স্লিপ মোডে পাঠাবেন? স্লিপে গেলে আবার চালু না হওয়া পর্যন্ত সাড়া দেবে না।";
+        if (action.equals("restart"))
+            return "পিসিটি এখনই রিস্টার্ট করবেন? খোলা কাজ সেভ করা আছে কি না নিশ্চিত হোন।";
+        if (action.equals("shutdown"))
+            return "পিসিটি এখনই বন্ধ করবেন? খোলা কাজ সেভ করা আছে কি না নিশ্চিত হোন।";
+        return null;
+    }
+
+    boolean ready() {
+        if (token().isEmpty()) { toast("আগে গোপন টোকেন দিন"); return false; }
+        if (pcs.isEmpty()) { toast("আগে পিসি খুঁজুন বা যোগ করুন"); return false; }
+        return true;
+    }
+
+    void confirmThen(final Pc pc, final String action) {
+        String ct = confirmText(action);
+        if (ct == null) { doAction(pc, action); return; }
+        new AlertDialog.Builder(this)
+                .setMessage(ct)
+                .setPositiveButton("হ্যাঁ", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) { doAction(pc, action); }
+                })
+                .setNegativeButton("বাতিল", null).show();
+    }
+
+    void doAction(final Pc pc, final String action) {
+        if (token().isEmpty()) { toast("আগে গোপন টোকেন দিন"); return; }
+        if (pc.job != null) { toast("এই পিসিতে একটি কাজ চলছে"); return; }
+        final Job j = startJob(pc, action);
+        pc.msg = label(action) + " পাঠানো হচ্ছে...";
+        render();
+        pool.execute(new Runnable() {
+            public void run() {
+                Result r = httpPost(pc.ip, "/" + action, 15000, j);
+                if (j.cancelled) return;
+                applyResult(pc, r);
+                if (r.ok && (action.equals("shutdown") || action.equals("sleep"))) {
+                    pc.status = 2;
+                    pc.msg = action.equals("shutdown") ? "বন্ধ করা হয়েছে" : "স্লিপে পাঠানো হয়েছে";
+                }
+                endJob(pc, j);
+                logAction(pc.name, action, r.ok, pc.msg);
+                toast(pc.name + ": " + (r.ok ? label(action) + " সফল" : r.message));
+                render();
+            }
+        });
+    }
+
+    void startRefreshSpin() {
+        if (refreshBtn == null) return;
+        if (refreshAnim != null && refreshAnim.isRunning()) return;
+        refreshBtn.animate().cancel();
+        refreshBtn.setRotation(0);
+        refreshAnim = ObjectAnimator.ofFloat(refreshBtn, "rotation", 0f, 360f);
+        refreshAnim.setDuration(700);
+        refreshAnim.setRepeatCount(ObjectAnimator.INFINITE);
+        refreshAnim.setInterpolator(new LinearInterpolator());
+        refreshAnim.start();
+    }
+
+    void stopRefreshSpin() {
+        hidePullIndicator();
+        if (refreshBtn == null) return;
+        if (refreshAnim != null) { refreshAnim.cancel(); refreshAnim = null; }
+        float cur = refreshBtn.getRotation() % 360f;
+        if (cur < 0) cur += 360f;
+        final float remaining = 360f - cur;
+        refreshBtn.animate().rotationBy(remaining)
+                .setDuration(Math.max(60, (long) (700 * remaining / 360f)))
+                .setInterpolator(new LinearInterpolator())
+                .withEndAction(new Runnable() {
+                    public void run() { refreshBtn.setRotation(0); }
+                }).start();
+    }
+
+    void singleRefreshSpin() {
+        if (refreshBtn == null) return;
+        if (refreshAnim != null && refreshAnim.isRunning()) return;
+        refreshBtn.animate().cancel();
+        refreshBtn.setRotation(0);
+        refreshBtn.animate().rotationBy(360f).setDuration(600)
+                .setInterpolator(new LinearInterpolator())
+                .withEndAction(new Runnable() {
+                    public void run() { refreshBtn.setRotation(0); }
+                }).start();
+    }
+
+    void refreshAll() {
+        List<Pc> targets = new ArrayList<Pc>(pcs);
+        if (targets.isEmpty() || token().isEmpty()) {
+            singleRefreshSpin();
+            for (final Pc pc : targets) refreshOne(pc);
+            return;
+        }
+        refreshPending.set(targets.size());
+        startRefreshSpin();
+        for (final Pc pc : targets) {
+            refreshOne(pc, new Runnable() {
+                public void run() {
+                    if (refreshPending.decrementAndGet() <= 0) stopRefreshSpin();
+                }
+            });
+        }
+    }
+
+    void refreshOne(final Pc pc) { refreshOne(pc, null); }
+
+    void refreshOne(final Pc pc, final Runnable done) {
+        if (token().isEmpty()) { if (done != null) done.run(); return; }
+        pool.execute(new Runnable() {
+            public void run() {
+                try {
+                    if (pc.job == null) {
+                        Result r = httpPost(pc.ip, "/status", 3000);
+                        applyResult(pc, r);
+                        render();
+                    }
+                } finally {
+                    if (done != null) ui.post(done);
+                }
+            }
+        });
+    }
+
+    void applyResult(Pc pc, Result r) {
+        if (r.reachable) {
+            pc.status = r.authFail ? 4 : 1;
+            pc.lastSeen = System.currentTimeMillis();
+            pc.locked = r.locked;
+            if (!r.mac.isEmpty() && !r.mac.equals(pc.mac)) pc.mac = r.mac;
+            if (!r.pcName.isEmpty() && pc.name.equals(pc.ip)) pc.name = r.pcName;
+            pc.msg = r.message;
+            save();
+        } else {
+            pc.status = 2;
+            pc.locked = null;
+            pc.msg = "সাড়া পাওয়া যাচ্ছে না (বন্ধ বা নেটওয়ার্কে নেই)";
+        }
+    }
+
+    Result httpPost(String ip, String path, int timeoutMs) {
+        return httpPost(ip, path, timeoutMs, null);
+    }
+
+    Result httpPost(String ip, String path, int timeoutMs, Job job) {
+        Result r = new Result();
+        if (job != null && job.cancelled) { r.message = "বাতিল করা হয়েছে"; return r; }
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("http://" + ip + ":" + PORT + path);
+            conn = (HttpURLConnection) url.openConnection();
+            if (job != null) job.conn = conn;
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            JSONObject body = new JSONObject();
+            body.put("token", token());
+            byte[] bytes = body.toString().getBytes(Charset.forName("UTF-8"));
+            OutputStream os = conn.getOutputStream();
+            os.write(bytes);
+            os.close();
+            int code = conn.getResponseCode();
+            InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            if (is != null) {
+                BufferedReader br = new BufferedReader(
+                        new InputStreamReader(is, Charset.forName("UTF-8")));
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
+            }
+            JSONObject o = new JSONObject(sb.toString());
+            r.reachable = true;
+            r.authFail = code == 401;
+            r.ok = o.optBoolean("ok", false);
+            r.message = o.optString("message", "");
+            r.pcName = o.optString("pc", "");
+            String mac = normalizeMac(o.optString("mac", ""));
+            r.mac = mac == null ? "" : mac;
+            r.locked = o.has("locked") ? (Boolean) o.optBoolean("locked", false) : null;
+        } catch (Exception e) {
+            r.reachable = false;
+            r.ok = false;
+            boolean cancelled = job != null && job.cancelled;
+            r.message = cancelled ? "বাতিল করা হয়েছে" : "সাড়া পাওয়া যাচ্ছে না";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return r;
+    }
+
+    // ---------- Wake-on-LAN ----------
+
+    void acquireMulticast() {
+        try {
+            if (multicastLock == null) {
+                WifiManager wm = (WifiManager) getApplicationContext()
+                        .getSystemService(Context.WIFI_SERVICE);
+                multicastLock = wm.createMulticastLock("labunlock");
+                multicastLock.setReferenceCounted(false);
+            }
+            if (!multicastLock.isHeld()) multicastLock.acquire();
+        } catch (Exception ignored) {}
+    }
+
+    void releaseMulticast() {
+        try {
+            if (multicastLock != null && multicastLock.isHeld()) multicastLock.release();
+        } catch (Exception ignored) {}
+    }
+
+    byte[] macBytes(String mac) {
+        String norm = normalizeMac(mac);
+        if (norm == null || norm.isEmpty()) return null;
+        String[] parts = norm.split(":");
+        byte[] b = new byte[6];
+        for (int i = 0; i < 6; i++) b[i] = (byte) Integer.parseInt(parts[i], 16);
+        return b;
+    }
+
+    boolean sendWol(Pc pc) {
+        byte[] mac = macBytes(pc.mac);
+        if (mac == null) return false;
+        byte[] packet = new byte[102];
+        for (int i = 0; i < 6; i++) packet[i] = (byte) 0xFF;
+        for (int i = 1; i <= 16; i++) System.arraycopy(mac, 0, packet, i * 6, 6);
+        List<String> targets = new ArrayList<String>();
+        targets.add("255.255.255.255");
+        String bc = broadcastAddress();
+        if (bc != null && !targets.contains(bc)) targets.add(bc);
+        String pcBc = subnetBroadcast(pc.ip);
+        if (pcBc != null && !targets.contains(pcBc)) targets.add(pcBc);
+        acquireMulticast();
+        DatagramSocket sock = null;
+        boolean sent = false;
+        try {
+            sock = new DatagramSocket();
+            sock.setBroadcast(true);
+            for (int round = 0; round < 3; round++) {
+                for (String t : targets) {
+                    for (int port : new int[]{9, 7}) {
+                        try {
+                            sock.send(new DatagramPacket(packet, packet.length,
+                                    InetAddress.getByName(t), port));
+                            sent = true;
+                        } catch (Exception ignored) {}
+                    }
+                }
+                Thread.sleep(120);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (sock != null) sock.close();
+            releaseMulticast();
+        }
+        return sent;
+    }
+
+    void wakeOne(final Pc pc) { wakeAndUnlockOne(pc); }
+
+    // ---- jobs ----
+    Job startJob(Pc pc, String action) {
+        Job j = new Job(action);
+        pc.job = j;
+        beginWork();
+        return j;
+    }
+
+    void endJob(Pc pc, Job j) {
+        if (j != null && pc.job == j) pc.job = null;
+        if (!busyAny()) endWork();
+    }
+
+    // Foreground service: only while at least one PC has a job running,
+    // so a long wake/unlock still finishes if the screen turns off or the
+    // app is backgrounded.
+    void beginWork() {
+        // Every job here starts from a tap in the (foreground) UI.
+        // startForegroundService() + startForeground() in onStartCommand()
+        // makes this a dataSync foreground service while the job runs.
+        Intent i = new Intent(this, WorkService.class);
+        i.putExtra("text", "পিসিতে কাজ চলছে...");
+        try {
+            startForegroundService(i);
+        } catch (Exception ignored) {
+            // best-effort: a job already in flight will keep running even if this fails
+        }
+    }
+
+    void endWork() {
+        try { stopService(new Intent(this, WorkService.class)); } catch (Exception ignored) {}
+    }
+
+    // Second tap on the running button: stop waiting and cut the live connection.
+    void cancelPc(Pc pc) {
+        Job j = pc.job;
+        if (j == null) return;
+        j.cancelled = true;
+        HttpURLConnection c = j.conn;
+        if (c != null) {
+            try { c.disconnect(); } catch (Exception ignored) {}
+        }
+        pc.job = null;
+        pc.status = 0;
+        pc.msg = "বাতিল করা হয়েছে। কাজটি পিসিতে আগেই পৌঁছে থাকতে পারে, অবস্থা যাচাই হচ্ছে।";
+        logAction(pc.name, j.action, false, "বাতিল");
+        toast(pc.name + ": বাতিল করা হয়েছে");
+        render();
+        refreshOne(pc, null);
+    }
+
+    void cancelAction(String action) {
+        for (Pc p : pcs) {
+            if (p.job != null && p.job.action.equals(action)) cancelPc(p);
+        }
+    }
+
+    boolean bulkRunning(String action) {
+        for (Pc p : pcs) if (p.job != null && p.job.action.equals(action)) return true;
+        return false;
+    }
+
+    void bulkClick(String action) {
+        if (bulkRunning(action)) cancelAction(action);
+        else groupAction(action);
+    }
+
+    void bulkWakeClick() {
+        if (bulkRunning("wake")) cancelAction("wake");
+        else wakeAllConfirm();
+    }
+
+    // ---- wake-on-LAN + unlock ----
+    void wakeAndUnlockOne(final Pc pc) {
+        if (pc.job != null) { toast("এই পিসিতে একটি কাজ চলছে"); return; }
+        final Job j = startJob(pc, "wake");
+        pc.msg = "অবস্থা যাচাই হচ্ছে...";
+        render();
+        pool.execute(new Runnable() {
+            public void run() {
+                try {
+                    Result r = httpPost(pc.ip, "/status", 2500, j);
+                    if (j.cancelled) return;
+                    if (r.reachable) {
+                        applyResult(pc, r);
+                        unlockBody(pc, j);
+                        return;
+                    }
+                    if (pc.mac.isEmpty()) {
+                        pc.status = 2;
+                        pc.msg = "বন্ধ আছে, কিন্তু MAC ঠিকানা নেই বলে অন করা যাচ্ছে না";
+                        toast(pc.name + ": MAC ঠিকানা যোগ করুন");
+                        return;
+                    }
+                    if (!sendWol(pc)) {
+                        pc.status = 2;
+                        pc.msg = "অন করার সিগন্যাল পাঠানো যায়নি, Wi-Fi সংযোগ দেখুন";
+                        return;
+                    }
+                    if (j.cancelled) return;
+                    pc.msg = "অন করার সিগন্যাল পাঠানো হয়েছে, চালু হওয়ার অপেক্ষায়...";
+                    render();
+                    pollUntilOn(pc, true, 150000);
+                } finally {
+                    endJob(pc, j);
+                    render();
+                }
+            }
+        });
+    }
+
+    // Unlock a PC that is reachable. Runs on the worker thread.
+    void unlockBody(Pc pc, Job j) {
+        pc.msg = "আনলক করা হচ্ছে...";
+        render();
+        Result u = httpPost(pc.ip, "/unlock", 15000, j);
+        if (j != null && j.cancelled) return;
+        applyResult(pc, u);
+        pc.msg = u.ok ? "আনলক সম্পন্ন" : u.message;
+        logAction(pc.name, "unlock", u.ok, pc.msg);
+    }
+
+    // Poll /status until the PC answers (or the job is cancelled / times out).
+    boolean pollUntilOn(final Pc pc, boolean unlockWhenUp, long timeoutMs) {
+        Job j = pc.job;
+        try {
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            while (System.currentTimeMillis() < deadline) {
+                if (j == null || j.cancelled) return false;
+                Result r = httpPost(pc.ip, "/status", 2500, j);
+                if (j == null || j.cancelled) return false;
+                if (r.reachable) {
+                    applyResult(pc, r);
+                    if (unlockWhenUp) unlockBody(pc, j);
+                    else pc.msg = "চালু হয়েছে";
+                    return true;
+                }
+                long left = (deadline - System.currentTimeMillis()) / 1000;
+                pc.msg = "চালু হওয়ার অপেক্ষায়... (আর " + left + " সেকেন্ড)";
+                render();
+                try { Thread.sleep(5000); } catch (InterruptedException ignored) { return false; }
+            }
+            if (j != null && !j.cancelled) {
+                pc.status = 2;
+                pc.msg = "চালু হয়নি। LAN ক্যাবল, BIOS-এ Wake on LAN ও মেইন পাওয়ার চালু আছে কি না দেখুন।";
+            }
+            return false;
+        } finally {
+            endJob(pc, j);
+            render();
+        }
+    }
+
+    void wakeAndUnlockAll() {
+        if (!ready()) return;
+        final List<Pc> targets = new ArrayList<Pc>();
+        for (Pc p : pcs) if (p.job == null) targets.add(p);
+        if (targets.isEmpty()) { toast("কাজ চলছে, একটু অপেক্ষা করুন"); return; }
+        for (Pc pc : targets) {
+            startJob(pc, "wake");
+            pc.msg = "অবস্থা যাচাই হচ্ছে...";
+        }
+        render();
+        pool.execute(new Runnable() {
+            public void run() {
+                // 1) which PCs are already on? unlock those now
+                final List<Pc> off = Collections.synchronizedList(new ArrayList<Pc>());
+                final CountDownLatch latch = new CountDownLatch(targets.size());
+                for (final Pc pc : targets) {
+                    final Job j = pc.job;
+                    pool.execute(new Runnable() {
+                        public void run() {
+                            try {
+                                if (j == null || j.cancelled) return;
+                                Result r = httpPost(pc.ip, "/status", 3000, j);
+                                if (j.cancelled) return;
+                                if (r.reachable) {
+                                    applyResult(pc, r);
+                                    unlockBody(pc, j);
+                                } else {
+                                    off.add(pc);
+                                }
+                            } finally {
+                                if (j != null && !j.cancelled && pc.job == j && j.conn != null) {
+                                    // keep the job until the PC is confirmed in phase 2
+                                }
+                                latch.countDown();
+                                render();
+                            }
+                        }
+                    });
+                }
+                try { latch.await(40, TimeUnit.SECONDS); } catch (Exception ignored) {}
+
+                // 2) wake the rest, then unlock each as it comes up
+                final List<Pc> waiting = new ArrayList<Pc>();
+                for (Pc pc : new ArrayList<Pc>(off)) {
+                    if (pc.job == null || pc.job.cancelled) continue;
+                    if (pc.mac.isEmpty()) {
+                        endJob(pc, pc.job);
+                        pc.status = 2;
+                        pc.msg = "বন্ধ আছে, কিন্তু MAC ঠিকানা নেই বলে অন করা যাচ্ছে না";
+                    } else {
+                        pc.msg = "অন করার সিগন্যাল পাঠানো হচ্ছে...";
+                        waiting.add(pc);
+                    }
+                }
+                render();
+                for (Pc pc : waiting) sendWol(pc);
+                final CountDownLatch latch2 = new CountDownLatch(waiting.size());
+                for (final Pc pc : waiting) {
+                    pool.execute(new Runnable() {
+                        public void run() {
+                            try { pollUntilOn(pc, true, 150000); }
+                            finally { latch2.countDown(); render(); }
+                        }
+                    });
+                }
+                try { latch2.await(180, TimeUnit.SECONDS); } catch (Exception ignored) {}
+                for (Pc pc : targets) endJob(pc, pc.job);
+                toast("সব চালু ও আনলক শেষ হয়েছে");
+                render();
+            }
+        });
+    }
+
+    String phoneIp() {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+            int ip = wm.getConnectionInfo().getIpAddress();
+            if (ip != 0) {
+                return (ip & 0xff) + "." + ((ip >> 8) & 0xff) + "."
+                        + ((ip >> 16) & 0xff) + "." + ((ip >> 24) & 0xff);
+            }
+        } catch (Exception ignored) {}
+        try {
+            Enumeration<NetworkInterface> ifs = NetworkInterface.getNetworkInterfaces();
+            while (ifs.hasMoreElements()) {
+                Enumeration<InetAddress> addrs = ifs.nextElement().getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress a = addrs.nextElement();
+                    if (!a.isLoopbackAddress() && a.getHostAddress().indexOf(':') < 0)
+                        return a.getHostAddress();
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    String subnetBroadcast(String ip) {
+        if (!validIp(ip)) return null;
+        return ip.substring(0, ip.lastIndexOf('.') + 1) + "255";
+    }
+
+    String broadcastAddress() {
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+            DhcpInfo dhcp = wm.getDhcpInfo();
+            if (dhcp != null && dhcp.ipAddress != 0) {
+                int bc = (dhcp.ipAddress & dhcp.netmask) | ~dhcp.netmask;
+                return (bc & 0xff) + "." + ((bc >> 8) & 0xff) + "."
+                        + ((bc >> 16) & 0xff) + "." + ((bc >> 24) & 0xff);
+            }
+        } catch (Exception ignored) {}
+        String ip = phoneIp();
+        return ip == null ? null : subnetBroadcast(ip);
+    }
+
+    void discover() { discover(null); }
+
+    void discover(final Runnable onDone) {
+        if (discovering) { toast("খোঁজা চলছে, একটু অপেক্ষা করুন"); return; }
+        final String myIp = phoneIp();
+        if (myIp == null || !validIp(myIp)) {
+            toast("Wi-Fi সংযোগ পাওয়া যাচ্ছে না। ল্যাবের Wi-Fi-তে যুক্ত হয়ে আবার চেষ্টা করুন।");
+            if (discoverSpinner != null) discoverSpinner.setVisibility(View.GONE);
+            if (discoverBtn != null) discoverBtn.setEnabled(true);
+            return;
+        }
+        discovering = true;
+        ui.post(new Runnable() {
+            public void run() {
+                if (discoverSpinner != null) discoverSpinner.setVisibility(View.VISIBLE);
+                if (discoverBtn != null) {
+                    discoverBtn.setEnabled(false);
+                    setIconLabel(discoverBtn, "খোঁজা হচ্ছে...", R.drawable.ic_search, INK, 18);
+                }
+            }
+        });
+        acquireMulticast();
+        pool.execute(new Runnable() {
+            public void run() {
+                final String base = myIp.substring(0, myIp.lastIndexOf('.') + 1);
+                final List<String> found = Collections.synchronizedList(new ArrayList<String>());
+                ExecutorService scan = Executors.newFixedThreadPool(64);
+                final CountDownLatch latch = new CountDownLatch(254);
+                for (int i = 1; i <= 254; i++) {
+                    final String ip = base + i;
+                    scan.execute(new Runnable() {
+                        public void run() {
+                            if (!ip.equals(myIp)) {
+                                Socket s = null;
+                                try {
+                                    s = new Socket();
+                                    s.connect(new InetSocketAddress(ip, PORT), 350);
+                                    found.add(ip);
+                                } catch (Exception ignored) {
+                                } finally {
+                                    try { if (s != null) s.close(); } catch (Exception ignored) {}
+                                }
+                            }
+                            latch.countDown();
+                        }
+                    });
+                }
+                try { latch.await(30, TimeUnit.SECONDS); } catch (Exception ignored) {}
+                scan.shutdownNow();
+
+                int fresh = 0;
+                for (String ip : found) {
+                    Pc pc = findByIp(ip);
+                    boolean isNew = pc == null;
+                    if (isNew) { pc = new Pc(ip, ip, ""); pcs.add(pc); fresh++; }
+                    if (!token().isEmpty()) {
+                        Result r = httpPost(ip, "/status", 3000);
+                        applyResult(pc, r);
+                    } else {
+                        pc.status = 1;
+                        pc.msg = "পাওয়া গেছে, টোকেন দিলে নাম ও MAC সংরক্ষিত হবে";
+                    }
+                }
+                save();
+                discovering = false;
+                releaseMulticast();
+                toast(found.isEmpty() ? "কোনো পিসি পাওয়া যায়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন।"
+                        : (fresh > 0 ? fresh + "টি নতুন পিসি যোগ হয়েছে"
+                                      : "নতুন কোনো পিসি পাওয়া যায়নি, তালিকা হালনাগাদ হয়েছে"));
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (discoverSpinner != null) discoverSpinner.setVisibility(View.GONE);
+                        if (discoverBtn != null) {
+                            discoverBtn.setEnabled(true);
+                            setIconLabel(discoverBtn, "নেটওয়ার্কে পিসি খুঁজুন", R.drawable.ic_search, MUTED, 18);
+                        }
+                    }
+                });
+                render();
+                if (onDone != null) ui.post(onDone);
+            }
+        });
+    }
+
+    // ---------- theme (11) ----------
+    boolean isNightNow() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    void applyPalette() {
+        nightMode = resolveNight();
+        if (nightMode) {
+            BG = 0xFF121417; SURFACE = 0xFF1C2026; INK = 0xFFE8ECF1; MUTED = 0xFF9AA4B0;
+            LINE = 0xFF2C333B; ACCENT = 0xFF4FB3BC; ACCENT_SOFT = 0xFF1E3A3D; NEUTRAL_SOFT = 0xFF262C34;
+            OK = 0xFF5CC495; OK_SOFT = 0xFF1D3A2D; BAD = 0xFFE57B78; BAD_SOFT = 0xFF3D2427;
+            WARN = 0xFFE0A85A; WARN_SOFT = 0xFF3A3020;
+            FIELD_BG = 0xFF262C34; FIELD_BORDER = 0xFF3A424C;
+        } else {
+            BG = 0xFFF7F8FA; SURFACE = 0xFFFFFFFF; INK = 0xFF1F2733; MUTED = 0xFF75808E;
+            LINE = 0xFFE7EAF0; ACCENT = 0xFF0E7C86; ACCENT_SOFT = 0xFFE6F2F3; NEUTRAL_SOFT = 0xFFF1F4F7;
+            OK = 0xFF2E8B62; OK_SOFT = 0xFFEAF5EF; BAD = 0xFFC0504D; BAD_SOFT = 0xFFFBEDED;
+            WARN = 0xFFB7791F; WARN_SOFT = 0xFFFBF3E2;
+            FIELD_BG = 0xFFFBFCFD; FIELD_BORDER = LINE;
+        }
+    }
+    boolean nightMode = false;
+    Button headline, allUnlock, allLock, allOff, discoverBtn;
+    ProgressBar discoverSpinner;
+    LinearLayout pullBar;
+    ImageView pullIcon;
+    ImageView selectAllBox;
+    ObjectAnimator pullSpin;
+
+    void refreshBulkLabels() {
+        if (headline == null) return;
+        setBulk(headline, bulkRunning("wake"), "সব চালু ও আনলক", R.drawable.ic_power, ACCENT, ACCENT);
+        setBulk(allUnlock, bulkRunning("unlock"), "সব আনলক", R.drawable.ic_unlock, ACCENT, ACCENT);
+        setBulk(allLock, bulkRunning("lock"), "সব লক", R.drawable.ic_lock, MUTED, INK);
+        setBulk(allOff, bulkRunning("shutdown"), "সব বন্ধ", R.drawable.ic_power, BAD, BAD);
+    }
+
+    void setBulk(Button b, boolean running, String label, int icon, int iconTint, int textColor) {
+        if (running) {
+            b.setText("থামান");
+            b.setTextColor(BAD);
+        } else {
+            setIconLabel(b, label, icon, iconTint, 18);
+            b.setTextColor(textColor);
+        }
+    }
+
+    // ---- pull-to-refresh bar ----
+    void setPullHeight(int px) {
+        LinearLayout.LayoutParams lp2 = (LinearLayout.LayoutParams) pullBar.getLayoutParams();
+        lp2.height = px;
+        pullBar.setLayoutParams(lp2);
+    }
+
+    void animatePullHeight(int to) {
+        int from = Math.max(0, pullBar.getLayoutParams().height);
+        ValueAnimator va = ValueAnimator.ofInt(from, to);
+        va.setDuration(180);
+        va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            public void onAnimationUpdate(ValueAnimator a) { setPullHeight((Integer) a.getAnimatedValue()); }
+        });
+        va.start();
+    }
+
+    void startPullRefresh() {
+        buzz(20);
+        animatePullHeight(ROW);
+        if (pullSpin == null) {
+            pullSpin = ObjectAnimator.ofFloat(pullIcon, "rotation", 0f, 360f);
+            pullSpin.setDuration(700);
+            pullSpin.setRepeatCount(ObjectAnimator.INFINITE);
+            pullSpin.setInterpolator(new LinearInterpolator());
+        }
+        pullSpin.start();
+        refreshAll();
+        if (pcs.isEmpty() || token().isEmpty()) {
+            ui.postDelayed(new Runnable() { public void run() { hidePullIndicator(); } }, 800);
+        }
+    }
+
+    void hidePullIndicator() {
+        if (pullSpin != null) pullSpin.cancel();
+        if (pullIcon != null) pullIcon.setRotation(0);
+        if (pullBar != null) animatePullHeight(0);
+    }
+
+    // ---- theme: device default, or the user's choice (1) ----
+    int themeIconRes() {
+        String m = getSharedPreferences("labunlock", MODE_PRIVATE).getString("theme", "system");
+        if (m.equals("light")) return R.drawable.ic_sun;
+        if (m.equals("dark")) return R.drawable.ic_moon;
+        return R.drawable.ic_monitor;
+    }
+
+    boolean resolveNight() {
+        String m = getSharedPreferences("labunlock", MODE_PRIVATE).getString("theme", "system");
+        if (m.equals("dark")) return true;
+        if (m.equals("light")) return false;
+        return isNightNow();
+    }
+
+    void themeDialog() {
+        final String[] names = {"ডিফল্ট", "লাইট", "ডার্ক"};
+        final String[] keys = {"system", "light", "dark"};
+        final int[] iconsArr = {R.drawable.ic_monitor, R.drawable.ic_sun, R.drawable.ic_moon};
+        final String cur = prefs.getString("theme", "system");
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(0, dp(4), 0, dp(4));
+        final AlertDialog[] holder = new AlertDialog[1];
+
+        for (int i = 0; i < names.length; i++) {
+            final String key = keys[i];
+            boolean selected = cur.equals(key);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(18), dp(12), dp(18), dp(12));
+            row.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT)));
+            ImageView iv = new ImageView(this);
+            iv.setImageDrawable(icon(iconsArr[i], selected ? ACCENT : MUTED, 22));
+            row.addView(iv, lp(dp(22), dp(22), 0));
+            TextView label = text(names[i], 15, selected ? ACCENT : INK, selected);
+            LinearLayout.LayoutParams llp = lp(0, -2, 1);
+            llp.leftMargin = dp(14);
+            row.addView(label, llp);
+            if (selected) {
+                ImageView check = new ImageView(this);
+                check.setImageDrawable(icon(R.drawable.ic_check, ACCENT, 18));
+                row.addView(check, lp(dp(18), dp(18), 0));
+            }
+            row.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    prefs.edit().putString("theme", key).apply();
+                    if (holder[0] != null) holder[0].dismiss();
+                    if (busyAny()) toast("কাজ শেষ হলে থিম বদলাবে");
+                    else recreate();
+                }
+            });
+            panel.addView(row, lp(-1, -2, 0));
+        }
+
+        holder[0] = new AlertDialog.Builder(this)
+                .setTitle("থিম")
+                .setView(panel)
+                .setNegativeButton("বাতিল", null).create();
+        holder[0].show();
+    }
+
+    boolean busyAny() {
+        for (Pc p : pcs) if (p.job != null) return true;
+        return false;
+    }
+
+
+    // ---------- filters & groups (5) ----------
+    View filterBar() {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        int onCount = 0, offCount = 0;
+        for (Pc p : pcs) {
+            if (p.status == 1) onCount++;
+            else if (p.status == 2) offCount++;
+        }
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.addView(chip("সব · " + pcs.size(), filterStatus == 0, new Runnable() {
+            public void run() { filterStatus = 0; render(); } }));
+        row.addView(chip("অনলাইন · " + onCount, filterStatus == 1, new Runnable() {
+            public void run() { filterStatus = 1; render(); } }));
+        row.addView(chip("বন্ধ · " + offCount, filterStatus == 2, new Runnable() {
+            public void run() { filterStatus = 2; render(); } }));
+        hs.addView(row);
+        wrap.addView(hs);
+
+        List<String> groups = groups();
+        if (!groups.isEmpty()) {
+            HorizontalScrollView hs2 = new HorizontalScrollView(this);
+            hs2.setHorizontalScrollBarEnabled(false);
+            LinearLayout row2 = new LinearLayout(this);
+            row2.setOrientation(LinearLayout.HORIZONTAL);
+            row2.addView(chip("সব গ্রুপ", filterGroup == null, new Runnable() {
+                public void run() { filterGroup = null; render(); } }));
+            for (final String g : groups) {
+                row2.addView(chip(g, g.equals(filterGroup), new Runnable() {
+                    public void run() { filterGroup = g; render(); } }));
+            }
+            hs2.addView(row2);
+            wrap.addView(hs2, lpTop(-1, -2, 0, 6));
+        }
+        LinearLayout.LayoutParams wp = lpTop(-1, -2, 0, 0);
+        wp.bottomMargin = dp(10);
+        wrap.setLayoutParams(wp);
+        return wrap;
+    }
+
+    TextView chip(String label, boolean isSelected, Runnable onTap) {
+        final Runnable tap = onTap;
+        TextView t = text(label, 13, isSelected ? ACCENT : INK, isSelected);
+        t.setGravity(Gravity.CENTER);
+        t.setMinHeight(SMALL);
+        t.setMinimumHeight(SMALL);
+        t.setPadding(dp(16), 0, dp(16), 0);
+        GradientDrawable chipBg = isSelected ? rounded(ACCENT_SOFT, 24) : bordered(SURFACE, 24);
+        if (isSelected) chipBg.setStroke(dp(1), ACCENT);
+        t.setBackground(ripple(chipBg));
+        LinearLayout.LayoutParams p = lp(-2, SMALL, 0);
+        p.rightMargin = dp(8);
+        t.setLayoutParams(p);
+        t.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { tap.run(); }
+        });
+        return t;
+    }
+
+    List<String> groups() {
+        TreeSet<String> set = new TreeSet<String>();
+        for (Pc p : pcs) if (p.group != null && !p.group.isEmpty()) set.add(p.group);
+        return new ArrayList<String>(set);
+    }
+
+    // (6) online first, then busy, token error, unknown, offline; each block by name
+    List<Pc> visiblePcs() {
+        List<Pc> out = new ArrayList<Pc>();
+        for (Pc p : pcs) {
+            if (filterStatus == 1 && p.status != 1) continue;
+            if (filterStatus == 2 && p.status != 2) continue;
+            if (filterGroup != null && !filterGroup.equals(p.group)) continue;
+            out.add(p);
+        }
+        Collections.sort(out, new Comparator<Pc>() {
+            public int compare(Pc a, Pc b) {
+                int d = rank(a) - rank(b);
+                return d != 0 ? d : a.name.compareToIgnoreCase(b.name);
+            }
+        });
+        return out;
+    }
+
+    int rank(Pc p) {
+        switch (p.status) {
+            case 1: return 0;
+            case 3: return 1;
+            case 4: return 2;
+            case 0: return 3;
+            default: return 4;
+        }
+    }
+
+    View wifiBanner() {                                                     // (10)
+        TextView t = text("Wi-Fi সংযোগ নেই। ল্যাবের Wi-Fi-তে যুক্ত হলে পিসি খোঁজা ও অন করা যাবে।", 13, WARN, false);
+        t.setPadding(dp(14), dp(10), dp(14), dp(10));
+        t.setBackground(rounded(WARN_SOFT, 12));
+        LinearLayout.LayoutParams p = lpTop(-1, -2, 0, 0);
+        p.bottomMargin = dp(10);
+        t.setLayoutParams(p);
+        return t;
+    }
+
+    String ago(long t) {                                                    // (7)
+        long s = (System.currentTimeMillis() - t) / 1000;
+        if (s < 60) return "এইমাত্র";
+        if (s < 3600) return (s / 60) + " মিনিট আগে";
+        if (s < 86400) return (s / 3600) + " ঘণ্টা আগে";
+        return (s / 86400) + " দিন আগে";
+    }
+
+    void buzz(long ms) {
+        try {
+            android.os.Vibrator v = (android.os.Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (v != null && v.hasVibrator()) v.vibrate(ms);
+        } catch (Exception ignored) {
+            // no vibrator hardware, or permission revoked by the user: skip silently
+        }
+    }
+
+    void copyToClipboard(String label, String value) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText(label, value));
+        toast(label + " কপি হয়েছে");
+    }
+
+    String joinDots(List<String> parts) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) sb.append("  •  ");
+            sb.append(parts.get(i));
+        }
+        return sb.toString();
+    }
+
+    String join(List<String> lines) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.size(); i++) {
+            if (i > 0) sb.append('\n');
+            sb.append(lines.get(i));
+        }
+        return sb.toString();
+    }
+
+    // (9) action history, kept to the last 100 entries
+    synchronized void logAction(String pcName, String action, boolean ok, String msg) {
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("log", "[]"));
+            JSONObject o = new JSONObject();
+            o.put("t", System.currentTimeMillis());
+            o.put("pc", pcName);
+            o.put("a", label(action));
+            o.put("ok", ok);
+            o.put("m", msg == null ? "" : msg);
+            JSONArray out = new JSONArray();
+            for (int i = Math.max(0, arr.length() - 99); i < arr.length(); i++) out.put(arr.get(i));
+            out.put(o);
+            prefs.edit().putString("log", out.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    void showHistory() {
+        List<String> lines = new ArrayList<String>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("log", "[]"));
+            SimpleDateFormat fmt = new SimpleDateFormat("dd/MM HH:mm", Locale.US);
+            for (int i = arr.length() - 1; i >= 0 && lines.size() < 60; i--) {
+                JSONObject o = arr.getJSONObject(i);
+                lines.add(fmt.format(new Date(o.optLong("t"))) + "  " + o.optString("pc") + "  "
+                        + o.optString("a") + "  " + (o.optBoolean("ok") ? "সফল" : "ব্যর্থ"));
+            }
+        } catch (Exception ignored) {}
+        new AlertDialog.Builder(this)
+                .setTitle("কার্যের ইতিহাস")
+                .setMessage(lines.isEmpty() ? "এখনো কোনো কাজ সম্পন্ন হয়নি।" : join(lines))
+                .setPositiveButton("ঠিক আছে", null)
+                .setNeutralButton("ইতিহাস মুছুন", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        prefs.edit().remove("log").apply();
+                        toast("ইতিহাস মুছে ফেলা হয়েছে");
+                    }
+                }).show();
+    }
+
+    // (14) confirmation with a Yes button and a clear message
+    void askConfirm(String title, String message, final Runnable go) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton("হ্যাঁ", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) { go.run(); }
+                })
+                .setNegativeButton("না", null)
+                .show();
+    }
+
+    String bulkMessage(String action, int n) {
+        if (action.equals("unlock")) return n + " টি পিসিতে আনলক পাঠানো হবে। পিসিগুলো চালু থাকতে হবে।";
+        if (action.equals("lock")) return n + " টি পিসি লক করা হবে।";
+        if (action.equals("sleep")) return n + " টি পিসি স্লিপ মোডে পাঠানো হবে।";
+        if (action.equals("restart")) return n + " টি পিসি রিস্টার্ট হবে। খোলা কাজ সেভ করা আছে কি না নিশ্চিত হোন।";
+        if (action.equals("shutdown")) return n + " টি পিসি এখনই বন্ধ হবে। খোলা কাজ সেভ করা আছে কি না নিশ্চিত হোন।";
+        return n + " টি পিসিতে কাজ করা হবে।";
+    }
+
+    void wakeAllConfirm() {
+        if (!ready()) return;
+        askConfirm("নিশ্চিত করুন",
+                pcs.size() + " টি পিসি অন করে আনলক করা হবে। বন্ধগুলো চালু হতে কয়েক মিনিট লাগতে পারে।",
+                new Runnable() { public void run() { wakeAndUnlockAll(); } });
+    }
+
+    void groupAction(final String action) {
+        if (!ready()) return;
+        final List<Pc> targets = new ArrayList<Pc>(pcs);
+        askConfirm("নিশ্চিত করুন", bulkMessage(action, targets.size()), new Runnable() {
+            public void run() { runOn(targets, action); }
+        });
+    }
+
+    // (8) runs one action on many PCs in parallel; shows a per-PC result list
+    void runOn(final List<Pc> targets, final String action) {
+        final List<Pc> list = new ArrayList<Pc>();
+        for (Pc p : targets) if (p.job == null) list.add(p);
+        if (list.isEmpty()) return;
+        final Map<Pc, Job> jobs = new HashMap<Pc, Job>();
+        for (Pc p : list) {
+            jobs.put(p, startJob(p, action));
+            p.msg = label(action) + " পাঠানো হচ্ছে...";
+        }
+        render();
+        pool.execute(new Runnable() {
+            public void run() {
+                final List<String> lines = Collections.synchronizedList(new ArrayList<String>());
+                final AtomicInteger okCount = new AtomicInteger(0);
+                final CountDownLatch latch = new CountDownLatch(list.size());
+                for (final Pc pc : list) {
+                    final Job j = jobs.get(pc);
+                    pool.execute(new Runnable() {
+                        public void run() {
+                            try {
+                                Result r = httpPost(pc.ip, "/" + action, 15000, j);
+                                if (j.cancelled) { lines.add("বাতিল   " + pc.name); return; }
+                                applyResult(pc, r);
+                                if (r.ok && (action.equals("shutdown") || action.equals("sleep"))) {
+                                    pc.status = 2;
+                                    pc.msg = action.equals("shutdown") ? "বন্ধ করা হয়েছে" : "স্লিপে পাঠানো হয়েছে";
+                                }
+                                if (r.ok) okCount.incrementAndGet();
+                                logAction(pc.name, action, r.ok, pc.msg);
+                                lines.add((r.ok ? "সফল   " : "ব্যর্থ   ") + pc.name + ": " + pc.msg);
+                            } finally {
+                                endJob(pc, j);
+                                latch.countDown();
+                                render();
+                            }
+                        }
+                    });
+                }
+                try { latch.await(30, TimeUnit.SECONDS); } catch (Exception ignored) {}
+                final List<String> copy = new ArrayList<String>(lines);
+                Collections.sort(copy);
+                ui.post(new Runnable() {
+                    public void run() {
+                        toast(label(action) + ": " + okCount.get() + "/" + list.size() + " টি সফল");
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle(label(action) + " — ফলাফল")
+                                .setMessage(join(copy))
+                                .setPositiveButton("ঠিক আছে", null).show();
+                        render();
+                    }
+                });
+            }
+        });
+    }
+
+    // ---------- multi-select (4) ----------
+    void refreshSelectAllBox() {
+        if (selectAllBox == null) return;
+        if (pcs.isEmpty()) { selectAllBox.setVisibility(View.GONE); return; }
+        selectAllBox.setVisibility(View.VISIBLE);
+        boolean allSelected = selectMode && selected.size() == visiblePcs().size() && !visiblePcs().isEmpty();
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(dp(5));
+        g.setStroke(dp(2), allSelected ? ACCENT : MUTED);
+        g.setColor(allSelected ? ACCENT : SURFACE);
+        selectAllBox.setBackground(ripple(g));
+        selectAllBox.setImageDrawable(allSelected ? icon(R.drawable.ic_check, Color.WHITE, 12) : null);
+    }
+
+    // Tapping the header tick box: start selection with everything checked,
+    // or clear it if everything is already checked.
+    void toggleSelectAll() {
+        List<Pc> vis = visiblePcs();
+        if (vis.isEmpty()) return;
+        if (!selectMode) {
+            selectMode = true;
+            selected.clear();
+            selected.addAll(vis);
+        } else if (selected.size() == vis.size()) {
+            selectMode = false;
+            selected.clear();
+        } else {
+            selected.clear();
+            selected.addAll(vis);
+        }
+        render();
+    }
+
+    void enterSelect(Pc first) {
+        selectMode = true;
+        selected.clear();
+        selected.add(first);
+        toast("পিসি নির্বাচন করুন, তারপর কাজ বেছে নিন");
+        render();
+    }
+
+    void exitSelect() {
+        selectMode = false;
+        selected.clear();
+        render();
+    }
+
+    void toggleSelect(Pc p) {
+        if (!selected.remove(p)) selected.add(p);
+        render();
+    }
+
+    View selectBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        bar.setPadding(dp(12), dp(10), dp(12), dp(12));
+        bar.setBackground(bordered(ACCENT_SOFT, 14));
+        LinearLayout.LayoutParams bp = lpTop(-1, -2, 0, 0);
+        bp.bottomMargin = dp(10);
+        bar.setLayoutParams(bp);
+        bar.addView(text(selected.size() + " টি পিসি নির্বাচিত", 14, ACCENT, true));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        bar.addView(row, lpTop(-1, -2, 0, 8));
+        ImageButton b1 = colorIconButton(R.drawable.ic_unlock, Color.WHITE, ACCENT, "আনলক");
+        b1.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { selectedAction("unlock"); } });
+        ImageButton b2 = colorIconButton(R.drawable.ic_lock, INK, NEUTRAL_SOFT, "লক");
+        b2.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { selectedAction("lock"); } });
+        ImageButton b3 = colorIconButton(R.drawable.ic_moon, MUTED, NEUTRAL_SOFT, "স্লিপ");
+        b3.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { selectedAction("sleep"); } });
+        ImageButton b4 = colorIconButton(R.drawable.ic_restart, MUTED, NEUTRAL_SOFT, "রিস্টার্ট");
+        b4.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { selectedAction("restart"); } });
+        ImageButton b5 = colorIconButton(R.drawable.ic_power, BAD, BAD_SOFT, "বন্ধ");
+        b5.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { selectedAction("shutdown"); } });
+        ImageButton b6 = colorIconButton(R.drawable.ic_close, MUTED, NEUTRAL_SOFT, "বাতিল");
+        b6.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { exitSelect(); } });
+        LinearLayout.LayoutParams blp = lp(SMALL, SMALL, 0);
+        ImageButton[] group = {b1, b2, b3, b4, b5, b6};
+        for (int i = 0; i < group.length; i++) {
+            if (i > 0) row.addView(gap(6), lp(dp(6), 1, 0));
+            row.addView(group[i], i == 0 ? blp : blp2(blp));
+        }
+        return bar;
+    }
+
+    void selectedAction(final String action) {
+        if (selected.isEmpty()) { toast("কোনো পিসি নির্বাচন করা হয়নি"); return; }
+        final List<Pc> targets = new ArrayList<Pc>(selected);
+        askConfirm("নিশ্চিত করুন", bulkMessage(action, targets.size()), new Runnable() {
+            public void run() {
+                runOn(targets, action);
+                exitSelect();
+            }
+        });
+    }
+
+    View compactCard(final Pc pc) {
+        final boolean sel = selected.contains(pc);
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.HORIZONTAL);
+        c.setGravity(Gravity.CENTER_VERTICAL);
+        c.setPadding(dp(14), dp(12), dp(14), dp(12));
+        c.setBackground(ripple(bordered(sel ? ACCENT_SOFT : SURFACE, 16)));
+        LinearLayout.LayoutParams cp = lp(-1, -2, 0);
+        cp.bottomMargin = dp(10);
+        c.setLayoutParams(cp);
+
+        // empty outlined box, with a tick sign when selected
+        ImageView box = new ImageView(this);
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(dp(5));
+        g.setStroke(dp(2), sel ? ACCENT : MUTED);
+        g.setColor(sel ? ACCENT : SURFACE);
+        box.setBackground(g);
+        box.setPadding(dp(2), dp(2), dp(2), dp(2));
+        if (sel) box.setImageDrawable(icon(R.drawable.ic_check, Color.WHITE, 13));
+        LinearLayout.LayoutParams bxp = lp(dp(22), dp(22), 0);
+        bxp.rightMargin = dp(12);
+        c.addView(box, bxp);
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.addView(text(pc.name, 15, INK, true));
+        List<String> bits = new ArrayList<String>();
+        bits.add(pc.ip);
+        if (!pc.mac.isEmpty()) bits.add(pc.mac);
+        if (!pc.group.isEmpty()) bits.add(pc.group);
+        info.addView(text(joinDots(bits), 12, MUTED, false));
+        c.addView(info, lp(0, -2, 1));
+
+        c.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { toggleSelect(pc); }
+        });
+        return c;
+    }
+
+    // ---------- first-run wizard (13) ----------
+    void setupWizard(final int step) {
+        if (step == 0) {
+            new AlertDialog.Builder(this)
+                    .setTitle("স্বাগতম")
+                    .setMessage("তিনটি ধাপে সেটআপ হবে:\n\n১. গোপন টোকেন দিন\n২. ল্যাবের পিসিগুলো খোঁজা হবে\n৩. বন্ধ পিসি অন করতে MAC ঠিকানা যাচাই হবে")
+                    .setCancelable(false)
+                    .setPositiveButton("শুরু করুন", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface di, int w) { setupWizard(1); }
+                    })
+                    .setNegativeButton("পরে", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface di, int w) {
+                            prefs.edit().putBoolean("setup_done", true).apply();
+                        }
+                    }).show();
+        } else if (step == 1) {
+            tokenDialogThen(new Runnable() { public void run() { setupWizard(2); } });
+        } else if (step == 2) {
+            discover(new Runnable() { public void run() { setupWizard(3); } });
+        } else {
+            prefs.edit().putBoolean("setup_done", true).apply();
+            int noMac = 0;
+            for (Pc p : pcs) if (p.mac.isEmpty()) noMac++;
+            String msg;
+            if (pcs.isEmpty()) {
+                msg = "কোনো পিসি পাওয়া যায়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন, বা ম্যানুয়ালি যোগ করুন।";
+            } else if (noMac > 0) {
+                msg = pcs.size() + " টি পিসি যুক্ত হয়েছে।\n" + noMac
+                        + " টি পিসির MAC নেই। বন্ধ পিসি অন করতে সম্পাদনা থেকে MAC যোগ করুন।";
+            } else {
+                msg = pcs.size() + " টি পিসি যুক্ত হয়েছে এবং সবগুলোর MAC আছে।";
+            }
+            new AlertDialog.Builder(this).setTitle("সেটআপ শেষ").setMessage(msg)
+                    .setPositiveButton("ঠিক আছে", null).show();
+        }
+    }
+
+    // ---------- Validation helpers ----------
+
+    boolean validIp(String ip) {
+        if (ip == null) return false;
+        String[] parts = ip.split("\\.");
+        if (parts.length != 4) return false;
+        for (String p : parts) {
+            if (p.isEmpty() || p.length() > 3) return false;
+            try {
+                int v = Integer.parseInt(p);
+                if (v < 0 || v > 255) return false;
+            } catch (Exception e) { return false; }
+        }
+        return true;
+    }
+
+    String normalizeMac(String raw) {
+        if (raw == null) return null;
+        String hex = raw.trim().replace("-", "").replace(":", "")
+                .replace(".", "").replace(" ", "").toUpperCase();
+        if (hex.isEmpty()) return "";
+        if (hex.length() != 12) return null;
+        for (int i = 0; i < 12; i++) {
+            char ch = hex.charAt(i);
+            if (!((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F'))) return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 12; i += 2) {
+            if (i > 0) sb.append(':');
+            sb.append(hex.substring(i, i + 2));
+        }
+        return sb.toString();
+    }
+}

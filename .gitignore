@@ -1,0 +1,18 @@
+# Secrets - never commit
+keystore.properties
+*.keystore
+*.jks
+*.p12
+keystore-password.txt
+
+# Build outputs
+build/
+.gradle/
+*/build/
+*.apk
+*.aab
+
+# Android Studio / local
+*.iml
+local.properties
+.idea/
