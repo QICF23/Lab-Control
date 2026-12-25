@@ -143,6 +143,7 @@ public class MainActivity extends Activity {
     final Handler ui = new Handler(Looper.getMainLooper());
     SharedPreferences prefs;
     boolean sessionUnlocked = false;
+    boolean preserveSessionOnRecreate = false;
     boolean mainBuilt = false;
     View gateOverlay;
     ScrollView mainScroll;
@@ -355,7 +356,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putBoolean("session_unlocked", sessionUnlocked);
+        // Preserve the open session only for an in-app configuration rebuild
+        // (theme switch). Backgrounding must always restore behind the PIN gate.
+        out.putBoolean("session_unlocked", sessionUnlocked && preserveSessionOnRecreate);
         out.putInt("filter_status", filterStatus);
         out.putString("filter_group", filterGroup);
         if (mainScroll != null) out.putInt("scroll_y", mainScroll.getScrollY());
@@ -370,11 +373,18 @@ public class MainActivity extends Activity {
         TOUCH = dp(40); ROW = dp(44); SMALL = dp(36);
         prefs = getSharedPreferences("labunlock", MODE_PRIVATE);
         applySecureFlag();
+        // Restore the UI state from the instance bundle first, then durable
+        // preferences. This also survives process recreation by Android.
         if (saved != null) {
             sessionUnlocked = saved.getBoolean("session_unlocked", false);
-            filterStatus = saved.getInt("filter_status", 0);
-            filterGroup = saved.getString("filter_group");
-            restoreScrollY = saved.getInt("scroll_y", 0);
+            filterStatus = saved.getInt("filter_status", prefs.getInt("ui_filter_status", 0));
+            filterGroup = saved.containsKey("filter_group") ? saved.getString("filter_group") : prefs.getString("ui_filter_group", null);
+            restoreScrollY = saved.getInt("scroll_y", prefs.getInt("ui_scroll_y", 0));
+        } else {
+            sessionUnlocked = !pinSet();
+            filterStatus = prefs.getInt("ui_filter_status", 0);
+            filterGroup = prefs.getString("ui_filter_group", null);
+            restoreScrollY = prefs.getInt("ui_scroll_y", 0);
         }
         removeProfiles();
         migrateToken();
@@ -461,7 +471,16 @@ public class MainActivity extends Activity {
         scroll.setFillViewport(true);
         if (restoreScrollY > 0) {
             final int y = restoreScrollY;
-            scroll.post(new Runnable() { public void run() { scroll.scrollTo(0, y); } });
+            final android.view.ViewTreeObserver.OnGlobalLayoutListener restoreListener =
+                    new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+                public void onGlobalLayout() {
+                    if (scroll.getHeight() <= 0 || scroll.getChildCount() == 0) return;
+                    int max = Math.max(0, scroll.getChildAt(0).getHeight() - scroll.getHeight());
+                    scroll.scrollTo(0, Math.min(y, max));
+                    scroll.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                }
+            };
+            scroll.getViewTreeObserver().addOnGlobalLayoutListener(restoreListener);
         }
         scroll.setClipToPadding(false);
         scroll.setOnTouchListener(new View.OnTouchListener() {
@@ -579,8 +598,19 @@ public class MainActivity extends Activity {
         ui.post(autoRefresh);
     }
 
+    void persistUiState() {
+        if (prefs == null) return;
+        SharedPreferences.Editor e = prefs.edit()
+                .putInt("ui_filter_status", filterStatus)
+                .putInt("ui_scroll_y", mainScroll != null ? mainScroll.getScrollY() : restoreScrollY);
+        if (filterGroup == null) e.remove("ui_filter_group");
+        else e.putString("ui_filter_group", filterGroup);
+        e.apply();
+    }
+
     @Override
     protected void onPause() {
+        persistUiState();
         super.onPause();
         ui.removeCallbacks(autoRefresh);
     }
@@ -588,8 +618,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        // Leaving the app re-locks it. Show the gate right away so the
-        // recent-apps snapshot and the return screen never reveal content.
+        // A theme change recreates this Activity while the user remains inside
+        // the app. Do not treat that configuration recreation as leaving it.
+        if (preserveSessionOnRecreate) {
+            persistUiState();
+            return;
+        }
+        // Leaving the app re-locks it.
+        persistUiState();
         if (pinSet()) sessionUnlocked = false;
     }
 
@@ -1281,7 +1317,8 @@ public class MainActivity extends Activity {
         bp2.leftMargin = dp(8);
         btnRow.addView(ok, bp2);
         LinearLayout.LayoutParams brp = lpTop(-1, -2, 0, 12);
-        brp.bottomMargin = dp(30);
+        brp.bottomMargin = dp(36);
+        box.setPadding(dp(20), dp(6), dp(20), dp(18));
         box.addView(btnRow, brp);
         guideDlg.show();
         openDialogs.add(guideDlg);
@@ -2636,10 +2673,16 @@ public class MainActivity extends Activity {
             }
             row.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
-                    prefs.edit().putString("theme", key).apply();
                     if (holder[0] != null) holder[0].dismiss();
-                    if (busyAny()) toast("কাজ শেষ হলে থিম বদলাবে");
-                    else recreate();
+                    if (key.equals(prefs.getString("theme", "system"))) return;
+                    if (busyAny()) {
+                        toast("কাজ শেষ হলে থিম বদলাবে");
+                        return;
+                    }
+                    persistUiState();
+                    prefs.edit().putString("theme", key).apply();
+                    preserveSessionOnRecreate = true;
+                    recreate();
                 }
             });
             panel.addView(row, lp(-1, -2, 0));
@@ -2672,11 +2715,11 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.addView(chip("সব · " + currentPcs().size(), filterStatus == 0, new Runnable() {
-            public void run() { filterStatus = 0; render(); } }));
+            public void run() { filterStatus = 0; persistUiState(); render(); } }));
         row.addView(chip("অনলাইন · " + onCount, filterStatus == 1, new Runnable() {
-            public void run() { filterStatus = 1; render(); } }));
+            public void run() { filterStatus = 1; persistUiState(); render(); } }));
         row.addView(chip("বন্ধ · " + offCount, filterStatus == 2, new Runnable() {
-            public void run() { filterStatus = 2; render(); } }));
+            public void run() { filterStatus = 2; persistUiState(); render(); } }));
         hs.addView(row);
         wrap.addView(hs);
 
@@ -2687,10 +2730,10 @@ public class MainActivity extends Activity {
             LinearLayout row2 = new LinearLayout(this);
             row2.setOrientation(LinearLayout.HORIZONTAL);
             row2.addView(chip("সব গ্রুপ", filterGroup == null, new Runnable() {
-                public void run() { filterGroup = null; render(); } }));
+                public void run() { filterGroup = null; persistUiState(); render(); } }));
             for (final String g : groups) {
                 row2.addView(chip(g, g.equals(filterGroup), new Runnable() {
-                    public void run() { filterGroup = g; render(); } }));
+                    public void run() { filterGroup = g; persistUiState(); render(); } }));
             }
             hs2.addView(row2);
             wrap.addView(hs2, lpTop(-1, -2, 0, 6));
