@@ -1096,7 +1096,7 @@ public class MainActivity extends Activity {
                         Intent send = new Intent(Intent.ACTION_SEND);
                         send.setType("text/plain");
                         send.putExtra(Intent.EXTRA_TEXT,
-                                Lab Manager পিসি সেটআপ: " + SETUP_PAGE);
+                                "Lab Manager পিসি সেটআপ: " + SETUP_PAGE);
                         startActivity(Intent.createChooser(send, "সেটআপ লিংক পাঠান"));
                     }
                 }).show();
