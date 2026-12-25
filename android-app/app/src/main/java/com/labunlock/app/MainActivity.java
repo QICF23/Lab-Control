@@ -143,6 +143,25 @@ public class MainActivity extends Activity {
     final Handler ui = new Handler(Looper.getMainLooper());
     SharedPreferences prefs;
     boolean sessionUnlocked = false;
+    boolean mainBuilt = false;
+    View gateOverlay;
+    final List<Dialog> openDialogs = new ArrayList<Dialog>();
+
+    class TrackedBuilder extends AlertDialog.Builder {
+        TrackedBuilder(Context c) { super(c); }
+        @Override public AlertDialog show() {
+            AlertDialog d = super.show();
+            openDialogs.add(d);
+            return d;
+        }
+    }
+
+    void dismissAllDialogs() {
+        for (Dialog d : new ArrayList<Dialog>(openDialogs)) {
+            try { d.dismiss(); } catch (Exception ignored) {}
+        }
+        openDialogs.clear();
+    }
     LinearLayout listLayout;
     TextView statsView;
     ImageButton refreshBtn; // kept only so the (unused) spin helpers below still compile
@@ -352,6 +371,7 @@ public class MainActivity extends Activity {
     }
 
     void buildMainUi() {
+        mainBuilt = true;
 
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
@@ -530,15 +550,8 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (pinSet() && !sessionUnlocked) {
-            // Recreate so any open menu/dialog is destroyed and the lock
-            // gate is the only thing on screen.
-            if (getIntent().getBooleanExtra("relocked", false)) {
-                getIntent().removeExtra("relocked");
-                showPinGate();
-            } else {
-                getIntent().putExtra("relocked", true);
-                recreate();
-            }
+            dismissAllDialogs();
+            showPinGate();
             return;
         }
         ui.removeCallbacks(autoRefresh);
@@ -655,10 +668,7 @@ public class MainActivity extends Activity {
                 String val = pinF.getText().toString().trim();
                 if (val.isEmpty()) { toast("একটি পিন দিন"); return; }
                 if (checkPin(val)) {
-                    sessionUnlocked = true;
-                    buildMainUi();
-                    ui.removeCallbacks(autoRefresh);
-                    ui.post(autoRefresh);
+                    unlockSession();
                 } else {
                     toast("ভুল PIN");
                     pinF.setText("");
@@ -666,10 +676,36 @@ public class MainActivity extends Activity {
             }
         });
         v.addView(go, lpTop(-1, ROW, 0, 12));
+        // keep the unlock button reachable above the keyboard
+        android.widget.ScrollView gateScroll = new android.widget.ScrollView(this);
+        gateScroll.setBackgroundColor(BG);
+        gateScroll.setFillViewport(true);
+        v.setLayoutParams(new android.widget.ScrollView.LayoutParams(-1, -2));
+        gateScroll.addView(v);
+        View gateRoot = gateScroll;
 
-        setContentView(v);
-        applyBarInsets(v, dp(32), dp(32), dp(32), dp(32));
+        if (mainBuilt) {
+            // Overlay above the preserved screen; unlock removes it and the
+            // previous screen is exactly as it was left.
+            if (gateOverlay != null && gateOverlay.getParent() != null)
+                ((ViewGroup) gateOverlay.getParent()).removeView(gateOverlay);
+            gateOverlay = gateRoot;
+            addContentView(gateRoot, new ViewGroup.LayoutParams(-1, -1));
+        } else {
+            setContentView(gateRoot);
+        }
+        applyBarInsets(gateRoot, 0, 0, 0, 0);
         if (biometricAvailable()) tryBiometricUnlock();
+    }
+
+    void unlockSession() {
+        sessionUnlocked = true;
+        if (gateOverlay != null && gateOverlay.getParent() != null)
+            ((ViewGroup) gateOverlay.getParent()).removeView(gateOverlay);
+        gateOverlay = null;
+        if (!mainBuilt) buildMainUi();
+        ui.removeCallbacks(autoRefresh);
+        ui.post(autoRefresh);
     }
 
     // ---------- app lock (fingerprint, PIN stays as fallback) ----------
@@ -700,10 +736,7 @@ public class MainActivity extends Activity {
                         @Override
                         public void onAuthenticationSucceeded(
                                 BiometricPrompt.AuthenticationResult result) {
-                            sessionUnlocked = true;
-                            buildMainUi();
-                            ui.removeCallbacks(autoRefresh);
-                            ui.post(autoRefresh);
+                            unlockSession();
                         }
                         // onAuthenticationError / onAuthenticationFailed:
                         // do nothing, the PIN field stays usable as fallback.
@@ -749,7 +782,7 @@ public class MainActivity extends Activity {
     // Menu entry: set a PIN, change it, or remove app lock.
     void appLockDialog() {
         if (!pinSet()) {
-            new AlertDialog.Builder(this)
+            new TrackedBuilder(this)
                     .setTitle("অ্যাপ লক: বন্ধ আছে")
                     .setMessage("চালু করলে অ্যাপ খুলতে প্রথমে ফিঙ্গারপ্রিন্ট চাইবে, "
                             + "ফিঙ্গারপ্রিন্ট না মিললে বা না থাকলে PIN দিয়ে আনলক করা যাবে। "
@@ -760,7 +793,7 @@ public class MainActivity extends Activity {
                     .setNegativeButton("বাতিল", null).show();
             return;
         }
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("অ্যাপ লক: চালু আছে")
                 .setMessage("অ্যাপ খুলতে প্রথমে ফিঙ্গারপ্রিন্ট চাইবে, অথবা PIN দিয়ে আনলক করা যাবে।")
                 .setPositiveButton("লক বন্ধ করুন", new DialogInterface.OnClickListener() {
@@ -777,7 +810,7 @@ public class MainActivity extends Activity {
         final EditText cur = field("বর্তমান PIN", false);
         cur.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         box.addView(cur);
-        new AlertDialog.Builder(this).setTitle("বর্তমান PIN দিন").setView(box)
+        new TrackedBuilder(this).setTitle("বর্তমান PIN দিন").setView(box)
                 .setPositiveButton("পরবর্তী", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
                         String v = cur.getText().toString().trim();
@@ -794,7 +827,7 @@ public class MainActivity extends Activity {
         final EditText cur = field("বর্তমান PIN", false);
         cur.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         box.addView(cur);
-        new AlertDialog.Builder(this).setTitle("লক বন্ধ করতে PIN দিন").setView(box)
+        new TrackedBuilder(this).setTitle("লক বন্ধ করতে PIN দিন").setView(box)
                 .setPositiveButton("বন্ধ করুন", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
                         String v = cur.getText().toString().trim();
@@ -816,7 +849,7 @@ public class MainActivity extends Activity {
         p2.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         box.addView(p1);
         box.addView(p2, lpTop(-1, -2, 0, 8));
-        new AlertDialog.Builder(this).setTitle("অ্যাপ লকের PIN সেট করুন").setView(box)
+        new TrackedBuilder(this).setTitle("অ্যাপ লকের PIN সেট করুন").setView(box)
                 .setPositiveButton("সংরক্ষণ", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
                         String a = p1.getText().toString().trim();
@@ -833,6 +866,7 @@ public class MainActivity extends Activity {
 
     void showMenu(View anchor) {
         final Dialog dlg = new Dialog(this);
+        openDialogs.add(dlg);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -966,7 +1000,7 @@ public class MainActivity extends Activity {
     static final String SETUP_PAGE = "https://qicf23.github.io/LabUnlock/setup/";
 
     void pcSetupDialog() {
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("পিসি সেটআপ ফাইল")
                 .setMessage("পিসিতে agent বসানোর zip ফাইলটি ফোনে ডাউনলোড করে পিসিতে নিতে পারেন, "
                         + "অথবা লিংকটি কপি/শেয়ার করে সরাসরি পিসিতে পাঠাতে পারেন।\n\n" + SETUP_PAGE)
@@ -998,24 +1032,98 @@ public class MainActivity extends Activity {
                 + "ফোনে অ্যাপ বন্ধ থাকলেও চলবে, তবে ফোন ও পিসি একই Wi-Fi-তে থাকতে হবে। "
                 + "Android-এর কারণে কয়েক মিনিট এদিক-ওদিক হতে পারে।",
                 12, MUTED, false), lpTop(-1, -2, 0, 12));
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("সময়সূচি")
                 .setView(box)
                 .setPositiveButton("ঠিক আছে", null).show();
     }
 
     View scheduleBlock(final String label, final String key, int defH, int defM) {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(scheduleRow(label, key, defH, defM));
-        // day-of-week chips: tap to include/exclude a day (e.g. Friday off)
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(12));
+        card.setBackground(rounded(NEUTRAL_SOFT, 12));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.addView(text(label, 14, INK, true));
+        final boolean enabled = prefs.getBoolean(key + "_enabled", false);
+        final TextView state = text(enabled ? "চালু আছে" : "বন্ধ আছে",
+                12, enabled ? ACCENT : MUTED, false);
+        info.addView(state);
+        row.addView(info, lp(0, -2, 1));
+
+        // direct time input: hour : minute (24-hour)
+        final EditText hourF = field("ঘণ্টা", false);
+        hourF.setInputType(InputType.TYPE_CLASS_NUMBER);
+        hourF.setGravity(Gravity.CENTER);
+        hourF.setText(String.format(Locale.US, "%02d", prefs.getInt(key + "_hour", defH)));
+        final EditText minF = field("মিনিট", false);
+        minF.setInputType(InputType.TYPE_CLASS_NUMBER);
+        minF.setGravity(Gravity.CENTER);
+        minF.setText(String.format(Locale.US, "%02d", prefs.getInt(key + "_min", defM)));
+        row.addView(hourF, lp(dp(58), ROW, 0));
+        TextView colon = text(":", 16, INK, true);
+        colon.setPadding(dp(4), 0, dp(4), 0);
+        row.addView(colon, lp(-2, -2, 0));
+        row.addView(minF, lp(dp(58), ROW, 0));
+
+        android.widget.Switch sw = new android.widget.Switch(this);
+        sw.setChecked(enabled);
+        sw.setShowText(false);
+        LinearLayout.LayoutParams swp = lp(-2, -2, 0);
+        swp.leftMargin = dp(10);
+        row.addView(sw, swp);
+        card.addView(row);
+
+        Runnable saveTime = new Runnable() {
+            public void run() {
+                try {
+                    int hh = Integer.parseInt(hourF.getText().toString().trim());
+                    int mm = Integer.parseInt(minF.getText().toString().trim());
+                    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+                        toast("সঠিক সময় দিন (ঘণ্টা ০-২৩, মিনিট ০-৫৯)");
+                        return;
+                    }
+                    prefs.edit().putInt(key + "_hour", hh).putInt(key + "_min", mm).apply();
+                    ScheduleReceiver.arm(MainActivity.this);
+                } catch (Exception e) {
+                    toast("সঠিক সময় দিন (ঘণ্টা ০-২৩, মিনিট ০-৫৯)");
+                }
+            }
+        };
+        android.text.TextWatcher watcher = new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
+            public void onTextChanged(CharSequence c, int a, int b, int d) {}
+            public void afterTextChanged(android.text.Editable e) {
+                if (hourF.getText().length() > 0 && minF.getText().length() > 0) saveTime.run();
+            }
+        };
+        hourF.addTextChangedListener(watcher);
+        minF.addTextChangedListener(watcher);
+        sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean now) {
+                saveTime.run();
+                prefs.edit().putBoolean(key + "_enabled", now).apply();
+                ScheduleReceiver.arm(MainActivity.this);
+                if (now) ensureExactAlarmPermission();
+                state.setText(now ? "চালু আছে" : "বন্ধ আছে");
+                state.setTextColor(now ? ACCENT : MUTED);
+            }
+        });
+
+        // day chips inside the same gray card, Saturday first
         LinearLayout days = new LinearLayout(this);
         days.setOrientation(LinearLayout.HORIZONTAL);
         days.setGravity(Gravity.CENTER);
-        final String[] dayNames = {"রবি", "সোম", "মঙ্গল", "বুধ", "বৃহ", "শুক্র", "শনি"};
-        for (int d = 1; d <= 7; d++) {
-            final int day = d;
-            final TextView chip = text(dayNames[d - 1], 12, INK, false);
+        final int[] order = {7, 1, 2, 3, 4, 5, 6};
+        final String[] dayNames = {"শনি", "রবি", "সোম", "মঙ্গল", "বুধ", "বৃহ", "শুক্র"};
+        for (int i = 0; i < 7; i++) {
+            final int day = order[i];
+            final TextView chip = text(dayNames[i], 12, INK, false);
             chip.setGravity(Gravity.CENTER);
             chip.setPadding(dp(2), dp(6), dp(2), dp(6));
             styleDayChip(chip, scheduleDayEnabled(key, day));
@@ -1028,16 +1136,16 @@ public class MainActivity extends Activity {
                 }
             });
             LinearLayout.LayoutParams cp = lp(0, -2, 1);
-            if (d > 1) cp.leftMargin = dp(5);
+            if (i > 0) cp.leftMargin = dp(5);
             days.addView(chip, cp);
         }
-        col.addView(days, lpTop(-1, -2, 0, 8));
-        return col;
+        card.addView(days, lpTop(-1, -2, 0, 10));
+        return card;
     }
 
     void styleDayChip(TextView chip, boolean on) {
         chip.setTextColor(on ? Color.WHITE : MUTED);
-        chip.setBackground(ripple(rounded(on ? ACCENT : NEUTRAL_SOFT, 10)));
+        chip.setBackground(ripple(rounded(on ? ACCENT : SURFACE, 10)));
     }
 
     boolean scheduleDayEnabled(String key, int day) {
@@ -1056,61 +1164,6 @@ public class MainActivity extends Activity {
             }
         }
         prefs.edit().putString(key + "_days", sb.toString()).apply();
-    }
-
-    View scheduleRow(final String label, final String key, int defH, int defM) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(12), dp(10), dp(12), dp(10));
-        row.setBackground(rounded(NEUTRAL_SOFT, 12));
-        LinearLayout info = new LinearLayout(this);
-        info.setOrientation(LinearLayout.VERTICAL);
-        info.addView(text(label, 14, INK, true));
-        final boolean enabled = prefs.getBoolean(key + "_enabled", false);
-        final int h = prefs.getInt(key + "_hour", defH);
-        final int m = prefs.getInt(key + "_min", defM);
-        final TextView state = text(enabled
-                ? String.format(Locale.US, "প্রতিদিন %02d:%02d", h, m) : "বন্ধ আছে",
-                12, enabled ? ACCENT : MUTED, false);
-        info.addView(state);
-        row.addView(info, lp(0, -2, 1));
-        Button timeBtn = neutralButton("সময়", 0);
-        timeBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                new android.app.TimePickerDialog(MainActivity.this,
-                        new android.app.TimePickerDialog.OnTimeSetListener() {
-                            public void onTimeSet(android.widget.TimePicker tp, int hh, int mm) {
-                                prefs.edit().putInt(key + "_hour", hh).putInt(key + "_min", mm)
-                                        .putBoolean(key + "_enabled", true).apply();
-                                ScheduleReceiver.arm(MainActivity.this);
-                                ensureExactAlarmPermission();
-                                state.setText(String.format(Locale.US, "প্রতিদিন %02d:%02d", hh, mm));
-                                state.setTextColor(ACCENT);
-                                toast(label + ": প্রতিদিন " + String.format(Locale.US, "%02d:%02d", hh, mm));
-                            }
-                        }, h, m, false).show();
-            }
-        });
-        row.addView(timeBtn, lp(dp(76), ROW, 0));
-        android.widget.Switch sw = new android.widget.Switch(this);
-        sw.setChecked(enabled);
-        sw.setShowText(false);
-        LinearLayout.LayoutParams swp = lp(-2, -2, 0);
-        swp.leftMargin = dp(10);
-        sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            public void onCheckedChanged(android.widget.CompoundButton b, boolean now) {
-                prefs.edit().putBoolean(key + "_enabled", now).apply();
-                ScheduleReceiver.arm(MainActivity.this);
-                if (now) ensureExactAlarmPermission();
-                int hh = prefs.getInt(key + "_hour", 8);
-                int mm = prefs.getInt(key + "_min", 0);
-                state.setText(now ? String.format(Locale.US, "প্রতিদিন %02d:%02d", hh, mm) : "বন্ধ আছে");
-                state.setTextColor(now ? ACCENT : MUTED);
-            }
-        });
-        row.addView(sw, swp);
-        return row;
     }
 
     void ensureExactAlarmPermission() {
@@ -1168,16 +1221,37 @@ public class MainActivity extends Activity {
         body.setLineSpacing(0, 1.3f);
         scroll.addView(body);
         box.addView(scroll, lp(-1, dp(480), 0));
-        new AlertDialog.Builder(this)
+        final AlertDialog guideDlg = new TrackedBuilder(this)
                 .setTitle("সেটআপ নির্দেশিকা")
                 .setView(box)
-                .setPositiveButton("ঠিক আছে", null)
-                .setNeutralButton("সেটআপ ফাইল ডাউনলোড", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) { downloadPcSetup(); }
-                })
-                .setNegativeButton("ধাপে ধাপে সেটআপ", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) { setupWizard(0); }
-                }).show();
+                .create();
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button dl = neutralButton("ফাইল ডাউনলোড", 0);
+        dl.setTextSize(13);
+        dl.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { downloadPcSetup(); }
+        });
+        Button wiz = neutralButton("ধাপে ধাপে সেটআপ", 0);
+        wiz.setTextSize(13);
+        wiz.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { guideDlg.dismiss(); setupWizard(0); }
+        });
+        Button ok = filledButton("ঠিক আছে", 0);
+        ok.setTextSize(13);
+        ok.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { guideDlg.dismiss(); }
+        });
+        btnRow.addView(dl, lp(0, ROW, 1));
+        LinearLayout.LayoutParams bp1 = lp(0, ROW, 1);
+        bp1.leftMargin = dp(8);
+        btnRow.addView(wiz, bp1);
+        LinearLayout.LayoutParams bp2 = lp(0, ROW, 1);
+        bp2.leftMargin = dp(8);
+        btnRow.addView(ok, bp2);
+        box.addView(btnRow, lpTop(-1, -2, 0, 12));
+        guideDlg.show();
+        openDialogs.add(guideDlg);
     }
 
     LinearLayout dialogBox() {
@@ -1217,7 +1291,7 @@ public class MainActivity extends Activity {
         box.addView(tokenRow);
         TextView hint = text("সব পিসিতে একই টোকেন থাকতে হবে। ফোনে এটি Android Keystore দিয়ে এনক্রিপ্ট করে রাখা হয়।", 12, MUTED, false);
         box.addView(hint, lpTop(-1, -2, 0, 8));
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("টোকেন সেটিংস")
                 .setView(box)
                 .setPositiveButton("সংরক্ষণ", new DialogInterface.OnClickListener() {
@@ -1242,7 +1316,7 @@ public class MainActivity extends Activity {
         box.addView(ipF, lpTop(-1, -2, 0, 8));
         box.addView(macF, lpTop(-1, -2, 0, 8));
         box.addView(groupF, lpTop(-1, -2, 0, 8));
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("ম্যানুয়ালি পিসি যোগ করুন")
                 .setView(box)
                 .setPositiveButton("যোগ করুন", new DialogInterface.OnClickListener() {
@@ -1694,7 +1768,7 @@ public class MainActivity extends Activity {
         box.addView(nameF);
         box.addView(macF, lpTop(-1, -2, 0, 8));
         box.addView(groupF, lpTop(-1, -2, 0, 8));
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle(pc.ip)
                 .setView(box)
                 .setPositiveButton("সংরক্ষণ", new DialogInterface.OnClickListener() {
@@ -1741,7 +1815,7 @@ public class MainActivity extends Activity {
     void confirmThen(final Pc pc, final String action) {
         String ct = confirmText(action);
         if (ct == null) { doAction(pc, action); return; }
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setMessage(ct)
                 .setPositiveButton("হ্যাঁ", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) { doAction(pc, action); }
@@ -2538,7 +2612,7 @@ public class MainActivity extends Activity {
             panel.addView(row, lp(-1, -2, 0));
         }
 
-        holder[0] = new AlertDialog.Builder(this)
+        holder[0] = new TrackedBuilder(this)
                 .setTitle("থিম")
                 .setView(panel)
                 .setNegativeButton("বাতিল", null).create();
@@ -2763,7 +2837,7 @@ public class MainActivity extends Activity {
             none.setGravity(Gravity.CENTER);
             list.addView(none, lpTop(-1, -2, 0, 24));
         }
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("কার্যের ইতিহাস")
                 .setView(box)
                 .setPositiveButton("ঠিক আছে", null)
@@ -2777,7 +2851,7 @@ public class MainActivity extends Activity {
 
     // (14) confirmation with a Yes button and a clear message
     void askConfirm(String title, String message, final Runnable go) {
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle(title)
                 .setMessage(message)
                 .setPositiveButton("হ্যাঁ", new DialogInterface.OnClickListener() {
@@ -2983,7 +3057,7 @@ public class MainActivity extends Activity {
         box.addView(groupF);
         box.addView(text("নির্বাচিত " + selected.size() + " টি পিসিতে এই গ্রুপের নাম বসবে। খালি রাখলে গ্রুপ মুছে যাবে।",
                 12, MUTED, false), lpTop(-1, -2, 0, 8));
-        new AlertDialog.Builder(this)
+        new TrackedBuilder(this)
                 .setTitle("গ্রুপের নাম দিন")
                 .setView(box)
                 .setPositiveButton("সংরক্ষণ", new DialogInterface.OnClickListener() {
@@ -3069,7 +3143,7 @@ public class MainActivity extends Activity {
     // ---------- first-run wizard (13) ----------
     void setupWizard(final int step) {
         if (step == 0) {
-            new AlertDialog.Builder(this)
+            new TrackedBuilder(this)
                     .setTitle("স্বাগতম")
                     .setMessage("তিনটি ধাপে সেটআপ হবে:\n\n১. গোপন টোকেন দিন\n২. ল্যাবের পিসিগুলো খোঁজা হবে\n৩. বন্ধ পিসি অন করতে MAC ঠিকানা যাচাই হবে")
                     .setCancelable(false)
@@ -3098,7 +3172,7 @@ public class MainActivity extends Activity {
             } else {
                 msg = pcs.size() + " টি পিসি যুক্ত হয়েছে এবং সবগুলোর MAC আছে।";
             }
-            new AlertDialog.Builder(this).setTitle("সেটআপ শেষ").setMessage(msg)
+            new TrackedBuilder(this).setTitle("সেটআপ শেষ").setMessage(msg)
                     .setPositiveButton("ঠিক আছে", null).show();
         }
     }
