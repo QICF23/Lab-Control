@@ -29,13 +29,13 @@ public class WorkService extends Service {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null && nm.getNotificationChannel(CHANNEL_ID) == null) {
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, "LabUnlock কাজ", NotificationManager.IMPORTANCE_LOW);
+                    CHANNEL_ID, "Lab Manager কাজ", NotificationManager.IMPORTANCE_LOW);
             channel.setShowBadge(false);
             nm.createNotificationChannel(channel);
         }
 
         Notification n = new Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("LabUnlock")
+                .setContentTitle("Lab Manager")
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setOngoing(true)

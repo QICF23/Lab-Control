@@ -159,11 +159,22 @@ public class MainActivity extends Activity {
         }
     }
 
-    void dismissAllDialogs() {
+    final List<Dialog> hiddenDialogs = new ArrayList<Dialog>();
+
+    void hideAllDialogs() {
+        hiddenDialogs.clear();
         for (Dialog d : new ArrayList<Dialog>(openDialogs)) {
-            try { d.dismiss(); } catch (Exception ignored) {}
+            try {
+                if (d.isShowing()) { d.hide(); hiddenDialogs.add(d); }
+            } catch (Exception ignored) {}
         }
-        openDialogs.clear();
+    }
+
+    void restoreHiddenDialogs() {
+        for (Dialog d : new ArrayList<Dialog>(hiddenDialogs)) {
+            try { d.show(); } catch (Exception ignored) {}
+        }
+        hiddenDialogs.clear();
     }
     LinearLayout listLayout;
     TextView statsView;
@@ -421,7 +432,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams tbp = lp(0, -2, 1);
         tbp.leftMargin = dp(2);
         bar.addView(titleBox, tbp);
-        titleBox.addView(text("LabUnlock", 17, INK, true));
+        titleBox.addView(text("Lab Manager", 17, INK, true));
         statsView = text("অবস্থা যাচাই হচ্ছে…", 12, MUTED, false);
         titleBox.addView(statsView);
         themeBtn = iconButton(themeIconRes(), "থিম");
@@ -590,7 +601,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (pinSet() && !sessionUnlocked) {
-            dismissAllDialogs();
+            hideAllDialogs();
             showPinGate();
             return;
         }
@@ -767,6 +778,7 @@ public class MainActivity extends Activity {
 
     void unlockSession() {
         sessionUnlocked = true;
+        restoreHiddenDialogs();
         if (gateOverlay != null && gateOverlay.getParent() != null)
             ((ViewGroup) gateOverlay.getParent()).removeView(gateOverlay);
         gateOverlay = null;
@@ -939,7 +951,7 @@ public class MainActivity extends Activity {
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(SURFACE);
         panel.setPadding(0, dp(18), 0, dp(12));
-        TextView title = text("LabUnlock", 17, INK, true);
+        TextView title = text("Lab Manager", 17, INK, true);
         title.setPadding(dp(20), 0, dp(20), dp(10));
         panel.addView(title, lp(-1, -2, 0));
         View hairline = new View(this);
@@ -985,7 +997,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams fp = lp(-1, Math.max(1, dp(1)), 0);
         fp.topMargin = dp(8);
         panel.addView(footLine, fp);
-        TextView footer = text("LabUnlock  " + appVersion() + "\nDeveloper: Rahmatullah Borhan",
+        TextView footer = text("Lab Manager  " + appVersion() + "\nDeveloper: Rahmatullah Borhan",
                 12, MUTED, false);
         footer.setPadding(dp(20), dp(10), dp(20), dp(4));
         footer.setLineSpacing(0, 1.25f);
@@ -1084,7 +1096,7 @@ public class MainActivity extends Activity {
                         Intent send = new Intent(Intent.ACTION_SEND);
                         send.setType("text/plain");
                         send.putExtra(Intent.EXTRA_TEXT,
-                                "LabUnlock পিসি সেটআপ: " + SETUP_PAGE);
+                                Lab Manager পিসি সেটআপ: " + SETUP_PAGE);
                         startActivity(Intent.createChooser(send, "সেটআপ লিংক পাঠান"));
                     }
                 }).show();
@@ -1251,9 +1263,9 @@ public class MainActivity extends Activity {
         LinearLayout box = dialogBox();
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         TextView body = text(
-            "LabUnlock দিয়ে ফোন থেকে ল্যাবের সব পিসি অন, আনলক, লক ও বন্ধ করা যায়।\n\n"
+            "Lab Manager দিয়ে ফোন থেকে ল্যাবের সব পিসি অন, আনলক, লক ও বন্ধ করা যায়।\n\n"
             + "যা যা লাগবে\n"
-            + "• প্রতিটি পিসিতে LabUnlock agent (একবার সেটআপ)\n"
+            + "• প্রতিটি পিসিতে Lab Manager agent (একবার সেটআপ)\n"
             + "• ফোন ও পিসি একই Wi-Fi / নেটওয়ার্কে\n"
             + "• পিসি অন করতে LAN কেবল লাগানো থাকা ভালো\n\n"
             + "ধাপ ১: পিসিতে সেটআপ (প্রতিটি পিসিতে একবার)\n"
@@ -1295,25 +1307,28 @@ public class MainActivity extends Activity {
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         Button dl = neutralButton("ফাইল ডাউনলোড", 0);
-        dl.setTextSize(13);
+        dl.setTextSize(12);
+        dl.setPadding(dp(4), dp(8), dp(4), dp(8));
         dl.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { downloadPcSetup(); }
         });
         Button wiz = neutralButton("ধাপে ধাপে সেটআপ", 0);
-        wiz.setTextSize(13);
+        wiz.setTextSize(12);
+        wiz.setPadding(dp(4), dp(8), dp(4), dp(8));
         wiz.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { guideDlg.dismiss(); setupWizard(0); }
         });
         Button ok = filledButton("ঠিক আছে", 0);
-        ok.setTextSize(13);
+        ok.setTextSize(12);
+        ok.setPadding(dp(4), dp(8), dp(4), dp(8));
         ok.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { guideDlg.dismiss(); }
         });
-        btnRow.addView(dl, lp(0, ROW, 1));
-        LinearLayout.LayoutParams bp1 = lp(0, ROW, 1);
+        btnRow.addView(dl, lp(0, dp(58), 1));
+        LinearLayout.LayoutParams bp1 = lp(0, dp(58), 1);
         bp1.leftMargin = dp(8);
         btnRow.addView(wiz, bp1);
-        LinearLayout.LayoutParams bp2 = lp(0, ROW, 1);
+        LinearLayout.LayoutParams bp2 = lp(0, dp(58), 1);
         bp2.leftMargin = dp(8);
         btnRow.addView(ok, bp2);
         LinearLayout.LayoutParams brp = lpTop(-1, -2, 0, 12);
@@ -2781,8 +2796,7 @@ public class MainActivity extends Activity {
         }
         Collections.sort(out, new Comparator<Pc>() {
             public int compare(Pc a, Pc b) {
-                int d = rank(a) - rank(b);
-                return d != 0 ? d : a.name.compareToIgnoreCase(b.name);
+                return a.name.compareToIgnoreCase(b.name);
             }
         });
         return out;
