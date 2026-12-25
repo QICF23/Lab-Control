@@ -124,7 +124,7 @@ public class MainActivity extends Activity {
     }
 
     static class Pc {
-        String name, ip, mac = "", msg = "", group = "";
+        String name, ip, mac = "", msg = "", group = "", net = ""; // net = Wi-Fi network key this PC belongs to
         int status = 0; // 0 unknown, 1 on, 2 off, 4 wrong token (3 is shown while a job runs)
         long lastSeen = 0;
         Boolean locked = null; // null = unknown (off, or an older agent that doesn't report it)
@@ -481,19 +481,19 @@ public class MainActivity extends Activity {
         row1.addView(gap(8), lp(dp(8), 1, 0));
         row1.addView(allOff, lp(0, ROW, 1));
 
-        LinearLayout discoverRow = new LinearLayout(this);
-        discoverRow.setOrientation(LinearLayout.HORIZONTAL);
-        discoverRow.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.FrameLayout discoverWrap = new android.widget.FrameLayout(this);
         discoverBtn = neutralButton("নেটওয়ার্কে পিসি খুঁজুন", R.drawable.ic_search);
         discoverBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { discover(); } });
         discoverSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
         discoverSpinner.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
         discoverSpinner.setVisibility(View.GONE);
-        discoverRow.addView(discoverBtn, lp(0, ROW, 1));
-        LinearLayout.LayoutParams dsp = lp(dp(22), dp(22), 0);
-        dsp.leftMargin = dp(10);
-        discoverRow.addView(discoverSpinner, dsp);
-        root.addView(discoverRow, lpTop(-1, ROW, 0, 8));
+        discoverWrap.addView(discoverBtn, new android.widget.FrameLayout.LayoutParams(-1, ROW));
+        android.widget.FrameLayout.LayoutParams dsp =
+                new android.widget.FrameLayout.LayoutParams(dp(20), dp(20));
+        dsp.gravity = Gravity.CENTER;
+        discoverSpinner.setTranslationX(dp(82)); // just right of the centred label
+        discoverWrap.addView(discoverSpinner, dsp);
+        root.addView(discoverWrap, lpTop(-1, ROW, 0, 8));
 
         LinearLayout listHeader = new LinearLayout(this);
         listHeader.setOrientation(LinearLayout.HORIZONTAL);
@@ -795,9 +795,9 @@ public class MainActivity extends Activity {
         hp.bottomMargin = dp(6);
         panel.addView(hairline, hp);
         String[] labels = {"ম্যানুয়ালি পিসি যোগ করুন", "টোকেন সেটিংস", "কার্যের ইতিহাস",
-                "প্রথম সেটআপ (উইজার্ড)", "অ্যাপ লক"};
+                "সেটআপ নির্দেশিকা", "পিসি সেটআপ ফাইল ডাউনলোড", "প্রথম সেটআপ (উইজার্ড)", "অ্যাপ লক"};
         int[] icons = {R.drawable.ic_plus, R.drawable.ic_key, R.drawable.ic_check,
-                R.drawable.ic_monitor, R.drawable.ic_lock};
+                R.drawable.ic_monitor, R.drawable.ic_search, R.drawable.ic_refresh, R.drawable.ic_lock};
         for (int i = 0; i < labels.length; i++) {
             final int id = i + 1;
             LinearLayout row = new LinearLayout(this);
@@ -818,12 +818,24 @@ public class MainActivity extends Activity {
                     if (id == 1) manualAddDialog();
                     else if (id == 2) tokenDialog();
                     else if (id == 3) showHistory();
-                    else if (id == 4) setupWizard(0);
+                    else if (id == 4) setupGuideDialog();
+                    else if (id == 5) downloadPcSetup();
+                    else if (id == 6) setupWizard(0);
                     else appLockDialog();
                 }
             });
             panel.addView(row, lp(-1, dp(52), 0));
         }
+        View footLine = new View(this);
+        footLine.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams fp = lp(-1, Math.max(1, dp(1)), 0);
+        fp.topMargin = dp(8);
+        panel.addView(footLine, fp);
+        TextView footer = text("LabUnlock  " + appVersion() + "\nDeveloper: Rahmatullah Borhan",
+                12, MUTED, false);
+        footer.setPadding(dp(20), dp(10), dp(20), dp(4));
+        footer.setLineSpacing(0, 1.25f);
+        panel.addView(footer, lp(-1, -2, 0));
         dlg.setContentView(panel);
         dlg.setCanceledOnTouchOutside(true);
         Window w = dlg.getWindow();
@@ -838,6 +850,73 @@ public class MainActivity extends Activity {
             panel.animate().translationX(0).setDuration(220).start();
         }
         dlg.show();
+    }
+
+    String appVersion() {
+        try {
+            return "v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    void downloadPcSetup() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(
+                    "https://raw.githubusercontent.com/QICF23/LabUnlock/main/LabUnlock-PC-Setup.zip")));
+        } catch (Exception e) {
+            toast("ডাউনলোড শুরু করা যায়নি, ইন্টারনেট সংযোগ দেখুন");
+        }
+    }
+
+    void setupGuideDialog() {
+        LinearLayout box = dialogBox();
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        TextView body = text(
+            "LabUnlock দিয়ে ফোন থেকে ল্যাবের সব পিসি অন, আনলক, লক ও বন্ধ করা যায়।\n\n"
+            + "যা যা লাগবে\n"
+            + "• প্রতিটি পিসিতে LabUnlock agent (একবার সেটআপ)\n"
+            + "• ফোন ও পিসি একই Wi-Fi / নেটওয়ার্কে\n"
+            + "• পিসি অন করতে LAN কেবল লাগানো থাকা ভালো\n\n"
+            + "ধাপ ১: পিসিতে সেটআপ (প্রতিটি পিসিতে একবার)\n"
+            + "মেনু থেকে \"পিসি সেটআপ ফাইল ডাউনলোড\" করে zip ফাইলটি পিসিতে নিন, unzip করুন। "
+            + "install.bat-এ ডান ক্লিক করে Run as administrator চালান। "
+            + "একটি গোপন টোকেন দিন (সব পিসিতে একই টোকেন), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিন, "
+            + "লক স্ক্রিনে যেটা চায় ঠিক সেটাই।\n\n"
+            + "ধাপ ২: ফোনে টোকেন\n"
+            + "অ্যাপের মেনু থেকে টোকেন সেটিংসে গিয়ে পিসিতে দেওয়া একই টোকেন বসান।\n\n"
+            + "ধাপ ৩: পিসি খোঁজা\n"
+            + "ফোন ল্যাবের Wi-Fi-তে যুক্ত করে \"নেটওয়ার্কে পিসি খুঁজুন\" চাপুন। "
+            + "চালু পিসিগুলো নাম, IP ও MACসহ তালিকায় আসবে। "
+            + "যে Wi-Fi-তে থাকবেন, শুধু সেই Wi-Fi-র পিসিই দেখাবে।\n\n"
+            + "ধাপ ৪: ব্যবহার\n"
+            + "\"সব চালু ও আনলক\" চাপলে বন্ধ পিসি অন হয়ে আনলক হবে, কয়েক মিনিট লাগতে পারে। "
+            + "একটি পিসির কার্ড থেকেও আলাদা করে অন, আনলক, লক, স্লিপ, রিস্টার্ট, বন্ধ করা যায়। "
+            + "পিসির কার্ডে লম্বা চাপ দিলে একসঙ্গে অনেক পিসি নির্বাচন করে কাজ করা, গ্রুপের নাম দেওয়া বা মুছে ফেলা যায়।\n\n"
+            + "পিসি অন না হলে\n"
+            + "• LAN কেবল ও বিদ্যুৎ সংযোগ আছে কি না দেখুন\n"
+            + "• সেটআপ zip-এর enable-wake-on-lan.bat administrator হিসেবে চালান\n"
+            + "• তবু না হলে BIOS সেটআপে Wake on LAN / Power On by PCI-E চালু করুন\n"
+            + "• Wi-Fi দিয়ে বন্ধ পিসি জাগানো বেশিরভাগ ক্ষেত্রে কাজ করে না\n\n"
+            + "সমস্যা হলে\n"
+            + "• পিসি পাওয়া যাচ্ছে না: পিসি চালু ও একই Wi-Fi-তে আছে কি না, agent চলছে কি না দেখুন\n"
+            + "• টোকেন ভুল দেখালে: ফোন ও পিসিতে টোকেন হুবহু এক কি না মিলিয়ে নিন\n"
+            + "• আনলক না হলে: পিসির PIN/পাসওয়ার্ড বদলে থাকলে পিসিতে setup-again.bat চালিয়ে হালনাগাদ করুন\n"
+            + "• পিসির IP বদলে গেলে আবার \"নেটওয়ার্কে পিসি খুঁজুন\" চাপুন, রাউটারে DHCP reservation করে রাখলে IP বদলাবে না\n\n"
+            + "নিরাপত্তা\n"
+            + "টোকেন কারও সঙ্গে শেয়ার করবেন না। অ্যাপটি শুধু নিজের নেটওয়ার্কে কাজ করে, "
+            + "রাউটারে port forwarding করবেন না। অ্যাপ লক চালু করে রাখলে অন্য কেউ ফোন হাতে পেলেও পিসি নিয়ন্ত্রণ করতে পারবে না।",
+            14, INK, false);
+        body.setLineSpacing(0, 1.3f);
+        scroll.addView(body);
+        box.addView(scroll, lp(-1, dp(480), 0));
+        new AlertDialog.Builder(this)
+                .setTitle("সেটআপ নির্দেশিকা")
+                .setView(box)
+                .setPositiveButton("ঠিক আছে", null)
+                .setNeutralButton("সেটআপ ফাইল ডাউনলোড", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) { downloadPcSetup(); }
+                }).show();
     }
 
     LinearLayout dialogBox() {
@@ -894,7 +973,7 @@ public class MainActivity extends Activity {
 
     void manualAddDialog() {
         LinearLayout box = dialogBox();
-        final EditText nameF = field("পিসির নাম  •  যেমন Lab-01", false);
+        final EditText nameF = field("পিসির নাম  •  যেমন PC-01", false);
         final EditText ipF = field("IP ঠিকানা  •  যেমন 192.168.0.101", false);
         final EditText macF = field("MAC ঠিকানা  •  অন করার জন্য ঐচ্ছিক", false);
         final EditText groupF = field("গ্রুপ  •  যেমন ল্যাব-১ (ঐচ্ছিক)", false);
@@ -918,6 +997,7 @@ public class MainActivity extends Activity {
                         if (pc == null) { pc = new Pc(name.isEmpty() ? ip : name, ip, mac); pcs.add(pc); }
                         else { if (!name.isEmpty()) pc.name = name; if (!mac.isEmpty()) pc.mac = mac; }
                         if (!group.isEmpty()) pc.group = group;
+                        pc.net = networkKey();
                         save(); render();
                         toast(pc.name + " যোগ হয়েছে");
                         refreshOne(pc, null);
@@ -995,6 +1075,17 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    // Same IP can exist on two Wi-Fi networks; match within the network first.
+    Pc findByIpOnNetwork(String ip, String key) {
+        Pc legacy = null;
+        for (Pc p : pcs) {
+            if (!p.ip.equals(ip)) continue;
+            if (key.equals(p.net)) return p;
+            if (p.net == null || p.net.isEmpty()) legacy = p;
+        }
+        return legacy;
+    }
+
     void load() {
         pcs.clear();
         try {
@@ -1003,6 +1094,7 @@ public class MainActivity extends Activity {
                 JSONObject o = arr.getJSONObject(i);
                 Pc p = new Pc(o.optString("name"), o.optString("ip"), o.optString("mac"));
                 p.group = o.optString("group");
+                p.net = o.optString("net");
                 p.lastSeen = o.optLong("seen", 0);
                 pcs.add(p);
             }
@@ -1015,7 +1107,7 @@ public class MainActivity extends Activity {
             for (Pc p : pcs) {
                 JSONObject o = new JSONObject();
                 o.put("name", p.name); o.put("ip", p.ip); o.put("mac", p.mac);
-                o.put("group", p.group); o.put("seen", p.lastSeen);
+                o.put("group", p.group); o.put("seen", p.lastSeen); o.put("net", p.net);
                 arr.put(o);
             }
             prefs.edit().putString("pcs", arr.toString()).apply();
@@ -1031,16 +1123,18 @@ public class MainActivity extends Activity {
     void renderNow() {
         refreshBulkLabels();
         refreshSelectAllBox();
+        List<Pc> current = currentPcs();
         int on = 0;
-        for (Pc p : pcs) if (p.status == 1) on++;
-        statsView.setText(pcs.isEmpty() ? "কোনো পিসি যুক্ত নেই" : (on + " / " + pcs.size() + " পিসি অনলাইন"));
+        for (Pc p : current) if (p.status == 1) on++;
+        statsView.setText(current.isEmpty() ? "এই Wi-Fi-তে কোনো পিসি যুক্ত নেই"
+                : (on + " / " + current.size() + " পিসি অনলাইন"));
         listLayout.removeAllViews();
 
         if (phoneIp() == null) listLayout.addView(wifiBanner());              // (10)
-        if (!pcs.isEmpty()) listLayout.addView(filterBar());                  // (5)
+        if (!currentPcs().isEmpty()) listLayout.addView(filterBar());                  // (5)
         if (selectMode) listLayout.addView(selectBar());                      // (4)
 
-        if (pcs.isEmpty()) {
+        if (currentPcs().isEmpty()) {
             LinearLayout empty = card();
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(20), dp(30), dp(20), dp(30));
@@ -1061,7 +1155,7 @@ public class MainActivity extends Activity {
 
         List<Pc> visible = visiblePcs();
         if (visible.isEmpty()) {
-            TextView none = text("এই ফিল্টারে কোনো পিসি নেই", 13, MUTED, false);
+            TextView none = text("এই Wi-Fi বা ফিল্টারে কোনো পিসি নেই", 13, MUTED, false);
             none.setGravity(Gravity.CENTER);
             listLayout.addView(none, lpTop(-1, -2, 0, 24));
             return;
@@ -1320,8 +1414,8 @@ public class MainActivity extends Activity {
         final EditText macF = field("MAC ঠিকানা (AA:BB:CC:DD:EE:FF)", false);
         macF.setText(pc.mac);
         box.addView(nameF);
-        box.addView(groupF, lpTop(-1, -2, 0, 8));
         box.addView(macF, lpTop(-1, -2, 0, 8));
+        box.addView(groupF, lpTop(-1, -2, 0, 8));
         new AlertDialog.Builder(this)
                 .setTitle(pc.ip)
                 .setView(box)
@@ -1362,7 +1456,7 @@ public class MainActivity extends Activity {
 
     boolean ready() {
         if (token().isEmpty()) { toast("আগে গোপন টোকেন দিন"); return false; }
-        if (pcs.isEmpty()) { toast("আগে পিসি খুঁজুন বা যোগ করুন"); return false; }
+        if (currentPcs().isEmpty()) { toast("এই Wi-Fi-তে কোনো পিসি নেই, আগে পিসি খুঁজুন বা যোগ করুন"); return false; }
         return true;
     }
 
@@ -1440,7 +1534,7 @@ public class MainActivity extends Activity {
     }
 
     void refreshAll() {
-        List<Pc> targets = new ArrayList<Pc>(pcs);
+        List<Pc> targets = currentPcs();
         if (targets.isEmpty() || token().isEmpty()) {
             singleRefreshSpin();
             for (final Pc pc : targets) refreshOne(pc);
@@ -1770,7 +1864,7 @@ public class MainActivity extends Activity {
     void wakeAndUnlockAll() {
         if (!ready()) return;
         final List<Pc> targets = new ArrayList<Pc>();
-        for (Pc p : pcs) if (p.job == null) targets.add(p);
+        for (Pc p : currentPcs()) if (p.job == null) targets.add(p);
         if (targets.isEmpty()) { toast("কাজ চলছে, একটু অপেক্ষা করুন"); return; }
         for (Pc pc : targets) {
             startJob(pc, "wake");
@@ -1864,6 +1958,44 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    // Identifies the Wi-Fi network the phone is on: subnet + gateway.
+    // PCs are tagged with it so only the current Wi-Fi's PCs are shown.
+    String networkKey() {
+        String ip = phoneIp();
+        if (ip == null || !validIp(ip)) return "";
+        String base = ip.substring(0, ip.lastIndexOf('.') + 1);
+        String gw = "";
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+            DhcpInfo dhcp = wm.getDhcpInfo();
+            if (dhcp != null && dhcp.gateway != 0) {
+                int g = dhcp.gateway;
+                gw = (g & 0xff) + "." + ((g >> 8) & 0xff) + "."
+                        + ((g >> 16) & 0xff) + "." + ((g >> 24) & 0xff);
+            }
+        } catch (Exception ignored) {}
+        return base + "|" + gw;
+    }
+
+    boolean onCurrentNetwork(Pc p) {
+        String key = networkKey();
+        if (key.isEmpty()) return true;          // no Wi-Fi: show everything
+        if (p.net == null || p.net.isEmpty()) {
+            // PC saved by an older version: belongs to this network if its
+            // IP is in the current subnet
+            String base = key.substring(0, key.indexOf('|'));
+            return p.ip.startsWith(base);
+        }
+        return key.equals(p.net);
+    }
+
+    List<Pc> currentPcs() {
+        List<Pc> out = new ArrayList<Pc>();
+        for (Pc p : pcs) if (onCurrentNetwork(p)) out.add(p);
+        return out;
+    }
+
     String subnetBroadcast(String ip) {
         if (!validIp(ip)) return null;
         return ip.substring(0, ip.lastIndexOf('.') + 1) + "255";
@@ -1901,7 +2033,8 @@ public class MainActivity extends Activity {
                 if (discoverSpinner != null) discoverSpinner.setVisibility(View.VISIBLE);
                 if (discoverBtn != null) {
                     discoverBtn.setEnabled(false);
-                    setIconLabel(discoverBtn, "খোঁজা হচ্ছে...", R.drawable.ic_search, INK, 18);
+                    discoverBtn.setText("খোঁজা হচ্ছে...");
+                    discoverBtn.setCompoundDrawables(null, null, null, null);
                 }
             }
         });
@@ -1935,10 +2068,12 @@ public class MainActivity extends Activity {
                 scan.shutdownNow();
 
                 int fresh = 0;
+                String key = networkKey();
                 for (String ip : found) {
-                    Pc pc = findByIp(ip);
+                    Pc pc = findByIpOnNetwork(ip, key);
                     boolean isNew = pc == null;
                     if (isNew) { pc = new Pc(ip, ip, ""); pcs.add(pc); fresh++; }
+                    pc.net = key;
                     if (!token().isEmpty()) {
                         Result r = httpPost(ip, "/status", 3000);
                         applyResult(pc, r);
@@ -2130,7 +2265,7 @@ public class MainActivity extends Activity {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         int onCount = 0, offCount = 0;
-        for (Pc p : pcs) {
+        for (Pc p : currentPcs()) {
             if (p.status == 1) onCount++;
             else if (p.status == 2) offCount++;
         }
@@ -2138,7 +2273,7 @@ public class MainActivity extends Activity {
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.addView(chip("সব · " + pcs.size(), filterStatus == 0, new Runnable() {
+        row.addView(chip("সব · " + currentPcs().size(), filterStatus == 0, new Runnable() {
             public void run() { filterStatus = 0; render(); } }));
         row.addView(chip("অনলাইন · " + onCount, filterStatus == 1, new Runnable() {
             public void run() { filterStatus = 1; render(); } }));
@@ -2189,7 +2324,7 @@ public class MainActivity extends Activity {
 
     List<String> groups() {
         TreeSet<String> set = new TreeSet<String>();
-        for (Pc p : pcs) if (p.group != null && !p.group.isEmpty()) set.add(p.group);
+        for (Pc p : pcs) if (onCurrentNetwork(p) && p.group != null && !p.group.isEmpty()) set.add(p.group);
         return new ArrayList<String>(set);
     }
 
@@ -2197,6 +2332,7 @@ public class MainActivity extends Activity {
     List<Pc> visiblePcs() {
         List<Pc> out = new ArrayList<Pc>();
         for (Pc p : pcs) {
+            if (!onCurrentNetwork(p)) continue;
             if (filterStatus == 1 && p.status != 1) continue;
             if (filterStatus == 2 && p.status != 2) continue;
             if (filterGroup != null && !filterGroup.equals(p.group)) continue;
@@ -2290,19 +2426,61 @@ public class MainActivity extends Activity {
     }
 
     void showHistory() {
-        List<String> lines = new ArrayList<String>();
+        LinearLayout box = dialogBox();
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        box.addView(scroll, lp(-1, dp(430), 0));
+        int shown = 0;
         try {
             JSONArray arr = new JSONArray(prefs.getString("log", "[]"));
-            SimpleDateFormat fmt = new SimpleDateFormat("dd/MM HH:mm", Locale.US);
-            for (int i = arr.length() - 1; i >= 0 && lines.size() < 60; i--) {
+            SimpleDateFormat fmt = new SimpleDateFormat("dd/MM  HH:mm", Locale.US);
+            for (int i = arr.length() - 1; i >= 0 && shown < 60; i--, shown++) {
                 JSONObject o = arr.getJSONObject(i);
-                lines.add(fmt.format(new Date(o.optLong("t"))) + "  " + o.optString("pc") + "  "
-                        + o.optString("a") + "  " + (o.optBoolean("ok") ? "সফল" : "ব্যর্থ"));
+                boolean ok = o.optBoolean("ok");
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                row.setBackground(rounded(NEUTRAL_SOFT, 12));
+                LinearLayout.LayoutParams rp = lpTop(-1, -2, 0, shown == 0 ? 0 : 8);
+                row.setLayoutParams(rp);
+
+                TextView name = text(o.optString("pc"), 14, INK, true);
+                name.setSingleLine(true);
+                name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                row.addView(name, lp(0, -2, 1));
+                LinearLayout when = new LinearLayout(this);
+                when.setOrientation(LinearLayout.VERTICAL);
+                when.setGravity(Gravity.RIGHT);
+                TextView act = text(o.optString("a"), 12, INK, false);
+                act.setGravity(Gravity.RIGHT);
+                when.addView(act);
+                TextView time = text(fmt.format(new Date(o.optLong("t"))), 11, MUTED, false);
+                time.setGravity(Gravity.RIGHT);
+                when.addView(time);
+                LinearLayout.LayoutParams wp = lp(-2, -2, 0);
+                wp.leftMargin = dp(8);
+                row.addView(when, wp);
+
+                TextView pill = text(ok ? "সফল" : "ব্যর্থ", 11, ok ? OK : BAD, true);
+                pill.setPadding(dp(10), dp(3), dp(10), dp(3));
+                pill.setBackground(rounded(ok ? OK_SOFT : BAD_SOFT, 10));
+                LinearLayout.LayoutParams pp = lp(-2, -2, 0);
+                pp.leftMargin = dp(10);
+                row.addView(pill, pp);
+                list.addView(row);
             }
         } catch (Exception ignored) {}
+        if (shown == 0) {
+            TextView none = text("এখনো কোনো কাজ সম্পন্ন হয়নি।", 13, MUTED, false);
+            none.setGravity(Gravity.CENTER);
+            list.addView(none, lpTop(-1, -2, 0, 24));
+        }
         new AlertDialog.Builder(this)
                 .setTitle("কার্যের ইতিহাস")
-                .setMessage(lines.isEmpty() ? "এখনো কোনো কাজ সম্পন্ন হয়নি।" : join(lines))
+                .setView(box)
                 .setPositiveButton("ঠিক আছে", null)
                 .setNeutralButton("ইতিহাস মুছুন", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
@@ -2336,13 +2514,13 @@ public class MainActivity extends Activity {
     void wakeAllConfirm() {
         if (!ready()) return;
         askConfirm("নিশ্চিত করুন",
-                pcs.size() + " টি পিসি অন করে আনলক করা হবে। বন্ধগুলো চালু হতে কয়েক মিনিট লাগতে পারে।",
+                currentPcs().size() + " টি পিসি অন করে আনলক করা হবে। বন্ধগুলো চালু হতে কয়েক মিনিট লাগতে পারে।",
                 new Runnable() { public void run() { wakeAndUnlockAll(); } });
     }
 
     void groupAction(final String action) {
         if (!ready()) return;
-        final List<Pc> targets = new ArrayList<Pc>(pcs);
+        final List<Pc> targets = currentPcs();
         askConfirm("নিশ্চিত করুন", bulkMessage(action, targets.size()), new Runnable() {
             public void run() { runOn(targets, action); }
         });
@@ -2407,7 +2585,7 @@ public class MainActivity extends Activity {
     // ---------- multi-select (4) ----------
     void refreshSelectAllBox() {
         if (selectAllBox == null) return;
-        if (pcs.isEmpty()) { selectAllBox.setVisibility(View.GONE); return; }
+        if (currentPcs().isEmpty()) { selectAllBox.setVisibility(View.GONE); return; }
         selectAllBox.setVisibility(View.VISIBLE);
         boolean allSelected = selectMode && selected.size() == visiblePcs().size() && !visiblePcs().isEmpty();
         GradientDrawable g = new GradientDrawable();
@@ -2488,7 +2666,68 @@ public class MainActivity extends Activity {
             if (i > 0) row.addView(gap(6), lp(dp(6), 1, 0));
             row.addView(group[i], i == 0 ? blp : blp2(blp));
         }
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        bar.addView(row2, lpTop(-1, -2, 0, 8));
+        Button groupBtn = neutralButton("গ্রুপের নাম দিন", R.drawable.ic_edit);
+        groupBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { groupSelectedDialog(); }
+        });
+        Button deleteBtn = baseButton("মুছুন", BAD, BAD_SOFT, false);
+        deleteBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        setIconLabel(deleteBtn, "মুছুন", R.drawable.ic_trash, BAD, 18);
+        deleteBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { deleteSelected(); }
+        });
+        row2.addView(groupBtn, lp(0, ROW, 1));
+        row2.addView(gap(8), lp(dp(8), 1, 0));
+        row2.addView(deleteBtn, lp(0, ROW, 1));
         return bar;
+    }
+
+    void groupSelectedDialog() {
+        if (selected.isEmpty()) { toast("কোনো পিসি নির্বাচন করা হয়নি"); return; }
+        LinearLayout box = dialogBox();
+        final EditText groupF = field("গ্রুপের নাম  •  যেমন ল্যাব-১", false);
+        String common = null;
+        for (Pc p : selected) {
+            if (common == null) common = p.group;
+            else if (!common.equals(p.group)) { common = ""; break; }
+        }
+        if (common != null && !common.isEmpty()) groupF.setText(common);
+        box.addView(groupF);
+        box.addView(text("নির্বাচিত " + selected.size() + " টি পিসিতে এই গ্রুপের নাম বসবে। খালি রাখলে গ্রুপ মুছে যাবে।",
+                12, MUTED, false), lpTop(-1, -2, 0, 8));
+        new AlertDialog.Builder(this)
+                .setTitle("গ্রুপের নাম দিন")
+                .setView(box)
+                .setPositiveButton("সংরক্ষণ", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        String g = groupF.getText().toString().trim();
+                        for (Pc p : selected) p.group = g;
+                        if (filterGroup != null && !groups().contains(filterGroup)) filterGroup = null;
+                        save();
+                        toast(g.isEmpty() ? "গ্রুপ মুছে ফেলা হয়েছে" : "গ্রুপ বসানো হয়েছে: " + g);
+                        exitSelect();
+                    }
+                })
+                .setNegativeButton("বাতিল", null).show();
+    }
+
+    void deleteSelected() {
+        if (selected.isEmpty()) { toast("কোনো পিসি নির্বাচন করা হয়নি"); return; }
+        final List<Pc> targets = new ArrayList<Pc>(selected);
+        askConfirm("মুছে ফেলুন",
+                targets.size() + " টি পিসি তালিকা থেকে মুছে ফেলা হবে। পিসিগুলোতে কোনো পরিবর্তন হবে না।",
+                new Runnable() {
+                    public void run() {
+                        pcs.removeAll(targets);
+                        if (filterGroup != null && !groups().contains(filterGroup)) filterGroup = null;
+                        save();
+                        toast(targets.size() + " টি পিসি মুছে ফেলা হয়েছে");
+                        exitSelect();
+                    }
+                });
     }
 
     void selectedAction(final String action) {
