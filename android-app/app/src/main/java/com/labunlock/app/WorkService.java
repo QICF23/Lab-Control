@@ -46,6 +46,16 @@ public class WorkService extends Service {
         } else {
             startForeground(NOTIF_ID, n);
         }
+        final String sched = (intent != null) ? intent.getStringExtra("sched_action") : null;
+        if (sched != null) {
+            final android.content.Context ctx = getApplicationContext();
+            new Thread(new Runnable() {
+                public void run() {
+                    ScheduleReceiver.runSchedule(ctx, sched);
+                    stopSelf();
+                }
+            }).start();
+        }
         return START_NOT_STICKY;
     }
 

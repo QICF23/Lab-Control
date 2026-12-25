@@ -43,26 +43,16 @@ public class ScheduleReceiver extends BroadcastReceiver {
         arm(context);
         if (action == null) return; // boot: only re-arm
         final Context ctx = context.getApplicationContext();
-        final String act = action;
-        // Keep the process alive with the foreground service while working.
+        // Hand the work to the foreground service: a broadcast receiver is
+        // killed after ~10 seconds, far too short for wake + unlock.
         try {
             Intent svc = new Intent(ctx, WorkService.class);
-            svc.putExtra("text", act.equals("on") ? "সময়সূচি: পিসি চালু ও আনলক হচ্ছে..."
+            svc.putExtra("sched_action", action);
+            svc.putExtra("text", action.equals("on") ? "সময়সূচি: পিসি চালু ও আনলক হচ্ছে..."
                     : "সময়সূচি: পিসি বন্ধ হচ্ছে...");
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(svc);
             else ctx.startService(svc);
         } catch (Exception ignored) {}
-        final PendingResult pending = goAsync();
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    runSchedule(ctx, act);
-                } finally {
-                    try { ctx.stopService(new Intent(ctx, WorkService.class)); } catch (Exception ignored) {}
-                    pending.finish();
-                }
-            }
-        }).start();
     }
 
     static void arm(Context context) {
@@ -90,7 +80,11 @@ public class ScheduleReceiver extends BroadcastReceiver {
         cal.set(Calendar.SECOND, 0);
         if (cal.getTimeInMillis() <= System.currentTimeMillis())
             cal.add(Calendar.DAY_OF_YEAR, 1);
-        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), pi);
+        if (Build.VERSION.SDK_INT >= 31 && am.canScheduleExactAlarms()) {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), pi);
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), pi);
+        }
     }
 
     static class PcInfo {
@@ -99,13 +93,12 @@ public class ScheduleReceiver extends BroadcastReceiver {
 
     static void runSchedule(Context ctx, String action) {
         SharedPreferences prefs = ctx.getSharedPreferences("labunlock", Context.MODE_PRIVATE);
-        int profile = prefs.getInt("active_profile", 0);
-        String token = decryptToken(prefs.getString("token_enc_" + profile, null));
+        String token = decryptToken(prefs.getString("token_enc", null));
         if (token.isEmpty()) return;
         String key = networkKey(ctx);
         List<PcInfo> pcs = new ArrayList<PcInfo>();
         try {
-            JSONArray arr = new JSONArray(prefs.getString("pcs_" + profile, "[]"));
+            JSONArray arr = new JSONArray(prefs.getString("pcs", "[]"));
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.getJSONObject(i);
                 PcInfo p = new PcInfo();

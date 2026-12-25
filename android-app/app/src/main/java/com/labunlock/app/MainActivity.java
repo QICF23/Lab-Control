@@ -340,7 +340,8 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(BG);
         TOUCH = dp(40); ROW = dp(44); SMALL = dp(36);
         prefs = getSharedPreferences("labunlock", MODE_PRIVATE);
-        migrateProfiles();
+        applySecureFlag();
+        removeProfiles();
         migrateToken();
         load();
         ScheduleReceiver.arm(this);
@@ -542,8 +543,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        // leaving the app re-locks it; the PIN screen reappears on return
-        if (pinSet()) sessionUnlocked = false;
+        // Leaving the app re-locks it. Show the gate right away so the
+        // recent-apps snapshot and the return screen never reveal content.
+        if (pinSet()) {
+            sessionUnlocked = false;
+            showPinGate();
+        }
+    }
+
+    void applySecureFlag() {
+        if (pinSet()) {
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        } else {
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        }
     }
 
     // ---------- app lock (PIN) ----------
@@ -563,10 +576,12 @@ public class MainActivity extends Activity {
     }
 
     void setPin(String pin) {
+        // FLAG_SECURE applied after saving below
         byte[] salt = new byte[16];
         new SecureRandom().nextBytes(salt);
         String saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP);
         prefs.edit().putString("pin_salt", saltB64).putString("pin_hash", hashPin(pin, salt)).apply();
+        applySecureFlag();
     }
 
     boolean checkPin(String pin) {
@@ -579,6 +594,7 @@ public class MainActivity extends Activity {
 
     void clearPin() {
         prefs.edit().remove("pin_salt").remove("pin_hash").apply();
+        applySecureFlag();
     }
 
     // Full-screen gate shown instead of the main UI until the right PIN is entered.
@@ -817,12 +833,11 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams hp = lp(-1, Math.max(1, dp(1)), 0);
         hp.bottomMargin = dp(6);
         panel.addView(hairline, hp);
-        String[] labels = {"ম্যানুয়ালি পিসি যোগ করুন", "টোকেন সেটিংস", "ল্যাব প্রোফাইল",
-                "সময়সূচি", "কার্যের ইতিহাস", "সেটআপ নির্দেশিকা", "পিসি সেটআপ ফাইল",
-                "প্রথম সেটআপ (উইজার্ড)", "অ্যাপ লক"};
-        int[] icons = {R.drawable.ic_plus, R.drawable.ic_key, R.drawable.ic_monitor,
-                R.drawable.ic_refresh, R.drawable.ic_check, R.drawable.ic_monitor,
-                R.drawable.ic_search, R.drawable.ic_refresh, R.drawable.ic_lock};
+        String[] labels = {"ম্যানুয়ালি পিসি যোগ করুন", "টোকেন সেটিংস", "সময়সূচি",
+                "কার্যের ইতিহাস", "সেটআপ নির্দেশিকা", "পিসি সেটআপ ফাইল", "অ্যাপ লক"};
+        int[] icons = {R.drawable.ic_plus, R.drawable.ic_key, R.drawable.ic_clock,
+                R.drawable.ic_history, R.drawable.ic_guide, R.drawable.ic_download,
+                R.drawable.ic_lock};
         for (int i = 0; i < labels.length; i++) {
             final int id = i + 1;
             LinearLayout row = new LinearLayout(this);
@@ -842,12 +857,10 @@ public class MainActivity extends Activity {
                     dlg.dismiss();
                     if (id == 1) manualAddDialog();
                     else if (id == 2) tokenDialog();
-                    else if (id == 3) profilesDialog();
-                    else if (id == 4) scheduleDialog();
-                    else if (id == 5) showHistory();
-                    else if (id == 6) setupGuideDialog();
-                    else if (id == 7) pcSetupDialog();
-                    else if (id == 8) setupWizard(0);
+                    else if (id == 3) scheduleDialog();
+                    else if (id == 4) showHistory();
+                    else if (id == 5) setupGuideDialog();
+                    else if (id == 6) pcSetupDialog();
                     else appLockDialog();
                 }
             });
@@ -968,7 +981,7 @@ public class MainActivity extends Activity {
         LinearLayout box = dialogBox();
         box.addView(scheduleRow("সব চালু ও আনলক", "sched_on", 8, 0));
         box.addView(scheduleRow("সব বন্ধ", "sched_off", 17, 0), lpTop(-1, -2, 0, 10));
-        box.addView(text("প্রতিদিন নির্দিষ্ট সময়ে বর্তমান প্রোফাইলের এই Wi-Fi-র পিসিগুলোতে কাজ হবে। "
+        box.addView(text("প্রতিদিন নির্দিষ্ট সময়ে এই Wi-Fi-র পিসিগুলোতে কাজ হবে। "
                 + "ফোনে অ্যাপ বন্ধ থাকলেও চলবে, তবে ফোন ও পিসি একই Wi-Fi-তে থাকতে হবে। "
                 + "Android-এর কারণে কয়েক মিনিট এদিক-ওদিক হতে পারে।",
                 12, MUTED, false), lpTop(-1, -2, 0, 12));
@@ -1004,6 +1017,7 @@ public class MainActivity extends Activity {
                                 prefs.edit().putInt(key + "_hour", hh).putInt(key + "_min", mm)
                                         .putBoolean(key + "_enabled", true).apply();
                                 ScheduleReceiver.arm(MainActivity.this);
+                                ensureExactAlarmPermission();
                                 state.setText(String.format(Locale.US, "প্রতিদিন %02d:%02d", hh, mm));
                                 state.setTextColor(ACCENT);
                                 toast(label + ": প্রতিদিন " + String.format(Locale.US, "%02d:%02d", hh, mm));
@@ -1012,23 +1026,38 @@ public class MainActivity extends Activity {
             }
         });
         row.addView(timeBtn, lp(dp(76), ROW, 0));
-        Button toggle = neutralButton(enabled ? "বন্ধ করুন" : "চালু করুন", 0);
-        LinearLayout.LayoutParams tp2 = lp(dp(96), ROW, 0);
-        tp2.leftMargin = dp(8);
-        toggle.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                boolean now = !prefs.getBoolean(key + "_enabled", false);
+        android.widget.Switch sw = new android.widget.Switch(this);
+        sw.setChecked(enabled);
+        sw.setShowText(false);
+        LinearLayout.LayoutParams swp = lp(-2, -2, 0);
+        swp.leftMargin = dp(10);
+        sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean now) {
                 prefs.edit().putBoolean(key + "_enabled", now).apply();
                 ScheduleReceiver.arm(MainActivity.this);
-                ((Button) v).setText(now ? "বন্ধ করুন" : "চালু করুন");
+                if (now) ensureExactAlarmPermission();
                 int hh = prefs.getInt(key + "_hour", 8);
                 int mm = prefs.getInt(key + "_min", 0);
                 state.setText(now ? String.format(Locale.US, "প্রতিদিন %02d:%02d", hh, mm) : "বন্ধ আছে");
                 state.setTextColor(now ? ACCENT : MUTED);
             }
         });
-        row.addView(toggle, tp2);
+        row.addView(sw, swp);
         return row;
+    }
+
+    void ensureExactAlarmPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return;
+        android.app.AlarmManager am =
+                (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
+        if (am != null && !am.canScheduleExactAlarms()) {
+            toast("ঠিক সময়ে কাজের জন্য Alarms অনুমতি দিন");
+            try {
+                Intent i = new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        android.net.Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Exception ignored) {}
+        }
     }
 
     void setupGuideDialog() {
@@ -1078,6 +1107,9 @@ public class MainActivity extends Activity {
                 .setPositiveButton("ঠিক আছে", null)
                 .setNeutralButton("সেটআপ ফাইল ডাউনলোড", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) { downloadPcSetup(); }
+                })
+                .setNegativeButton("ধাপে ধাপে সেটআপ", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) { setupWizard(0); }
                 }).show();
     }
 
@@ -1205,7 +1237,7 @@ public class MainActivity extends Activity {
             byte[] enc = c.doFinal(plain.getBytes("UTF-8"));
             String v = Base64.encodeToString(c.getIV(), Base64.NO_WRAP) + ":"
                     + Base64.encodeToString(enc, Base64.NO_WRAP);
-            prefs.edit().putString("token_enc_" + activeProfile(), v).remove("token").apply();
+            prefs.edit().putString("token_enc", v).remove("token").apply();
         } catch (Exception e) {
             toast("টোকেন সংরক্ষণ করা যায়নি");
         }
@@ -1213,7 +1245,7 @@ public class MainActivity extends Activity {
 
     String token() {
         try {
-            String v = prefs.getString("token_enc_" + activeProfile(), null);
+            String v = prefs.getString("token_enc", null);
             if (v == null) return "";
             String[] parts = v.split(":");
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
@@ -1248,156 +1280,27 @@ public class MainActivity extends Activity {
         return legacy;
     }
 
-    // ---------- lab profiles (4): each profile has its own token + PC list ----------
-    int activeProfile() {
-        return prefs.getInt("active_profile", 0);
-    }
-
-    List<String> profileNames() {
-        List<String> out = new ArrayList<String>();
-        try {
-            JSONArray arr = new JSONArray(prefs.getString("profiles", "[]"));
-            for (int i = 0; i < arr.length(); i++) out.add(arr.optString(i));
-        } catch (Exception ignored) {}
-        if (out.isEmpty()) out.add("আমার ল্যাব");
-        return out;
-    }
-
-    void saveProfileNames(List<String> names) {
-        JSONArray arr = new JSONArray();
-        for (String n : names) arr.put(n);
-        prefs.edit().putString("profiles", arr.toString()).apply();
-    }
-
-    String activeProfileName() {
-        List<String> names = profileNames();
-        int i = activeProfile();
-        return names.get(Math.min(i, names.size() - 1));
-    }
-
-    void migrateProfiles() {
-        if (prefs.getString("profiles", null) != null) return;
-        saveProfileNames(profileNames());
+    // One-time cleanup: lab profiles were removed; bring the active
+    // profile's token and PC list back to the single store.
+    void removeProfiles() {
+        if (prefs.getString("profiles", null) == null) return;
+        int idx = prefs.getInt("active_profile", 0);
         SharedPreferences.Editor e = prefs.edit();
-        String oldPcs = prefs.getString("pcs", null);
-        if (oldPcs != null) e.putString("pcs_0", oldPcs);
-        String oldTok = prefs.getString("token_enc", null);
-        if (oldTok != null) e.putString("token_enc_0", oldTok);
-        e.putInt("active_profile", 0).apply();
-    }
-
-    void switchProfile(int index) {
-        save();
-        prefs.edit().putInt("active_profile", index).apply();
-        selectMode = false;
-        selected.clear();
-        filterGroup = null;
-        filterStatus = 0;
-        load();
-        render();
-        refreshAll();
-        toast("প্রোফাইল: " + activeProfileName());
-    }
-
-    void profilesDialog() {
-        final List<String> names = profileNames();
-        String[] items = new String[names.size()];
-        for (int i = 0; i < names.size(); i++)
-            items[i] = (i == activeProfile() ? "● " : "○ ") + names.get(i);
-        new AlertDialog.Builder(this)
-                .setTitle("ল্যাব প্রোফাইল")
-                .setItems(items, new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int which) {
-                        if (which != activeProfile()) switchProfile(which);
-                    }
-                })
-                .setPositiveButton("নতুন প্রোফাইল", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) { newProfileDialog(); }
-                })
-                .setNeutralButton("নাম বদল", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) { renameProfileDialog(); }
-                })
-                .setNegativeButton("মুছুন", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) { deleteProfileDialog(); }
-                }).show();
-    }
-
-    void newProfileDialog() {
-        LinearLayout box = dialogBox();
-        final EditText nameF = field("প্রোফাইলের নাম  •  যেমন বাসার ল্যাব", false);
-        box.addView(nameF);
-        box.addView(text("নতুন প্রোফাইলে আলাদা টোকেন ও পিসির তালিকা থাকবে।",
-                12, MUTED, false), lpTop(-1, -2, 0, 8));
-        new AlertDialog.Builder(this).setTitle("নতুন প্রোফাইল").setView(box)
-                .setPositiveButton("তৈরি করুন", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) {
-                        String n = nameF.getText().toString().trim();
-                        if (n.isEmpty()) { toast("একটি নাম দিন"); return; }
-                        List<String> names = profileNames();
-                        names.add(n);
-                        saveProfileNames(names);
-                        switchProfile(names.size() - 1);
-                        tokenDialog();
-                    }
-                })
-                .setNegativeButton("বাতিল", null).show();
-    }
-
-    void renameProfileDialog() {
-        LinearLayout box = dialogBox();
-        final EditText nameF = field("প্রোফাইলের নাম", false);
-        nameF.setText(activeProfileName());
-        box.addView(nameF);
-        new AlertDialog.Builder(this).setTitle("নাম বদল").setView(box)
-                .setPositiveButton("সংরক্ষণ", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) {
-                        String n = nameF.getText().toString().trim();
-                        if (n.isEmpty()) { toast("একটি নাম দিন"); return; }
-                        List<String> names = profileNames();
-                        names.set(activeProfile(), n);
-                        saveProfileNames(names);
-                        render();
-                    }
-                })
-                .setNegativeButton("বাতিল", null).show();
-    }
-
-    void deleteProfileDialog() {
-        List<String> names = profileNames();
-        if (names.size() <= 1) { toast("একমাত্র প্রোফাইল মোছা যাবে না"); return; }
-        final int idx = activeProfile();
-        askConfirm("প্রোফাইল মুছুন",
-                "\"" + names.get(idx) + "\" প্রোফাইলের টোকেন ও পিসির তালিকা মুছে যাবে।",
-                new Runnable() {
-                    public void run() {
-                        List<String> ns = profileNames();
-                        // shift later profiles down so indexes stay contiguous
-                        SharedPreferences.Editor e = prefs.edit();
-                        for (int i = idx; i < ns.size() - 1; i++) {
-                            e.putString("pcs_" + i, prefs.getString("pcs_" + (i + 1), "[]"));
-                            String t = prefs.getString("token_enc_" + (i + 1), null);
-                            if (t == null) e.remove("token_enc_" + i);
-                            else e.putString("token_enc_" + i, t);
-                        }
-                        e.remove("pcs_" + (ns.size() - 1));
-                        e.remove("token_enc_" + (ns.size() - 1));
-                        ns.remove(idx);
-                        e.apply();
-                        saveProfileNames(ns);
-                        prefs.edit().putInt("active_profile", 0).apply();
-                        selectMode = false;
-                        selected.clear();
-                        load();
-                        render();
-                        toast("প্রোফাইল মুছে ফেলা হয়েছে");
-                    }
-                });
+        String pcsJson = prefs.getString("pcs_" + idx, null);
+        if (pcsJson != null) e.putString("pcs", pcsJson);
+        String tok = prefs.getString("token_enc_" + idx, null);
+        if (tok != null) e.putString("token_enc", tok);
+        e.remove("profiles").remove("active_profile");
+        for (int i = 0; i < 20; i++) {
+            e.remove("pcs_" + i).remove("token_enc_" + i);
+        }
+        e.apply();
     }
 
     void load() {
         pcs.clear();
         try {
-            JSONArray arr = new JSONArray(prefs.getString("pcs_" + activeProfile(), "[]"));
+            JSONArray arr = new JSONArray(prefs.getString("pcs", "[]"));
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.getJSONObject(i);
                 Pc p = new Pc(o.optString("name"), o.optString("ip"), o.optString("mac"));
@@ -1418,7 +1321,7 @@ public class MainActivity extends Activity {
                 o.put("group", p.group); o.put("seen", p.lastSeen); o.put("net", p.net);
                 arr.put(o);
             }
-            prefs.edit().putString("pcs_" + activeProfile(), arr.toString()).apply();
+            prefs.edit().putString("pcs", arr.toString()).apply();
         } catch (Exception ignored) {}
     }
 
@@ -1434,8 +1337,8 @@ public class MainActivity extends Activity {
         List<Pc> current = currentPcs();
         int on = 0;
         for (Pc p : current) if (p.status == 1) on++;
-        statsView.setText(activeProfileName() + "  •  " + (current.isEmpty() ? "এই Wi-Fi-তে কোনো পিসি যুক্ত নেই"
-                : (on + " / " + current.size() + " পিসি অনলাইন")));
+        statsView.setText(current.isEmpty() ? "এই Wi-Fi-তে কোনো পিসি যুক্ত নেই"
+                : (on + " / " + current.size() + " পিসি অনলাইন"));
         listLayout.removeAllViews();
 
         if (phoneIp() == null) listLayout.addView(wifiBanner());              // (10)
