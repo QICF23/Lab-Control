@@ -695,6 +695,18 @@ public class MainActivity extends Activity {
             setContentView(gateRoot);
         }
         applyBarInsets(gateRoot, 0, 0, 0, 0);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            gateRoot.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
+                    int ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                    int bars = insets.getInsets(WindowInsets.Type.systemBars()).bottom;
+                    int top = insets.getInsets(WindowInsets.Type.systemBars()).top;
+                    view.setPadding(0, top, 0, Math.max(ime, bars));
+                    return insets;
+                }
+            });
+            gateRoot.requestApplyInsets();
+        }
         if (biometricAvailable()) tryBiometricUnlock();
     }
 
@@ -1249,7 +1261,9 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams bp2 = lp(0, ROW, 1);
         bp2.leftMargin = dp(8);
         btnRow.addView(ok, bp2);
-        box.addView(btnRow, lpTop(-1, -2, 0, 12));
+        LinearLayout.LayoutParams brp = lpTop(-1, -2, 0, 12);
+        brp.bottomMargin = dp(16);
+        box.addView(btnRow, brp);
         guideDlg.show();
         openDialogs.add(guideDlg);
     }
