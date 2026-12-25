@@ -145,6 +145,8 @@ public class MainActivity extends Activity {
     boolean sessionUnlocked = false;
     boolean mainBuilt = false;
     View gateOverlay;
+    ScrollView mainScroll;
+    int restoreScrollY = 0;
     final List<Dialog> openDialogs = new ArrayList<Dialog>();
 
     class TrackedBuilder extends AlertDialog.Builder {
@@ -351,6 +353,15 @@ public class MainActivity extends Activity {
     };
 
     @Override
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putBoolean("session_unlocked", sessionUnlocked);
+        out.putInt("filter_status", filterStatus);
+        out.putString("filter_group", filterGroup);
+        if (mainScroll != null) out.putInt("scroll_y", mainScroll.getScrollY());
+    }
+
     protected void onCreate(Bundle saved) {
         setTheme(resolveNight() ? android.R.style.Theme_Material_NoActionBar
                               : android.R.style.Theme_Material_Light_NoActionBar);
@@ -360,6 +371,12 @@ public class MainActivity extends Activity {
         TOUCH = dp(40); ROW = dp(44); SMALL = dp(36);
         prefs = getSharedPreferences("labunlock", MODE_PRIVATE);
         applySecureFlag();
+        if (saved != null) {
+            sessionUnlocked = saved.getBoolean("session_unlocked", false);
+            filterStatus = saved.getInt("filter_status", 0);
+            filterGroup = saved.getString("filter_group");
+            restoreScrollY = saved.getInt("scroll_y", 0);
+        }
         removeProfiles();
         migrateToken();
         load();
@@ -441,7 +458,12 @@ public class MainActivity extends Activity {
                 return super.onInterceptTouchEvent(e);
             }
         };
+        mainScroll = scroll;
         scroll.setFillViewport(true);
+        if (restoreScrollY > 0) {
+            final int y = restoreScrollY;
+            scroll.post(new Runnable() { public void run() { scroll.scrollTo(0, y); } });
+        }
         scroll.setClipToPadding(false);
         scroll.setOnTouchListener(new View.OnTouchListener() {
             public boolean onTouch(View v, MotionEvent e) {
@@ -573,11 +595,9 @@ public class MainActivity extends Activity {
     }
 
     void applySecureFlag() {
-        if (pinSet()) {
-            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        } else {
-            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        }
+        // No FLAG_SECURE: screenshots inside the app must work. The lock
+        // gate overlay covers the screen whenever the app is re-entered.
+        getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
     }
 
     // ---------- app lock (PIN) ----------
@@ -1262,7 +1282,7 @@ public class MainActivity extends Activity {
         bp2.leftMargin = dp(8);
         btnRow.addView(ok, bp2);
         LinearLayout.LayoutParams brp = lpTop(-1, -2, 0, 12);
-        brp.bottomMargin = dp(16);
+        brp.bottomMargin = dp(30);
         box.addView(btnRow, brp);
         guideDlg.show();
         openDialogs.add(guideDlg);
