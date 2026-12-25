@@ -529,7 +529,18 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (pinSet() && !sessionUnlocked) { showPinGate(); return; }
+        if (pinSet() && !sessionUnlocked) {
+            // Recreate so any open menu/dialog is destroyed and the lock
+            // gate is the only thing on screen.
+            if (getIntent().getBooleanExtra("relocked", false)) {
+                getIntent().removeExtra("relocked");
+                showPinGate();
+            } else {
+                getIntent().putExtra("relocked", true);
+                recreate();
+            }
+            return;
+        }
         ui.removeCallbacks(autoRefresh);
         ui.post(autoRefresh);
     }
@@ -545,10 +556,7 @@ public class MainActivity extends Activity {
         super.onStop();
         // Leaving the app re-locks it. Show the gate right away so the
         // recent-apps snapshot and the return screen never reveal content.
-        if (pinSet()) {
-            sessionUnlocked = false;
-            showPinGate();
-        }
+        if (pinSet()) sessionUnlocked = false;
     }
 
     void applySecureFlag() {
@@ -615,28 +623,33 @@ public class MainActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         v.addView(t, lpTop(-1, -2, 0, 16));
         TextView sub = text(biometricAvailable()
-                ? "ফিঙ্গারপ্রিন্ট দিন, অথবা নিচে PIN দিয়ে আনলক করুন"
+                ? "PIN দিন, অথবা ডান পাশের ফিঙ্গারপ্রিন্ট আইকনে চাপ দিন"
                 : "PIN দিয়ে আনলক করুন", 13, MUTED, false);
         sub.setGravity(Gravity.CENTER);
         v.addView(sub, lpTop(-1, -2, 0, 6));
 
-        if (biometricAvailable()) {
-            Button bio = filledButton("ফিঙ্গারপ্রিন্ট দিয়ে আনলক", 0);
-            bio.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View vv) { tryBiometricUnlock(); }
-            });
-            v.addView(bio, lpTop(-1, ROW, 0, 18));
-            TextView or = text("অথবা PIN ব্যবহার করুন", 12, MUTED, false);
-            or.setGravity(Gravity.CENTER);
-            v.addView(or, lpTop(-1, -2, 0, 14));
-        }
-
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
         final EditText pinF = field("PIN দিন", false);
         pinF.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         pinF.setGravity(Gravity.CENTER);
-        v.addView(pinF, lpTop(-1, -2, 0, 12));
+        row.addView(pinF, lp(0, ROW, 1));
+        if (biometricAvailable()) {
+            ImageButton finger = new ImageButton(this);
+            finger.setImageDrawable(icon(R.drawable.ic_fingerprint, Color.WHITE, 26));
+            finger.setBackground(ripple(rounded(ACCENT, 12)));
+            finger.setContentDescription("ফিঙ্গারপ্রিন্ট দিয়ে আনলক");
+            finger.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View vv) { tryBiometricUnlock(); }
+            });
+            LinearLayout.LayoutParams fp = lp(dp(52), ROW, 0);
+            fp.leftMargin = dp(10);
+            row.addView(finger, fp);
+        }
+        v.addView(row, lpTop(-1, -2, 0, 18));
 
-        Button go = neutralButton("PIN দিয়ে আনলক", 0);
+        Button go = filledButton("আনলক", 0);
         go.setOnClickListener(new View.OnClickListener() {
             public void onClick(View vv) {
                 String val = pinF.getText().toString().trim();
@@ -652,7 +665,7 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        v.addView(go, lpTop(-1, ROW, 0, 10));
+        v.addView(go, lpTop(-1, ROW, 0, 12));
 
         setContentView(v);
         applyBarInsets(v, dp(32), dp(32), dp(32), dp(32));
@@ -854,7 +867,7 @@ public class MainActivity extends Activity {
             row.addView(label, llp);
             row.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
-                    dlg.dismiss();
+                    // menu stays open; the chosen item opens above it
                     if (id == 1) manualAddDialog();
                     else if (id == 2) tokenDialog();
                     else if (id == 3) scheduleDialog();
@@ -979,8 +992,8 @@ public class MainActivity extends Activity {
     // ---------- schedule (1): daily auto power-on/unlock and shutdown ----------
     void scheduleDialog() {
         LinearLayout box = dialogBox();
-        box.addView(scheduleRow("সব চালু ও আনলক", "sched_on", 8, 0));
-        box.addView(scheduleRow("সব বন্ধ", "sched_off", 17, 0), lpTop(-1, -2, 0, 10));
+        box.addView(scheduleBlock("সব চালু ও আনলক", "sched_on", 8, 0));
+        box.addView(scheduleBlock("সব বন্ধ", "sched_off", 17, 0), lpTop(-1, -2, 0, 10));
         box.addView(text("প্রতিদিন নির্দিষ্ট সময়ে এই Wi-Fi-র পিসিগুলোতে কাজ হবে। "
                 + "ফোনে অ্যাপ বন্ধ থাকলেও চলবে, তবে ফোন ও পিসি একই Wi-Fi-তে থাকতে হবে। "
                 + "Android-এর কারণে কয়েক মিনিট এদিক-ওদিক হতে পারে।",
@@ -989,6 +1002,60 @@ public class MainActivity extends Activity {
                 .setTitle("সময়সূচি")
                 .setView(box)
                 .setPositiveButton("ঠিক আছে", null).show();
+    }
+
+    View scheduleBlock(final String label, final String key, int defH, int defM) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(scheduleRow(label, key, defH, defM));
+        // day-of-week chips: tap to include/exclude a day (e.g. Friday off)
+        LinearLayout days = new LinearLayout(this);
+        days.setOrientation(LinearLayout.HORIZONTAL);
+        days.setGravity(Gravity.CENTER);
+        final String[] dayNames = {"রবি", "সোম", "মঙ্গল", "বুধ", "বৃহ", "শুক্র", "শনি"};
+        for (int d = 1; d <= 7; d++) {
+            final int day = d;
+            final TextView chip = text(dayNames[d - 1], 12, INK, false);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(2), dp(6), dp(2), dp(6));
+            styleDayChip(chip, scheduleDayEnabled(key, day));
+            chip.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    boolean now = !scheduleDayEnabled(key, day);
+                    setScheduleDay(key, day, now);
+                    styleDayChip(chip, now);
+                    ScheduleReceiver.arm(MainActivity.this);
+                }
+            });
+            LinearLayout.LayoutParams cp = lp(0, -2, 1);
+            if (d > 1) cp.leftMargin = dp(5);
+            days.addView(chip, cp);
+        }
+        col.addView(days, lpTop(-1, -2, 0, 8));
+        return col;
+    }
+
+    void styleDayChip(TextView chip, boolean on) {
+        chip.setTextColor(on ? Color.WHITE : MUTED);
+        chip.setBackground(ripple(rounded(on ? ACCENT : NEUTRAL_SOFT, 10)));
+    }
+
+    boolean scheduleDayEnabled(String key, int day) {
+        String days = prefs.getString(key + "_days", "1,2,3,4,5,6,7");
+        for (String part : days.split(",")) if (part.trim().equals(String.valueOf(day))) return true;
+        return false;
+    }
+
+    void setScheduleDay(String key, int day, boolean on) {
+        StringBuilder sb = new StringBuilder();
+        for (int d = 1; d <= 7; d++) {
+            boolean enabled = d == day ? on : scheduleDayEnabled(key, d);
+            if (enabled) {
+                if (sb.length() > 0) sb.append(",");
+                sb.append(d);
+            }
+        }
+        prefs.edit().putString(key + "_days", sb.toString()).apply();
     }
 
     View scheduleRow(final String label, final String key, int defH, int defM) {
@@ -2666,24 +2733,18 @@ public class MainActivity extends Activity {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(10), dp(6), dp(10), dp(6));
+                row.setPadding(dp(12), dp(8), dp(12), dp(8));
                 row.setBackground(rounded(NEUTRAL_SOFT, 12));
                 LinearLayout.LayoutParams rp = lpTop(-1, -2, 0, shown == 0 ? 0 : 5);
                 row.setLayoutParams(rp);
 
-                TextView name = text(o.optString("pc"), 13, INK, true);
+                TextView name = text(o.optString("pc"), 14, INK, true);
                 name.setSingleLine(true);
                 name.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 row.addView(name, lp(0, -2, 1));
-                LinearLayout when = new LinearLayout(this);
-                when.setOrientation(LinearLayout.VERTICAL);
-                when.setGravity(Gravity.RIGHT);
-                TextView act = text(o.optString("a"), 11, INK, false);
-                act.setGravity(Gravity.RIGHT);
-                when.addView(act);
-                TextView time = text(fmt.format(new Date(o.optLong("t"))), 11, MUTED, false);
-                time.setGravity(Gravity.RIGHT);
-                when.addView(time);
+                TextView when = text(o.optString("a") + "  •  "
+                        + fmt.format(new Date(o.optLong("t"))), 12, MUTED, false);
+                when.setSingleLine(true);
                 LinearLayout.LayoutParams wp = lp(-2, -2, 0);
                 wp.leftMargin = dp(8);
                 row.addView(when, wp);

@@ -78,8 +78,14 @@ public class ScheduleReceiver extends BroadcastReceiver {
         cal.set(Calendar.HOUR_OF_DAY, h);
         cal.set(Calendar.MINUTE, m);
         cal.set(Calendar.SECOND, 0);
-        if (cal.getTimeInMillis() <= System.currentTimeMillis())
+        String days = prefs.getString(key + "_days", "1,2,3,4,5,6,7");
+        for (int k = 0; k < 8; k++) {
+            boolean dayOn = false;
+            for (String part : days.split(","))
+                if (part.trim().equals(String.valueOf(cal.get(Calendar.DAY_OF_WEEK)))) dayOn = true;
+            if (dayOn && cal.getTimeInMillis() > System.currentTimeMillis()) break;
             cal.add(Calendar.DAY_OF_YEAR, 1);
+        }
         if (Build.VERSION.SDK_INT >= 31 && am.canScheduleExactAlarms()) {
             am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), pi);
         } else {
