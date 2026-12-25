@@ -16,7 +16,7 @@
     <uses-feature android:name="android.hardware.fingerprint" android:required="false"/>
 
     <application
-        android:label="Lab Manager"
+        android:label="Lab Control"
         android:icon="@drawable/ic_launcher"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">

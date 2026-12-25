@@ -432,7 +432,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams tbp = lp(0, -2, 1);
         tbp.leftMargin = dp(2);
         bar.addView(titleBox, tbp);
-        titleBox.addView(text("Lab Manager", 17, INK, true));
+        titleBox.addView(text("Lab Control", 17, INK, true));
         statsView = text("অবস্থা যাচাই হচ্ছে…", 12, MUTED, false);
         titleBox.addView(statsView);
         themeBtn = iconButton(themeIconRes(), "থিম");
@@ -688,9 +688,9 @@ public class MainActivity extends Activity {
     void showPinGate() {
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
-        v.setGravity(Gravity.CENTER);
+        v.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         v.setBackgroundColor(BG);
-        v.setPadding(dp(32), dp(32), dp(32), dp(32));
+        v.setPadding(dp(32), dp(72), dp(32), dp(32));
 
         ImageView iv = new ImageView(this);
         iv.setImageDrawable(icon(R.drawable.ic_lock, ACCENT, 40));
@@ -951,7 +951,7 @@ public class MainActivity extends Activity {
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(SURFACE);
         panel.setPadding(0, dp(18), 0, dp(12));
-        TextView title = text("Lab Manager", 17, INK, true);
+        TextView title = text("Lab Control", 17, INK, true);
         title.setPadding(dp(20), 0, dp(20), dp(10));
         panel.addView(title, lp(-1, -2, 0));
         View hairline = new View(this);
@@ -997,7 +997,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams fp = lp(-1, Math.max(1, dp(1)), 0);
         fp.topMargin = dp(8);
         panel.addView(footLine, fp);
-        TextView footer = text("Lab Manager  " + appVersion() + "\nDeveloper: Rahmatullah Borhan",
+        TextView footer = text("Lab Control  " + appVersion() + "\nDeveloper: Rahmatullah Borhan",
                 12, MUTED, false);
         footer.setPadding(dp(20), dp(10), dp(20), dp(4));
         footer.setLineSpacing(0, 1.25f);
@@ -1096,7 +1096,7 @@ public class MainActivity extends Activity {
                         Intent send = new Intent(Intent.ACTION_SEND);
                         send.setType("text/plain");
                         send.putExtra(Intent.EXTRA_TEXT,
-                                "Lab Manager পিসি সেটআপ: " + SETUP_PAGE);
+                                "Lab Control পিসি সেটআপ: " + SETUP_PAGE);
                         startActivity(Intent.createChooser(send, "সেটআপ লিংক পাঠান"));
                     }
                 }).show();
@@ -1263,9 +1263,9 @@ public class MainActivity extends Activity {
         LinearLayout box = dialogBox();
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         TextView body = text(
-            "Lab Manager দিয়ে ফোন থেকে ল্যাবের সব পিসি অন, আনলক, লক ও বন্ধ করা যায়।\n\n"
+            "Lab Control দিয়ে ফোন থেকে ল্যাবের সব পিসি অন, আনলক, লক ও বন্ধ করা যায়।\n\n"
             + "যা যা লাগবে\n"
-            + "• প্রতিটি পিসিতে Lab Manager agent (একবার সেটআপ)\n"
+            + "• প্রতিটি পিসিতে Lab Control agent (একবার সেটআপ)\n"
             + "• ফোন ও পিসি একই Wi-Fi / নেটওয়ার্কে\n"
             + "• পিসি অন করতে LAN কেবল লাগানো থাকা ভালো\n\n"
             + "ধাপ ১: পিসিতে সেটআপ (প্রতিটি পিসিতে একবার)\n"
@@ -1307,32 +1307,35 @@ public class MainActivity extends Activity {
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         Button dl = neutralButton("ফাইল ডাউনলোড", 0);
-        dl.setTextSize(12);
-        dl.setPadding(dp(4), dp(8), dp(4), dp(8));
+        dl.setTextSize(11);
+        dl.setSingleLine(true);
+        dl.setPadding(dp(2), dp(6), dp(2), dp(6));
         dl.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { downloadPcSetup(); }
         });
         Button wiz = neutralButton("ধাপে ধাপে সেটআপ", 0);
-        wiz.setTextSize(12);
-        wiz.setPadding(dp(4), dp(8), dp(4), dp(8));
+        wiz.setTextSize(11);
+        wiz.setSingleLine(true);
+        wiz.setPadding(dp(2), dp(6), dp(2), dp(6));
         wiz.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { guideDlg.dismiss(); setupWizard(0); }
         });
         Button ok = filledButton("ঠিক আছে", 0);
-        ok.setTextSize(12);
-        ok.setPadding(dp(4), dp(8), dp(4), dp(8));
+        ok.setTextSize(11);
+        ok.setSingleLine(true);
+        ok.setPadding(dp(2), dp(6), dp(2), dp(6));
         ok.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { guideDlg.dismiss(); }
         });
-        btnRow.addView(dl, lp(0, dp(58), 1));
-        LinearLayout.LayoutParams bp1 = lp(0, dp(58), 1);
-        bp1.leftMargin = dp(8);
+        btnRow.addView(dl, lp(0, ROW, 1));
+        LinearLayout.LayoutParams bp1 = lp(0, ROW, 1);
+        bp1.leftMargin = dp(6);
         btnRow.addView(wiz, bp1);
-        LinearLayout.LayoutParams bp2 = lp(0, dp(58), 1);
-        bp2.leftMargin = dp(8);
+        LinearLayout.LayoutParams bp2 = lp(0, ROW, 1);
+        bp2.leftMargin = dp(6);
         btnRow.addView(ok, bp2);
         LinearLayout.LayoutParams brp = lpTop(-1, -2, 0, 12);
-        brp.bottomMargin = dp(36);
+        brp.bottomMargin = dp(4);
         box.setPadding(dp(20), dp(6), dp(20), dp(18));
         box.addView(btnRow, brp);
         guideDlg.show();
