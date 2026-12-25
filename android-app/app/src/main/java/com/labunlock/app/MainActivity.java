@@ -860,12 +860,53 @@ public class MainActivity extends Activity {
         }
     }
 
+    // The setup zip is hosted in the GitHub repo; download and save it to Downloads.
     void downloadPcSetup() {
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(
-                    "https://raw.githubusercontent.com/QICF23/LabUnlock/main/LabUnlock-PC-Setup.zip")));
-        } catch (Exception e) {
-            toast("ডাউনলোড শুরু করা যায়নি, ইন্টারনেট সংযোগ দেখুন");
+        toast("পিসি সেটআপ ফাইল ডাউনলোড হচ্ছে...");
+        pool.execute(new Runnable() {
+            public void run() {
+                try {
+                    HttpURLConnection c = (HttpURLConnection) new java.net.URL(
+                            "https://raw.githubusercontent.com/QICF23/LabUnlock/main/LabUnlock-PC-Setup.zip")
+                            .openConnection();
+                    c.setConnectTimeout(15000);
+                    c.setReadTimeout(30000);
+                    java.io.InputStream in = c.getInputStream();
+                    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    int n;
+                    while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+                    in.close();
+                    byte[] zip = buf.toByteArray();
+                    // repo copy may be base64 text; decode if it is not a zip yet
+                    if (zip.length < 2 || zip[0] != 'P' || zip[1] != 'K') {
+                        zip = Base64.decode(new String(zip, "UTF-8").trim(), Base64.DEFAULT);
+                    }
+                    saveToDownloads("LabUnlock-PC-Setup.zip", zip);
+                    toast("ডাউনলোড হয়েছে: Downloads/LabUnlock-PC-Setup.zip");
+                } catch (Exception e) {
+                    toast("ডাউনলোড হয়নি, ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন");
+                }
+            }
+        });
+    }
+
+    void saveToDownloads(String name, byte[] data) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            android.content.ContentValues v = new android.content.ContentValues();
+            v.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name);
+            v.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/zip");
+            android.net.Uri uri = getContentResolver().insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            java.io.OutputStream out = getContentResolver().openOutputStream(uri);
+            out.write(data);
+            out.close();
+        } else {
+            java.io.File dir = android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_DOWNLOADS);
+            java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(dir, name));
+            out.write(data);
+            out.close();
         }
     }
 
