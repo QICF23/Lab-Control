@@ -340,8 +340,10 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(BG);
         TOUCH = dp(40); ROW = dp(44); SMALL = dp(36);
         prefs = getSharedPreferences("labunlock", MODE_PRIVATE);
+        migrateProfiles();
         migrateToken();
         load();
+        ScheduleReceiver.arm(this);
         requestNotificationPermission();
         if (pinSet() && !sessionUnlocked) { showPinGate(); return; }
         sessionUnlocked = true;
@@ -596,16 +598,33 @@ public class MainActivity extends Activity {
         TextView t = text("অ্যাপ লক করা আছে", 17, INK, true);
         t.setGravity(Gravity.CENTER);
         v.addView(t, lpTop(-1, -2, 0, 16));
+        TextView sub = text(biometricAvailable()
+                ? "ফিঙ্গারপ্রিন্ট দিন, অথবা নিচে PIN দিয়ে আনলক করুন"
+                : "PIN দিয়ে আনলক করুন", 13, MUTED, false);
+        sub.setGravity(Gravity.CENTER);
+        v.addView(sub, lpTop(-1, -2, 0, 6));
+
+        if (biometricAvailable()) {
+            Button bio = filledButton("ফিঙ্গারপ্রিন্ট দিয়ে আনলক", 0);
+            bio.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View vv) { tryBiometricUnlock(); }
+            });
+            v.addView(bio, lpTop(-1, ROW, 0, 18));
+            TextView or = text("অথবা PIN ব্যবহার করুন", 12, MUTED, false);
+            or.setGravity(Gravity.CENTER);
+            v.addView(or, lpTop(-1, -2, 0, 14));
+        }
 
         final EditText pinF = field("PIN দিন", false);
         pinF.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         pinF.setGravity(Gravity.CENTER);
-        v.addView(pinF, lpTop(-1, -2, 0, 14));
+        v.addView(pinF, lpTop(-1, -2, 0, 12));
 
-        Button go = filledButton("আনলক", 0);
+        Button go = neutralButton("PIN দিয়ে আনলক", 0);
         go.setOnClickListener(new View.OnClickListener() {
             public void onClick(View vv) {
                 String val = pinF.getText().toString().trim();
+                if (val.isEmpty()) { toast("একটি পিন দিন"); return; }
                 if (checkPin(val)) {
                     sessionUnlocked = true;
                     buildMainUi();
@@ -617,15 +636,7 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        v.addView(go, lpTop(-1, ROW, 0, 14));
-
-        if (biometricAvailable()) {
-            Button bio = filledButton("ফিঙ্গারপ্রিন্ট দিয়ে আনলক", 0);
-            bio.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View vv) { tryBiometricUnlock(); }
-            });
-            v.addView(bio, lpTop(-1, ROW, 0, 10));
-        }
+        v.addView(go, lpTop(-1, ROW, 0, 10));
 
         setContentView(v);
         applyBarInsets(v, dp(32), dp(32), dp(32), dp(32));
@@ -709,17 +720,25 @@ public class MainActivity extends Activity {
     // Menu entry: set a PIN, change it, or remove app lock.
     void appLockDialog() {
         if (!pinSet()) {
-            setPinDialog(null);
+            new AlertDialog.Builder(this)
+                    .setTitle("অ্যাপ লক: বন্ধ আছে")
+                    .setMessage("চালু করলে অ্যাপ খুলতে প্রথমে ফিঙ্গারপ্রিন্ট চাইবে, "
+                            + "ফিঙ্গারপ্রিন্ট না মিললে বা না থাকলে PIN দিয়ে আনলক করা যাবে। "
+                            + "PIN সেট করলেই লক চালু হবে।")
+                    .setPositiveButton("লক চালু করুন", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface di, int w) { setPinDialog(null); }
+                    })
+                    .setNegativeButton("বাতিল", null).show();
             return;
         }
         new AlertDialog.Builder(this)
-                .setTitle("অ্যাপ লক")
-                .setMessage("অ্যাপ লক এখন চালু আছে। ছেড়ে গেলে আবার PIN বা ফিঙ্গারপ্রিন্ট চাইবে।")
-                .setPositiveButton("PIN পরিবর্তন", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) { verifyThenPinChange(); }
-                })
-                .setNeutralButton("লক বন্ধ করুন", new DialogInterface.OnClickListener() {
+                .setTitle("অ্যাপ লক: চালু আছে")
+                .setMessage("অ্যাপ খুলতে প্রথমে ফিঙ্গারপ্রিন্ট চাইবে, অথবা PIN দিয়ে আনলক করা যাবে।")
+                .setPositiveButton("লক বন্ধ করুন", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) { verifyThenPinRemove(); }
+                })
+                .setNeutralButton("PIN পরিবর্তন", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) { verifyThenPinChange(); }
                 })
                 .setNegativeButton("বাতিল", null).show();
     }
@@ -732,7 +751,9 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("বর্তমান PIN দিন").setView(box)
                 .setPositiveButton("পরবর্তী", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
-                        if (checkPin(cur.getText().toString().trim())) setPinDialog(null);
+                        String v = cur.getText().toString().trim();
+                        if (v.isEmpty()) toast("একটি পিন দিন");
+                        else if (checkPin(v)) setPinDialog(null);
                         else toast("ভুল PIN");
                     }
                 })
@@ -747,7 +768,9 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("লক বন্ধ করতে PIN দিন").setView(box)
                 .setPositiveButton("বন্ধ করুন", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
-                        if (checkPin(cur.getText().toString().trim())) {
+                        String v = cur.getText().toString().trim();
+                        if (v.isEmpty()) { toast("একটি পিন দিন"); return; }
+                        if (checkPin(v)) {
                             clearPin();
                             toast("অ্যাপ লক বন্ধ করা হয়েছে");
                         } else toast("ভুল PIN");
@@ -794,10 +817,12 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams hp = lp(-1, Math.max(1, dp(1)), 0);
         hp.bottomMargin = dp(6);
         panel.addView(hairline, hp);
-        String[] labels = {"ম্যানুয়ালি পিসি যোগ করুন", "টোকেন সেটিংস", "কার্যের ইতিহাস",
-                "সেটআপ নির্দেশিকা", "পিসি সেটআপ ফাইল ডাউনলোড", "প্রথম সেটআপ (উইজার্ড)", "অ্যাপ লক"};
-        int[] icons = {R.drawable.ic_plus, R.drawable.ic_key, R.drawable.ic_check,
-                R.drawable.ic_monitor, R.drawable.ic_search, R.drawable.ic_refresh, R.drawable.ic_lock};
+        String[] labels = {"ম্যানুয়ালি পিসি যোগ করুন", "টোকেন সেটিংস", "ল্যাব প্রোফাইল",
+                "সময়সূচি", "কার্যের ইতিহাস", "সেটআপ নির্দেশিকা", "পিসি সেটআপ ফাইল",
+                "প্রথম সেটআপ (উইজার্ড)", "অ্যাপ লক"};
+        int[] icons = {R.drawable.ic_plus, R.drawable.ic_key, R.drawable.ic_monitor,
+                R.drawable.ic_refresh, R.drawable.ic_check, R.drawable.ic_monitor,
+                R.drawable.ic_search, R.drawable.ic_refresh, R.drawable.ic_lock};
         for (int i = 0; i < labels.length; i++) {
             final int id = i + 1;
             LinearLayout row = new LinearLayout(this);
@@ -817,10 +842,12 @@ public class MainActivity extends Activity {
                     dlg.dismiss();
                     if (id == 1) manualAddDialog();
                     else if (id == 2) tokenDialog();
-                    else if (id == 3) showHistory();
-                    else if (id == 4) setupGuideDialog();
-                    else if (id == 5) downloadPcSetup();
-                    else if (id == 6) setupWizard(0);
+                    else if (id == 3) profilesDialog();
+                    else if (id == 4) scheduleDialog();
+                    else if (id == 5) showHistory();
+                    else if (id == 6) setupGuideDialog();
+                    else if (id == 7) pcSetupDialog();
+                    else if (id == 8) setupWizard(0);
                     else appLockDialog();
                 }
             });
@@ -908,6 +935,100 @@ public class MainActivity extends Activity {
             out.write(data);
             out.close();
         }
+    }
+
+    static final String SETUP_PAGE = "https://qicf23.github.io/LabUnlock/setup/";
+
+    void pcSetupDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("পিসি সেটআপ ফাইল")
+                .setMessage("পিসিতে agent বসানোর zip ফাইলটি ফোনে ডাউনলোড করে পিসিতে নিতে পারেন, "
+                        + "অথবা লিংকটি কপি/শেয়ার করে সরাসরি পিসিতে পাঠাতে পারেন।\n\n" + SETUP_PAGE)
+                .setPositiveButton("ডাউনলোড", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) { downloadPcSetup(); }
+                })
+                .setNeutralButton("লিংক কপি", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        copyToClipboard("সেটআপ লিংক", SETUP_PAGE);
+                    }
+                })
+                .setNegativeButton("শেয়ার", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        Intent send = new Intent(Intent.ACTION_SEND);
+                        send.setType("text/plain");
+                        send.putExtra(Intent.EXTRA_TEXT,
+                                "LabUnlock পিসি সেটআপ: " + SETUP_PAGE);
+                        startActivity(Intent.createChooser(send, "সেটআপ লিংক পাঠান"));
+                    }
+                }).show();
+    }
+
+    // ---------- schedule (1): daily auto power-on/unlock and shutdown ----------
+    void scheduleDialog() {
+        LinearLayout box = dialogBox();
+        box.addView(scheduleRow("সব চালু ও আনলক", "sched_on", 8, 0));
+        box.addView(scheduleRow("সব বন্ধ", "sched_off", 17, 0), lpTop(-1, -2, 0, 10));
+        box.addView(text("প্রতিদিন নির্দিষ্ট সময়ে বর্তমান প্রোফাইলের এই Wi-Fi-র পিসিগুলোতে কাজ হবে। "
+                + "ফোনে অ্যাপ বন্ধ থাকলেও চলবে, তবে ফোন ও পিসি একই Wi-Fi-তে থাকতে হবে। "
+                + "Android-এর কারণে কয়েক মিনিট এদিক-ওদিক হতে পারে।",
+                12, MUTED, false), lpTop(-1, -2, 0, 12));
+        new AlertDialog.Builder(this)
+                .setTitle("সময়সূচি")
+                .setView(box)
+                .setPositiveButton("ঠিক আছে", null).show();
+    }
+
+    View scheduleRow(final String label, final String key, int defH, int defM) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        row.setBackground(rounded(NEUTRAL_SOFT, 12));
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.addView(text(label, 14, INK, true));
+        final boolean enabled = prefs.getBoolean(key + "_enabled", false);
+        final int h = prefs.getInt(key + "_hour", defH);
+        final int m = prefs.getInt(key + "_min", defM);
+        final TextView state = text(enabled
+                ? String.format(Locale.US, "প্রতিদিন %02d:%02d", h, m) : "বন্ধ আছে",
+                12, enabled ? ACCENT : MUTED, false);
+        info.addView(state);
+        row.addView(info, lp(0, -2, 1));
+        Button timeBtn = neutralButton("সময়", 0);
+        timeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                new android.app.TimePickerDialog(MainActivity.this,
+                        new android.app.TimePickerDialog.OnTimeSetListener() {
+                            public void onTimeSet(android.widget.TimePicker tp, int hh, int mm) {
+                                prefs.edit().putInt(key + "_hour", hh).putInt(key + "_min", mm)
+                                        .putBoolean(key + "_enabled", true).apply();
+                                ScheduleReceiver.arm(MainActivity.this);
+                                state.setText(String.format(Locale.US, "প্রতিদিন %02d:%02d", hh, mm));
+                                state.setTextColor(ACCENT);
+                                toast(label + ": প্রতিদিন " + String.format(Locale.US, "%02d:%02d", hh, mm));
+                            }
+                        }, h, m, false).show();
+            }
+        });
+        row.addView(timeBtn, lp(dp(76), ROW, 0));
+        Button toggle = neutralButton(enabled ? "বন্ধ করুন" : "চালু করুন", 0);
+        LinearLayout.LayoutParams tp2 = lp(dp(96), ROW, 0);
+        tp2.leftMargin = dp(8);
+        toggle.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean now = !prefs.getBoolean(key + "_enabled", false);
+                prefs.edit().putBoolean(key + "_enabled", now).apply();
+                ScheduleReceiver.arm(MainActivity.this);
+                ((Button) v).setText(now ? "বন্ধ করুন" : "চালু করুন");
+                int hh = prefs.getInt(key + "_hour", 8);
+                int mm = prefs.getInt(key + "_min", 0);
+                state.setText(now ? String.format(Locale.US, "প্রতিদিন %02d:%02d", hh, mm) : "বন্ধ আছে");
+                state.setTextColor(now ? ACCENT : MUTED);
+            }
+        });
+        row.addView(toggle, tp2);
+        return row;
     }
 
     void setupGuideDialog() {
@@ -1084,7 +1205,7 @@ public class MainActivity extends Activity {
             byte[] enc = c.doFinal(plain.getBytes("UTF-8"));
             String v = Base64.encodeToString(c.getIV(), Base64.NO_WRAP) + ":"
                     + Base64.encodeToString(enc, Base64.NO_WRAP);
-            prefs.edit().putString("token_enc", v).remove("token").apply();
+            prefs.edit().putString("token_enc_" + activeProfile(), v).remove("token").apply();
         } catch (Exception e) {
             toast("টোকেন সংরক্ষণ করা যায়নি");
         }
@@ -1092,7 +1213,7 @@ public class MainActivity extends Activity {
 
     String token() {
         try {
-            String v = prefs.getString("token_enc", null);
+            String v = prefs.getString("token_enc_" + activeProfile(), null);
             if (v == null) return "";
             String[] parts = v.split(":");
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
@@ -1127,10 +1248,156 @@ public class MainActivity extends Activity {
         return legacy;
     }
 
+    // ---------- lab profiles (4): each profile has its own token + PC list ----------
+    int activeProfile() {
+        return prefs.getInt("active_profile", 0);
+    }
+
+    List<String> profileNames() {
+        List<String> out = new ArrayList<String>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("profiles", "[]"));
+            for (int i = 0; i < arr.length(); i++) out.add(arr.optString(i));
+        } catch (Exception ignored) {}
+        if (out.isEmpty()) out.add("আমার ল্যাব");
+        return out;
+    }
+
+    void saveProfileNames(List<String> names) {
+        JSONArray arr = new JSONArray();
+        for (String n : names) arr.put(n);
+        prefs.edit().putString("profiles", arr.toString()).apply();
+    }
+
+    String activeProfileName() {
+        List<String> names = profileNames();
+        int i = activeProfile();
+        return names.get(Math.min(i, names.size() - 1));
+    }
+
+    void migrateProfiles() {
+        if (prefs.getString("profiles", null) != null) return;
+        saveProfileNames(profileNames());
+        SharedPreferences.Editor e = prefs.edit();
+        String oldPcs = prefs.getString("pcs", null);
+        if (oldPcs != null) e.putString("pcs_0", oldPcs);
+        String oldTok = prefs.getString("token_enc", null);
+        if (oldTok != null) e.putString("token_enc_0", oldTok);
+        e.putInt("active_profile", 0).apply();
+    }
+
+    void switchProfile(int index) {
+        save();
+        prefs.edit().putInt("active_profile", index).apply();
+        selectMode = false;
+        selected.clear();
+        filterGroup = null;
+        filterStatus = 0;
+        load();
+        render();
+        refreshAll();
+        toast("প্রোফাইল: " + activeProfileName());
+    }
+
+    void profilesDialog() {
+        final List<String> names = profileNames();
+        String[] items = new String[names.size()];
+        for (int i = 0; i < names.size(); i++)
+            items[i] = (i == activeProfile() ? "● " : "○ ") + names.get(i);
+        new AlertDialog.Builder(this)
+                .setTitle("ল্যাব প্রোফাইল")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int which) {
+                        if (which != activeProfile()) switchProfile(which);
+                    }
+                })
+                .setPositiveButton("নতুন প্রোফাইল", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) { newProfileDialog(); }
+                })
+                .setNeutralButton("নাম বদল", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) { renameProfileDialog(); }
+                })
+                .setNegativeButton("মুছুন", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) { deleteProfileDialog(); }
+                }).show();
+    }
+
+    void newProfileDialog() {
+        LinearLayout box = dialogBox();
+        final EditText nameF = field("প্রোফাইলের নাম  •  যেমন বাসার ল্যাব", false);
+        box.addView(nameF);
+        box.addView(text("নতুন প্রোফাইলে আলাদা টোকেন ও পিসির তালিকা থাকবে।",
+                12, MUTED, false), lpTop(-1, -2, 0, 8));
+        new AlertDialog.Builder(this).setTitle("নতুন প্রোফাইল").setView(box)
+                .setPositiveButton("তৈরি করুন", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        String n = nameF.getText().toString().trim();
+                        if (n.isEmpty()) { toast("একটি নাম দিন"); return; }
+                        List<String> names = profileNames();
+                        names.add(n);
+                        saveProfileNames(names);
+                        switchProfile(names.size() - 1);
+                        tokenDialog();
+                    }
+                })
+                .setNegativeButton("বাতিল", null).show();
+    }
+
+    void renameProfileDialog() {
+        LinearLayout box = dialogBox();
+        final EditText nameF = field("প্রোফাইলের নাম", false);
+        nameF.setText(activeProfileName());
+        box.addView(nameF);
+        new AlertDialog.Builder(this).setTitle("নাম বদল").setView(box)
+                .setPositiveButton("সংরক্ষণ", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        String n = nameF.getText().toString().trim();
+                        if (n.isEmpty()) { toast("একটি নাম দিন"); return; }
+                        List<String> names = profileNames();
+                        names.set(activeProfile(), n);
+                        saveProfileNames(names);
+                        render();
+                    }
+                })
+                .setNegativeButton("বাতিল", null).show();
+    }
+
+    void deleteProfileDialog() {
+        List<String> names = profileNames();
+        if (names.size() <= 1) { toast("একমাত্র প্রোফাইল মোছা যাবে না"); return; }
+        final int idx = activeProfile();
+        askConfirm("প্রোফাইল মুছুন",
+                "\"" + names.get(idx) + "\" প্রোফাইলের টোকেন ও পিসির তালিকা মুছে যাবে।",
+                new Runnable() {
+                    public void run() {
+                        List<String> ns = profileNames();
+                        // shift later profiles down so indexes stay contiguous
+                        SharedPreferences.Editor e = prefs.edit();
+                        for (int i = idx; i < ns.size() - 1; i++) {
+                            e.putString("pcs_" + i, prefs.getString("pcs_" + (i + 1), "[]"));
+                            String t = prefs.getString("token_enc_" + (i + 1), null);
+                            if (t == null) e.remove("token_enc_" + i);
+                            else e.putString("token_enc_" + i, t);
+                        }
+                        e.remove("pcs_" + (ns.size() - 1));
+                        e.remove("token_enc_" + (ns.size() - 1));
+                        ns.remove(idx);
+                        e.apply();
+                        saveProfileNames(ns);
+                        prefs.edit().putInt("active_profile", 0).apply();
+                        selectMode = false;
+                        selected.clear();
+                        load();
+                        render();
+                        toast("প্রোফাইল মুছে ফেলা হয়েছে");
+                    }
+                });
+    }
+
     void load() {
         pcs.clear();
         try {
-            JSONArray arr = new JSONArray(prefs.getString("pcs", "[]"));
+            JSONArray arr = new JSONArray(prefs.getString("pcs_" + activeProfile(), "[]"));
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.getJSONObject(i);
                 Pc p = new Pc(o.optString("name"), o.optString("ip"), o.optString("mac"));
@@ -1151,7 +1418,7 @@ public class MainActivity extends Activity {
                 o.put("group", p.group); o.put("seen", p.lastSeen); o.put("net", p.net);
                 arr.put(o);
             }
-            prefs.edit().putString("pcs", arr.toString()).apply();
+            prefs.edit().putString("pcs_" + activeProfile(), arr.toString()).apply();
         } catch (Exception ignored) {}
     }
 
@@ -1167,8 +1434,8 @@ public class MainActivity extends Activity {
         List<Pc> current = currentPcs();
         int on = 0;
         for (Pc p : current) if (p.status == 1) on++;
-        statsView.setText(current.isEmpty() ? "এই Wi-Fi-তে কোনো পিসি যুক্ত নেই"
-                : (on + " / " + current.size() + " পিসি অনলাইন"));
+        statsView.setText(activeProfileName() + "  •  " + (current.isEmpty() ? "এই Wi-Fi-তে কোনো পিসি যুক্ত নেই"
+                : (on + " / " + current.size() + " পিসি অনলাইন")));
         listLayout.removeAllViews();
 
         if (phoneIp() == null) listLayout.addView(wifiBanner());              // (10)
@@ -2122,6 +2389,19 @@ public class MainActivity extends Activity {
                         pc.status = 1;
                         pc.msg = "পাওয়া গেছে, টোকেন দিলে নাম ও MAC সংরক্ষিত হবে";
                     }
+                    // IP changed? Same MAC on this network = same PC: move the
+                    // saved card (name/group) to the new IP instead of duplicating.
+                    if (!pc.mac.isEmpty()) {
+                        for (Pc other : new ArrayList<Pc>(pcs)) {
+                            if (other != pc && pc.mac.equalsIgnoreCase(other.mac)
+                                    && key.equals(other.net)) {
+                                if (other.name != null && !other.name.equals(other.ip)) pc.name = other.name;
+                                if (pc.group.isEmpty()) pc.group = other.group;
+                                pcs.remove(other);
+                                fresh = Math.max(0, fresh - 1);
+                            }
+                        }
+                    }
                 }
                 save();
                 discovering = false;
@@ -2483,19 +2763,19 @@ public class MainActivity extends Activity {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                row.setPadding(dp(10), dp(6), dp(10), dp(6));
                 row.setBackground(rounded(NEUTRAL_SOFT, 12));
-                LinearLayout.LayoutParams rp = lpTop(-1, -2, 0, shown == 0 ? 0 : 8);
+                LinearLayout.LayoutParams rp = lpTop(-1, -2, 0, shown == 0 ? 0 : 5);
                 row.setLayoutParams(rp);
 
-                TextView name = text(o.optString("pc"), 14, INK, true);
+                TextView name = text(o.optString("pc"), 13, INK, true);
                 name.setSingleLine(true);
                 name.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 row.addView(name, lp(0, -2, 1));
                 LinearLayout when = new LinearLayout(this);
                 when.setOrientation(LinearLayout.VERTICAL);
                 when.setGravity(Gravity.RIGHT);
-                TextView act = text(o.optString("a"), 12, INK, false);
+                TextView act = text(o.optString("a"), 11, INK, false);
                 act.setGravity(Gravity.RIGHT);
                 when.addView(act);
                 TextView time = text(fmt.format(new Date(o.optLong("t"))), 11, MUTED, false);
@@ -2506,7 +2786,7 @@ public class MainActivity extends Activity {
                 row.addView(when, wp);
 
                 TextView pill = text(ok ? "সফল" : "ব্যর্থ", 11, ok ? OK : BAD, true);
-                pill.setPadding(dp(10), dp(3), dp(10), dp(3));
+                pill.setPadding(dp(8), dp(2), dp(8), dp(2));
                 pill.setBackground(rounded(ok ? OK_SOFT : BAD_SOFT, 10));
                 LinearLayout.LayoutParams pp = lp(-2, -2, 0);
                 pp.leftMargin = dp(10);
