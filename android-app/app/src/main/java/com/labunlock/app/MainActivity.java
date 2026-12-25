@@ -353,7 +353,6 @@ public class MainActivity extends Activity {
     };
 
     @Override
-    @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putBoolean("session_unlocked", sessionUnlocked);
