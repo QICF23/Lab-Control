@@ -1129,7 +1129,7 @@ public class MainActivity extends Activity {
     View scheduleBlock(final String label, final String key, int defH, int defM) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(10), dp(12), dp(12));
+        card.setPadding(dp(10), dp(10), dp(10), dp(12));
         card.setBackground(rounded(NEUTRAL_SOFT, 12));
 
         LinearLayout row = new LinearLayout(this);
@@ -1137,49 +1137,71 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
-        info.addView(text(label, 14, INK, true));
+        TextView labelView = text(label, 14, INK, true);
+        labelView.setSingleLine(true);
+        info.addView(labelView);
         final boolean enabled = prefs.getBoolean(key + "_enabled", false);
         final TextView state = text(enabled ? "চালু আছে" : "বন্ধ আছে",
                 12, enabled ? ACCENT : MUTED, false);
         info.addView(state);
         row.addView(info, lp(0, -2, 1));
 
-        // direct time input: hour : minute (24-hour)
-        final EditText hourF = field("ঘণ্টা", false);
-        hourF.setInputType(InputType.TYPE_CLASS_NUMBER);
-        hourF.setGravity(Gravity.CENTER);
-        hourF.setText(String.format(Locale.US, "%02d", prefs.getInt(key + "_hour", defH)));
-        final EditText minF = field("মিনিট", false);
-        minF.setInputType(InputType.TYPE_CLASS_NUMBER);
-        minF.setGravity(Gravity.CENTER);
-        minF.setText(String.format(Locale.US, "%02d", prefs.getInt(key + "_min", defM)));
-        row.addView(hourF, lp(dp(58), ROW, 0));
-        TextView colon = text(":", 16, INK, true);
-        colon.setPadding(dp(4), 0, dp(4), 0);
-        row.addView(colon, lp(-2, -2, 0));
-        row.addView(minF, lp(dp(58), ROW, 0));
-
         android.widget.Switch sw = new android.widget.Switch(this);
         sw.setChecked(enabled);
         sw.setShowText(false);
         LinearLayout.LayoutParams swp = lp(-2, -2, 0);
-        swp.leftMargin = dp(10);
+        swp.leftMargin = dp(6);
         row.addView(sw, swp);
         card.addView(row);
+
+        // direct time input on its own row: hour : minute with AM/PM toggle,
+        // so the label above always stays on one line
+        LinearLayout timeRow = new LinearLayout(this);
+        timeRow.setOrientation(LinearLayout.HORIZONTAL);
+        timeRow.setGravity(Gravity.CENTER_VERTICAL);
+        int storedH = prefs.getInt(key + "_hour", defH);
+        final boolean[] pm = {storedH >= 12};
+        int hour12 = storedH % 12;
+        if (hour12 == 0) hour12 = 12;
+        final EditText hourF = field("ঘণ্টা", false);
+        hourF.setInputType(InputType.TYPE_CLASS_NUMBER);
+        hourF.setGravity(Gravity.CENTER);
+        hourF.setPadding(dp(4), dp(8), dp(4), dp(8));
+        hourF.setText(String.format(Locale.US, "%02d", hour12));
+        final EditText minF = field("মিনিট", false);
+        minF.setInputType(InputType.TYPE_CLASS_NUMBER);
+        minF.setGravity(Gravity.CENTER);
+        minF.setPadding(dp(4), dp(8), dp(4), dp(8));
+        minF.setText(String.format(Locale.US, "%02d", prefs.getInt(key + "_min", defM)));
+        timeRow.addView(text("সময়", 13, MUTED, false), lp(0, -2, 1));
+        timeRow.addView(hourF, lp(dp(48), ROW, 0));
+        TextView colon = text(":", 16, INK, true);
+        colon.setPadding(dp(3), 0, dp(3), 0);
+        timeRow.addView(colon, lp(-2, -2, 0));
+        timeRow.addView(minF, lp(dp(48), ROW, 0));
+        final TextView ampm = text(pm[0] ? "PM" : "AM", 13, ACCENT, true);
+        ampm.setGravity(Gravity.CENTER);
+        ampm.setPadding(dp(6), dp(8), dp(6), dp(8));
+        ampm.setBackground(ripple(rounded(SURFACE, 10)));
+        LinearLayout.LayoutParams amp = lp(dp(46), ROW, 0);
+        amp.leftMargin = dp(6);
+        timeRow.addView(ampm, amp);
+        card.addView(timeRow, lpTop(-1, -2, 0, 8));
 
         Runnable saveTime = new Runnable() {
             public void run() {
                 try {
-                    int hh = Integer.parseInt(hourF.getText().toString().trim());
+                    int hh12 = Integer.parseInt(hourF.getText().toString().trim());
                     int mm = Integer.parseInt(minF.getText().toString().trim());
-                    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
-                        toast("সঠিক সময় দিন (ঘণ্টা ০-২৩, মিনিট ০-৫৯)");
+                    if (hh12 < 1 || hh12 > 12 || mm < 0 || mm > 59) {
+                        toast("সঠিক সময় দিন (ঘণ্টা ১-১২, মিনিট ০-৫৯)");
                         return;
                     }
+                    int hh = hh12 % 12 + (pm[0] ? 12 : 0);
                     prefs.edit().putInt(key + "_hour", hh).putInt(key + "_min", mm).apply();
                     ScheduleReceiver.arm(MainActivity.this);
                 } catch (Exception e) {
-                    toast("সঠিক সময় দিন (ঘণ্টা ০-২৩, মিনিট ০-৫৯)");
+                    toast("সঠিক সময় দিন (ঘণ্টা ১-১২, মিনিট ০-৫৯)");
                 }
             }
         };
@@ -1192,6 +1214,13 @@ public class MainActivity extends Activity {
         };
         hourF.addTextChangedListener(watcher);
         minF.addTextChangedListener(watcher);
+        ampm.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                pm[0] = !pm[0];
+                ampm.setText(pm[0] ? "PM" : "AM");
+                saveTime.run();
+            }
+        });
         sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(android.widget.CompoundButton b, boolean now) {
                 saveTime.run();
@@ -2930,12 +2959,12 @@ public class MainActivity extends Activity {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(12), dp(8), dp(12), dp(8));
+                row.setPadding(dp(8), dp(8), dp(8), dp(8));
                 row.setBackground(rounded(NEUTRAL_SOFT, 12));
                 LinearLayout.LayoutParams rp = lpTop(-1, -2, 0, shown == 0 ? 0 : 5);
                 row.setLayoutParams(rp);
 
-                TextView name = text(o.optString("pc"), 14, INK, true);
+                TextView name = text(o.optString("pc"), 13, INK, true);
                 name.setSingleLine(true);
                 name.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 row.addView(name, lp(0, -2, 1));
@@ -2943,14 +2972,14 @@ public class MainActivity extends Activity {
                         + fmt.format(new Date(o.optLong("t"))), 12, MUTED, false);
                 when.setSingleLine(true);
                 LinearLayout.LayoutParams wp = lp(-2, -2, 0);
-                wp.leftMargin = dp(8);
+                wp.leftMargin = dp(6);
                 row.addView(when, wp);
 
                 TextView pill = text(ok ? "সফল" : "ব্যর্থ", 11, ok ? OK : BAD, true);
-                pill.setPadding(dp(8), dp(2), dp(8), dp(2));
+                pill.setPadding(dp(6), dp(2), dp(6), dp(2));
                 pill.setBackground(rounded(ok ? OK_SOFT : BAD_SOFT, 10));
                 LinearLayout.LayoutParams pp = lp(-2, -2, 0);
-                pp.leftMargin = dp(10);
+                pp.leftMargin = dp(6);
                 row.addView(pill, pp);
                 list.addView(row);
             }
@@ -2970,6 +2999,50 @@ public class MainActivity extends Activity {
                         toast("ইতিহাস মুছে ফেলা হয়েছে");
                     }
                 }).show();
+    }
+
+    // result list in the same card design as the history view
+    void showResultDialog(String actionLabel, List<String[]> results) {
+        LinearLayout box = dialogBox();
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        box.addView(scroll, lp(-1, Math.min(dp(430), dp(64) * Math.max(1, results.size())), 0));
+        for (int i = 0; i < results.size(); i++) {
+            String[] r = results.get(i);
+            boolean ok = r[1].equals("সফল");
+            boolean cancelled = r[1].equals("বাতিল");
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(8), dp(8), dp(8), dp(8));
+            row.setBackground(rounded(NEUTRAL_SOFT, 12));
+            row.setLayoutParams(lpTop(-1, -2, 0, i == 0 ? 0 : 5));
+
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            TextView name = text(r[0], 13, INK, true);
+            name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            top.addView(name, lp(0, -2, 1));
+            TextView pill = text(r[1], 11, ok ? OK : (cancelled ? MUTED : BAD), true);
+            pill.setPadding(dp(6), dp(2), dp(6), dp(2));
+            pill.setBackground(ripple(rounded(ok ? OK_SOFT : (cancelled ? SURFACE : BAD_SOFT), 10)));
+            LinearLayout.LayoutParams pp = lp(-2, -2, 0);
+            pp.leftMargin = dp(6);
+            top.addView(pill, pp);
+            row.addView(top);
+
+            if (r[2] != null && r[2].length() > 0) {
+                row.addView(text(r[2], 12, MUTED, false), lpTop(-1, -2, 0, 3));
+            }
+            list.addView(row);
+        }
+        new TrackedBuilder(this)
+                .setTitle(actionLabel + " — ফলাফল")
+                .setView(box)
+                .setPositiveButton("ঠিক আছে", null).show();
     }
 
     // (14) confirmation with a Yes button and a clear message
@@ -3021,7 +3094,7 @@ public class MainActivity extends Activity {
         render();
         pool.execute(new Runnable() {
             public void run() {
-                final List<String> lines = Collections.synchronizedList(new ArrayList<String>());
+                final List<String[]> lines = Collections.synchronizedList(new ArrayList<String[]>());
                 final AtomicInteger okCount = new AtomicInteger(0);
                 final CountDownLatch latch = new CountDownLatch(list.size());
                 for (final Pc pc : list) {
@@ -3030,7 +3103,7 @@ public class MainActivity extends Activity {
                         public void run() {
                             try {
                                 Result r = httpPost(pc.ip, "/" + action, 15000, j);
-                                if (j.cancelled) { lines.add("বাতিল   " + pc.name); return; }
+                                if (j.cancelled) { lines.add(new String[]{pc.name, "বাতিল", ""}); return; }
                                 applyResult(pc, r);
                                 if (r.ok && (action.equals("shutdown") || action.equals("sleep"))) {
                                     pc.status = 2;
@@ -3038,7 +3111,7 @@ public class MainActivity extends Activity {
                                 }
                                 if (r.ok) okCount.incrementAndGet();
                                 logAction(pc.name, action, r.ok, pc.msg);
-                                lines.add((r.ok ? "সফল   " : "ব্যর্থ   ") + pc.name + ": " + pc.msg);
+                                lines.add(new String[]{pc.name, r.ok ? "সফল" : "ব্যর্থ", pc.msg});
                             } finally {
                                 endJob(pc, j);
                                 latch.countDown();
@@ -3048,15 +3121,14 @@ public class MainActivity extends Activity {
                     });
                 }
                 try { latch.await(30, TimeUnit.SECONDS); } catch (Exception ignored) {}
-                final List<String> copy = new ArrayList<String>(lines);
-                Collections.sort(copy);
+                final List<String[]> copy = new ArrayList<String[]>(lines);
+                Collections.sort(copy, new java.util.Comparator<String[]>() {
+                    public int compare(String[] a, String[] b) { return a[0].compareTo(b[0]); }
+                });
                 ui.post(new Runnable() {
                     public void run() {
                         toast(label(action) + ": " + okCount.get() + "/" + list.size() + " টি সফল");
-                        new AlertDialog.Builder(MainActivity.this)
-                                .setTitle(label(action) + " — ফলাফল")
-                                .setMessage(join(copy))
-                                .setPositiveButton("ঠিক আছে", null).show();
+                        showResultDialog(label(action), copy);
                         render();
                     }
                 });
