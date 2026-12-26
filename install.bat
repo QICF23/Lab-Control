@@ -10,8 +10,8 @@ if %errorlevel% neq 0 (
 )
 
 set "SRC=%~dp0"
-set "DIR=C:\ProgramData\LabUnlock"
-set "EXE=%DIR%\LabUnlockAgent.exe"
+set "DIR=C:\ProgramData\LabControl"
+set "EXE=%DIR%\LabControlAgent.exe"
 set "CFG=%DIR%\config.txt"
 
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -26,22 +26,22 @@ if not exist "%DIR%" mkdir "%DIR%"
 
 rem If a previous install is running, its exe file is locked and the
 rem compiler cannot overwrite it (error CS0016). Stop it first.
-sc query LabUnlock >nul 2>&1
+sc query LabControl >nul 2>&1
 if not errorlevel 1 (
   echo Stopping existing Lab Control service...
-  sc stop LabUnlock >nul 2>&1
+  sc stop LabControl >nul 2>&1
   timeout /t 3 /nobreak >nul
 )
-taskkill /F /IM LabUnlockAgent.exe >nul 2>&1
+taskkill /F /IM LabControlAgent.exe >nul 2>&1
 timeout /t 1 /nobreak >nul
 
-echo Compiling LabUnlockAgent.exe ...
-"%CSC%" /nologo /target:exe /out:"%EXE%" /r:System.ServiceProcess.dll /r:System.Security.dll "%SRC%UnlockAgent.cs"
+echo Compiling LabControlAgent.exe ...
+"%CSC%" /nologo /target:exe /out:"%EXE%" /r:System.ServiceProcess.dll /r:System.Security.dll "%SRC%LabControlAgent.cs"
 if errorlevel 1 (
   echo Compile failed once - closing any locked file and retrying...
-  taskkill /F /IM LabUnlockAgent.exe >nul 2>&1
+  taskkill /F /IM LabControlAgent.exe >nul 2>&1
   timeout /t 2 /nobreak >nul
-  "%CSC%" /nologo /target:exe /out:"%EXE%" /r:System.ServiceProcess.dll /r:System.Security.dll "%SRC%UnlockAgent.cs"
+  "%CSC%" /nologo /target:exe /out:"%EXE%" /r:System.ServiceProcess.dll /r:System.Security.dll "%SRC%LabControlAgent.cs"
 )
 if errorlevel 1 (
   echo Compile failed.
@@ -72,31 +72,31 @@ rem Allow the service/helper to show the sign-in screen (Ctrl+Alt+Del / SAS).
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v SoftwareSASGeneration /t REG_DWORD /d 3 /f >nul
 
 rem Firewall: allow TCP 8765 only from the local subnet.
-netsh advfirewall firewall delete rule name="LabUnlock" >nul 2>&1
+netsh advfirewall firewall delete rule name="LabControl" >nul 2>&1
 netsh advfirewall firewall add rule name="Lab Control" dir=in action=allow protocol=TCP localport=8765 remoteip=localsubnet profile=any >nul
 
 rem Restrict folder to SYSTEM + Administrators (config holds encrypted password).
 icacls "%DIR%" /inheritance:r /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" >nul
 
 rem (Re)create the service.
-sc query LabUnlock >nul 2>&1
+sc query LabControl >nul 2>&1
 if %errorlevel% equ 0 (
-  sc stop LabUnlock >nul 2>&1
+  sc stop LabControl >nul 2>&1
   timeout /t 2 /nobreak >nul
-  sc delete LabUnlock >nul 2>&1
+  sc delete LabControl >nul 2>&1
   timeout /t 2 /nobreak >nul
 )
-sc create LabUnlock binPath= "\"%EXE%\"" start= auto obj= LocalSystem DisplayName= "Lab Control Agent" >nul
+sc create LabControl binPath= "\"%EXE%\"" start= auto obj= LocalSystem DisplayName= "Lab Control Agent" >nul
 if %errorlevel% neq 0 (
   echo Service creation failed.
   pause
   exit /b 1
 )
-sc description LabUnlock "Local-network control agent for the training lab (Lab Control)" >nul
-sc failure LabUnlock reset= 86400 actions= restart/5000/restart/5000/restart/5000 >nul
-sc start LabUnlock >nul
+sc description LabControl "Local-network control agent for the training lab (Lab Control)" >nul
+sc failure LabControl reset= 86400 actions= restart/5000/restart/5000/restart/5000 >nul
+sc start LabControl >nul
 timeout /t 2 /nobreak >nul
-sc query LabUnlock | findstr /C:"RUNNING" >nul
+sc query LabControl | findstr /C:"RUNNING" >nul
 if %errorlevel% equ 0 (
   echo Service is RUNNING.
 ) else (

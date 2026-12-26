@@ -10,8 +10,8 @@ Control your own Windows lab PCs from your phone on the same local network: powe
 
 Lab Control has two parts:
 
-1. **Android app** (`android-app/`) — the phone controller. Package name `com.labunlock.app`, Gradle project, open the `android-app` folder in Android Studio.
-2. **Windows companion agent** (`UnlockAgent.cs` + `install.bat`) — a small Windows service installed on each PC. It listens on the local network (TCP port 8765, local subnet only) and types that PC's own PIN/password on the lock screen when it receives an authenticated command from the phone.
+1. **Android app** (`android-app/`) — the phone controller. Package name `com.labcontrol.app`, Gradle project, open the `android-app` folder in Android Studio.
+2. **Windows companion agent** (`LabControlAgent.cs` + `install.bat`) — a small Windows service installed on each PC. It listens on the local network (TCP port 8765, local subnet only) and types that PC's own PIN/password on the lock screen when it receives an authenticated command from the phone.
 
 Each PC stores its own sign-in PIN/password encrypted on that PC. The phone and all PCs share one secret token created during setup; commands without the token are rejected. Nothing is sent to the internet.
 

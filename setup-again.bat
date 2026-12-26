@@ -9,8 +9,8 @@ if %errorlevel% neq 0 (
   exit /b 1
 )
 
-set "DIR=C:\ProgramData\LabUnlock"
-set "EXE=%DIR%\LabUnlockAgent.exe"
+set "DIR=C:\ProgramData\LabControl"
+set "EXE=%DIR%\LabControlAgent.exe"
 set "CFG=%DIR%\config.txt"
 
 if not exist "%EXE%" (
@@ -19,11 +19,11 @@ if not exist "%EXE%" (
   exit /b 1
 )
 
-sc stop LabUnlock >nul 2>&1
+sc stop LabControl >nul 2>&1
 timeout /t 2 /nobreak >nul
 "%EXE%" --setup "%CFG%"
 icacls "%DIR%" /inheritance:r /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" >nul
-sc start LabUnlock >nul
+sc start LabControl >nul
 echo Done. Service restarted with the new token/password.
 pause
 endlocal
