@@ -45,14 +45,36 @@ public class ScheduleReceiver extends BroadcastReceiver {
         final Context ctx = context.getApplicationContext();
         // Hand the work to the foreground service: a broadcast receiver is
         // killed after ~10 seconds, far too short for wake + unlock.
+        Intent svc = new Intent(ctx, WorkService.class);
+        svc.putExtra("sched_action", action);
+        svc.putExtra("text", action.equals("on") ? "সময়সূচি: পিসি চালু ও আনলক হচ্ছে..."
+                : "সময়সূচি: পিসি বন্ধ হচ্ছে...");
         try {
-            Intent svc = new Intent(ctx, WorkService.class);
-            svc.putExtra("sched_action", action);
-            svc.putExtra("text", action.equals("on") ? "সময়সূচি: পিসি চালু ও আনলক হচ্ছে..."
-                    : "সময়সূচি: পিসি বন্ধ হচ্ছে...");
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(svc);
             else ctx.startService(svc);
-        } catch (Exception ignored) {}
+        } catch (Exception refused) {
+            // Android refuses a background foreground-service start when the
+            // alarm was inexact (exact-alarm permission not granted). Run the
+            // schedule on a worker thread instead, holding a wake lock, so the
+            // scheduled action still happens.
+            runScheduleFallback(ctx, action);
+        }
+    }
+
+    static void runScheduleFallback(final Context ctx, final String action) {
+        final android.os.PowerManager.WakeLock wl = ((android.os.PowerManager)
+                ctx.getSystemService(Context.POWER_SERVICE))
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "labunlock:schedule");
+        wl.acquire(10 * 60 * 1000L);
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    runSchedule(ctx, action);
+                } finally {
+                    if (wl.isHeld()) wl.release();
+                }
+            }
+        }).start();
     }
 
     static void arm(Context context) {
@@ -94,7 +116,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
     }
 
     static class PcInfo {
-        String ip, mac, net;
+        String ip, mac, net, name;
     }
 
     static void runSchedule(Context ctx, String action) {
@@ -111,13 +133,17 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 p.ip = o.optString("ip");
                 p.mac = o.optString("mac");
                 p.net = o.optString("net");
+                p.name = o.optString("name", p.ip);
                 if (key.isEmpty() || p.net.isEmpty() || key.equals(p.net)) pcs.add(p);
             }
         } catch (Exception ignored) {}
         if (pcs.isEmpty()) return;
 
         if (action.equals("off")) {
-            for (PcInfo p : pcs) post(p.ip, "/shutdown", token, 4000);
+            for (PcInfo p : pcs) {
+                boolean ok = post(p.ip, "/shutdown", token, 4000);
+                logHistory(prefs, p.name, "সময়সূচি: বন্ধ", ok);
+            }
             return;
         }
         // on: wake everything, then unlock as each PC answers (up to ~3 min)
@@ -128,16 +154,35 @@ public class ScheduleReceiver extends BroadcastReceiver {
             List<PcInfo> done = new ArrayList<PcInfo>();
             for (PcInfo p : pending) {
                 if (post(p.ip, "/status", token, 3000)) {
-                    post(p.ip, "/unlock", token, 15000);
+                    boolean ok = post(p.ip, "/unlock", token, 15000);
+                    logHistory(prefs, p.name, "সময়সূচি: চালু ও আনলক", ok);
                     done.add(p);
                 }
             }
             pending.removeAll(done);
+            if (pending.isEmpty()) break;
             if (!pending.isEmpty()) {
                 try { Thread.sleep(8000); } catch (InterruptedException ignored) {}
                 for (PcInfo p : pending) wake(ctx, p);
             }
         }
+        for (PcInfo p : pending) logHistory(prefs, p.name, "সময়সূচি: চালু ও আনলক", false);
+    }
+
+    static void logHistory(SharedPreferences prefs, String pc, String action, boolean ok) {
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("log", "[]"));
+            JSONObject o = new JSONObject();
+            o.put("t", System.currentTimeMillis());
+            o.put("pc", pc);
+            o.put("a", action);
+            o.put("ok", ok);
+            o.put("m", "");
+            JSONArray out = new JSONArray();
+            for (int i = Math.max(0, arr.length() - 99); i < arr.length(); i++) out.put(arr.get(i));
+            out.put(o);
+            prefs.edit().putString("log", out.toString()).apply();
+        } catch (Exception ignored) {}
     }
 
     static boolean post(String ip, String path, String token, int timeoutMs) {

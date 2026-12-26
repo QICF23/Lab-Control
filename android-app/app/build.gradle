@@ -21,8 +21,8 @@ android {
         applicationId 'com.labunlock.app'
         minSdk 26
         targetSdk 36
-        versionCode 30
-        versionName '5.15'
+        versionCode 32
+        versionName '5.17'
     }
 
     signingConfigs {

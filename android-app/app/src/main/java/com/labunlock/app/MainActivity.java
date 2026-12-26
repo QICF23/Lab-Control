@@ -1105,7 +1105,16 @@ public class MainActivity extends Activity {
     // ---------- schedule (1): daily auto power-on/unlock and shutdown ----------
     void scheduleDialog() {
         LinearLayout box = dialogBox();
-        box.addView(scheduleBlock("সব চালু ও আনলক", "sched_on", 8, 0));
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            android.app.AlarmManager am =
+                    (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
+            if (am != null && !am.canScheduleExactAlarms()) {
+                TextView warn = text("সতর্কতা: Alarms অনুমতি দেওয়া নেই, তাই সময়সূচি ঠিক সময়ে নাও চলতে পারে। সময়সূচি চালু করলে অনুমতি চাওয়া হবে।",
+                        12, 0xFFB3261E, false);
+                box.addView(warn, lpTop(-1, -2, 0, 0));
+            }
+        }
+        box.addView(scheduleBlock("সব চালু ও আনলক", "sched_on", 8, 0), lpTop(-1, -2, 0, 10));
         box.addView(scheduleBlock("সব বন্ধ", "sched_off", 17, 0), lpTop(-1, -2, 0, 10));
         box.addView(text("প্রতিদিন নির্দিষ্ট সময়ে এই Wi-Fi-র পিসিগুলোতে কাজ হবে। "
                 + "ফোনে অ্যাপ বন্ধ থাকলেও চলবে, তবে ফোন ও পিসি একই Wi-Fi-তে থাকতে হবে। "
@@ -1561,6 +1570,9 @@ public class MainActivity extends Activity {
     }
 
     void renderNow() {
+        // Posted renders can arrive while the PIN gate is showing (before the
+        // main UI exists) or after the Activity is going away: nothing to draw.
+        if (listLayout == null || statsView == null || !mainBuilt) return;
         refreshBulkLabels();
         refreshSelectAllBox();
         List<Pc> current = currentPcs();
@@ -1571,10 +1583,10 @@ public class MainActivity extends Activity {
         listLayout.removeAllViews();
 
         if (phoneIp() == null) listLayout.addView(wifiBanner());              // (10)
-        if (!currentPcs().isEmpty()) listLayout.addView(filterBar());                  // (5)
+        if (!current.isEmpty()) listLayout.addView(filterBar());               // (5)
         if (selectMode) listLayout.addView(selectBar());                      // (4)
 
-        if (currentPcs().isEmpty()) {
+        if (current.isEmpty()) {
             LinearLayout empty = card();
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(20), dp(30), dp(20), dp(30));
@@ -2059,7 +2071,13 @@ public class MainActivity extends Activity {
                 while ((line = br.readLine()) != null) sb.append(line);
                 br.close();
             }
-            JSONObject o = new JSONObject(sb.toString());
+            JSONObject o;
+            try {
+                o = new JSONObject(sb.toString());
+            } catch (Exception badBody) {
+                if (code != 401) throw badBody;
+                o = new JSONObject();   // agent answered 401 without JSON
+            }
             r.reachable = true;
             r.authFail = code == 401;
             r.ok = o.optBoolean("ok", false);
@@ -2331,9 +2349,7 @@ public class MainActivity extends Activity {
                                     off.add(pc);
                                 }
                             } finally {
-                                if (j != null && !j.cancelled && pc.job == j && j.conn != null) {
-                                    // keep the job until the PC is confirmed in phase 2
-                                }
+                                // the job stays alive until phase 2 confirms the PC
                                 latch.countDown();
                                 render();
                             }
@@ -2419,7 +2435,10 @@ public class MainActivity extends Activity {
     }
 
     boolean onCurrentNetwork(Pc p) {
-        String key = networkKey();
+        return onCurrentNetwork(p, networkKey());
+    }
+
+    boolean onCurrentNetwork(Pc p, String key) {
         if (key.isEmpty()) return true;          // no Wi-Fi: show everything
         if (p.net == null || p.net.isEmpty()) {
             // PC saved by an older version: belongs to this network if its
@@ -2430,9 +2449,11 @@ public class MainActivity extends Activity {
         return key.equals(p.net);
     }
 
+    // Reads the Wi-Fi key once per call (it used to be re-read for every PC).
     List<Pc> currentPcs() {
+        String key = networkKey();
         List<Pc> out = new ArrayList<Pc>();
-        for (Pc p : pcs) if (onCurrentNetwork(p)) out.add(p);
+        for (Pc p : pcs) if (onCurrentNetwork(p, key)) out.add(p);
         return out;
     }
 
@@ -2481,6 +2502,7 @@ public class MainActivity extends Activity {
         acquireMulticast();
         pool.execute(new Runnable() {
             public void run() {
+              try {
                 final String base = myIp.substring(0, myIp.lastIndexOf('.') + 1);
                 final List<String> found = Collections.synchronizedList(new ArrayList<String>());
                 ExecutorService scan = Executors.newFixedThreadPool(64);
@@ -2541,6 +2563,15 @@ public class MainActivity extends Activity {
                 toast(found.isEmpty() ? "কোনো পিসি পাওয়া যায়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন।"
                         : (fresh > 0 ? fresh + "টি নতুন পিসি যোগ হয়েছে"
                                       : "নতুন কোনো পিসি পাওয়া যায়নি, তালিকা হালনাগাদ হয়েছে"));
+                render();
+                if (onDone != null) ui.post(onDone);
+              } catch (RuntimeException e) {
+                toast("খোঁজা ব্যর্থ হয়েছে, আবার চেষ্টা করুন");
+              } finally {
+                // whatever happened, the scan is over: the button and spinner
+                // must come back, otherwise discovery is blocked until restart
+                discovering = false;
+                releaseMulticast();
                 ui.post(new Runnable() {
                     public void run() {
                         if (discoverSpinner != null) discoverSpinner.setVisibility(View.GONE);
@@ -2550,8 +2581,7 @@ public class MainActivity extends Activity {
                         }
                     }
                 });
-                render();
-                if (onDone != null) ui.post(onDone);
+              }
             }
         });
     }
