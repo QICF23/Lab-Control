@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LabUnlock PC Setup</title>
+<title>Lab Control PC Setup</title>
 <style>
 body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;background:#f7f8fa;color:#1f2733;line-height:1.65}
 main{max-width:720px;margin:0 auto;padding:28px 20px 48px}
@@ -22,11 +22,11 @@ a{color:#0e7c86}
 </head>
 <body>
 <main>
-<h1>LabUnlock PC Setup</h1>
+<h1>Lab Control PC Setup</h1>
 <p class="sub">ফোন থেকে ল্যাবের সব পিসি অন, আনলক, লক ও বন্ধ করুন। / Control all your lab PCs from your phone.</p>
 
 <p><button class="btn" id="dl">Download PC Setup (.zip)</button></p>
-<p class="note" id="status">zip-এ থাকবে: install.bat, setup-again.bat, uninstall.bat, enable-wake-on-lan.bat, UnlockAgent.cs, README-Bangla.md<br>সর্বশেষ আপডেট: ২৬ ডিসেম্বর ২০২৬ · অ্যাপ সংস্করণ 5.13</p>
+<p class="note" id="status">zip-এ থাকবে: install.bat, setup-again.bat, uninstall.bat, enable-wake-on-lan.bat, UnlockAgent.cs, README-Bangla.md<br>সর্বশেষ আপডেট: ২৬ ডিসেম্বর ২০২৬ · অ্যাপ সংস্করণ 5.17</p>
 
 <div class="card">
 <h2>সেটআপ (প্রতিটি পিসিতে একবার)</h2>
@@ -34,7 +34,7 @@ a{color:#0e7c86}
 <li>উপরের বাটনে zip ডাউনলোড করে পিসিতে unzip করুন।</li>
 <li><code>install.bat</code>-এ ডান ক্লিক করে <b>Run as administrator</b> চালান।</li>
 <li>একটি গোপন টোকেন দিন (সব পিসিতে একই টোকেন), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিন, লক স্ক্রিনে যেটা চায় ঠিক সেটাই।</li>
-<li>ফোনে LabUnlock অ্যাপের মেনু থেকে টোকেন সেটিংসে একই টোকেন বসান।</li>
+<li>ফোনে Lab Control অ্যাপের মেনু থেকে টোকেন সেটিংসে একই টোকেন বসান।</li>
 <li>ফোন ল্যাবের Wi-Fi-তে যুক্ত করে <b>নেটওয়ার্কে পিসি খুঁজুন</b> চাপুন। পিসিগুলো তালিকায় আসবে।</li>
 </ol>
 </div>
@@ -45,7 +45,7 @@ a{color:#0e7c86}
 <li>Download the zip above and unzip it on the PC.</li>
 <li>Right-click <code>install.bat</code> and choose <b>Run as administrator</b>.</li>
 <li>Enter a secret token (the same token on every PC), then that PC's sign-in PIN or password, whichever the lock screen asks for.</li>
-<li>In the LabUnlock app menu, open Token settings and enter the same token.</li>
+<li>In the Lab Control app menu, open Token settings and enter the same token.</li>
 <li>Join the lab Wi-Fi on your phone and tap <b>Find PCs on network</b>.</li>
 </ol>
 </div>
@@ -61,12 +61,12 @@ a{color:#0e7c86}
 <p class="note">নিরাপত্তা: টোকেন কারও সঙ্গে শেয়ার করবেন না, রাউটারে port forwarding করবেন না। অ্যাপটি শুধু নিজের নেটওয়ার্কে কাজ করে।</p>
 </div>
 
-<p class="note">Developer: Rahmatullah Borhan · <a href="../privacy/">Privacy Policy</a> · <a href="https://github.com/QICF23/LabUnlock">GitHub</a></p>
+<p class="note">Developer: Rahmatullah Borhan · <a href="../privacy/">Privacy Policy</a> · <a href="https://github.com/QICF23/Lab-Control">GitHub</a></p>
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script>
 var FILES = ["install.bat","setup-again.bat","uninstall.bat","enable-wake-on-lan.bat","UnlockAgent.cs","README-Bangla.md"];
-var BASE = "https://raw.githubusercontent.com/QICF23/LabUnlock/main/";
+var BASE = "https://raw.githubusercontent.com/QICF23/Lab-Control/main/";
 document.getElementById("dl").addEventListener("click", function () {
   var btn = this, status = document.getElementById("status");
   btn.disabled = true;
@@ -82,7 +82,7 @@ document.getElementById("dl").addEventListener("click", function () {
   }).then(function (blob) {
     var a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "LabUnlock-PC-Setup.zip";
+    a.download = "LabControl-PC-Setup.zip";
     document.body.appendChild(a);
     a.click();
     a.remove();

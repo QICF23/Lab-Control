@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title LabUnlock installer
+title Lab Control installer
 
 net session >nul 2>&1
 if %errorlevel% neq 0 (
@@ -28,7 +28,7 @@ rem If a previous install is running, its exe file is locked and the
 rem compiler cannot overwrite it (error CS0016). Stop it first.
 sc query LabUnlock >nul 2>&1
 if not errorlevel 1 (
-  echo Stopping existing LabUnlock service...
+  echo Stopping existing Lab Control service...
   sc stop LabUnlock >nul 2>&1
   timeout /t 3 /nobreak >nul
 )
@@ -73,7 +73,7 @@ reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v Soft
 
 rem Firewall: allow TCP 8765 only from the local subnet.
 netsh advfirewall firewall delete rule name="LabUnlock" >nul 2>&1
-netsh advfirewall firewall add rule name="LabUnlock" dir=in action=allow protocol=TCP localport=8765 remoteip=localsubnet profile=any >nul
+netsh advfirewall firewall add rule name="Lab Control" dir=in action=allow protocol=TCP localport=8765 remoteip=localsubnet profile=any >nul
 
 rem Restrict folder to SYSTEM + Administrators (config holds encrypted password).
 icacls "%DIR%" /inheritance:r /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" >nul
@@ -86,13 +86,13 @@ if %errorlevel% equ 0 (
   sc delete LabUnlock >nul 2>&1
   timeout /t 2 /nobreak >nul
 )
-sc create LabUnlock binPath= "\"%EXE%\"" start= auto obj= LocalSystem DisplayName= "LabUnlock Agent" >nul
+sc create LabUnlock binPath= "\"%EXE%\"" start= auto obj= LocalSystem DisplayName= "Lab Control Agent" >nul
 if %errorlevel% neq 0 (
   echo Service creation failed.
   pause
   exit /b 1
 )
-sc description LabUnlock "Local-network unlock agent for the training lab" >nul
+sc description LabUnlock "Local-network control agent for the training lab (Lab Control)" >nul
 sc failure LabUnlock reset= 86400 actions= restart/5000/restart/5000/restart/5000 >nul
 sc start LabUnlock >nul
 timeout /t 2 /nobreak >nul
@@ -107,7 +107,7 @@ echo.
 echo This PC's IP addresses:
 ipconfig | findstr /C:"IPv4"
 echo.
-echo On the phone (same Wi-Fi) open the LabUnlock app,
+echo On the phone (same Wi-Fi) open the Lab Control app,
 echo enter the token, then tap Discover to add this PC.
 echo.
 pause

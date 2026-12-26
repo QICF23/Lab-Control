@@ -1033,7 +1033,7 @@ public class MainActivity extends Activity {
             public void run() {
                 try {
                     HttpURLConnection c = (HttpURLConnection) new java.net.URL(
-                            "https://raw.githubusercontent.com/QICF23/LabUnlock/main/LabUnlock-PC-Setup.zip")
+                            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/LabControl-PC-Setup.zip")
                             .openConnection();
                     c.setConnectTimeout(15000);
                     c.setReadTimeout(30000);
@@ -1048,8 +1048,8 @@ public class MainActivity extends Activity {
                     if (zip.length < 2 || zip[0] != 'P' || zip[1] != 'K') {
                         zip = Base64.decode(new String(zip, "UTF-8").trim(), Base64.DEFAULT);
                     }
-                    saveToDownloads("LabUnlock-PC-Setup.zip", zip);
-                    toast("ডাউনলোড হয়েছে: Downloads/LabUnlock-PC-Setup.zip");
+                    saveToDownloads("LabControl-PC-Setup.zip", zip);
+                    toast("ডাউনলোড হয়েছে: Downloads/LabControl-PC-Setup.zip");
                 } catch (Exception e) {
                     toast("ডাউনলোড হয়নি, ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন");
                 }
@@ -1076,7 +1076,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    static final String SETUP_PAGE = "https://qicf23.github.io/LabUnlock/setup/";
+    static final String SETUP_PAGE = "https://qicf23.github.io/Lab-Control/setup/";
 
     void pcSetupDialog() {
         new TrackedBuilder(this)

@@ -1,5 +1,5 @@
 @echo off
-:: LabUnlock - Enable Wake-on-LAN (just power-on) on this PC
+:: Lab Control - Enable Wake-on-LAN (just power-on) on this PC
 :: Run as Administrator. This turns on every Windows-side setting that
 :: lets the phone switch this PC on with a magic packet.
 :: Note: if the PC still does not wake, enable "Wake on LAN" /
@@ -35,7 +35,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "    ForEach-Object { $_ | Set-CimInstance -Property @{Enable=$true} -ErrorAction SilentlyContinue } }"
 
 echo.
-echo Done. Shut the PC down and try switching it on from the LabUnlock app.
+echo Done. Shut the PC down and try switching it on from the Lab Control app.
 echo If it does not wake, also enable Wake on LAN in the BIOS setup,
 echo and keep the LAN cable plugged in (Wi-Fi wake from shutdown rarely works).
 pause

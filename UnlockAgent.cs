@@ -1,4 +1,4 @@
-// LabUnlock Agent - local-network Windows unlock helper.
+// Lab Control Agent - local-network Windows control helper.
 // Runs as a LocalSystem Windows service. Listens on TCP 8765 (LAN only,
 // firewall-restricted at install time). A request must carry the shared
 // secret token; only then does the agent ask Windows to show the sign-in
@@ -71,7 +71,7 @@ namespace LabUnlock
         public void Save()
         {
             StringBuilder sb = new StringBuilder();
-            sb.AppendLine("# LabUnlock config - do not share this file");
+            sb.AppendLine("# Lab Control config - do not share this file");
             sb.AppendLine("port=" + Port);
             sb.AppendLine("tokenhash=" + TokenHash);
             sb.AppendLine("passwordenc=" + PasswordEnc);
@@ -244,7 +244,7 @@ namespace LabUnlock
                     if (method == "GET" && (path == "/" || path == "/index.html"))
                     {
                         Send(stream, 200, "text/plain; charset=utf-8",
-                            "LabUnlock Agent চলছে: " + Environment.MachineName +
+                            "Lab Control Agent চলছে: " + Environment.MachineName +
                             ". মোবাইল অ্যাপ ব্যবহার করুন।");
                         return;
                     }
@@ -530,11 +530,11 @@ namespace LabUnlock
                         return true;
 
                     case "/shutdown":
-                        return StartShutdown("/s /t 0 /c \"LabUnlock shutdown\"",
+                        return StartShutdown("/s /t 0 /c \"Lab Control shutdown\"",
                             "এখনই বন্ধ হচ্ছে: " + name, out detail);
 
                     case "/restart":
-                        return StartShutdown("/r /t 0 /c \"LabUnlock restart\"",
+                        return StartShutdown("/r /t 0 /c \"Lab Control restart\"",
                             "এখনই রিস্টার্ট হচ্ছে: " + name, out detail);
 
                     case "/cancel":
@@ -1355,7 +1355,7 @@ namespace LabUnlock
                 Config cfg = Config.Load(configPath);
                 AgentServer server = new AgentServer(cfg);
                 server.Start();
-                Console.WriteLine("LabUnlock console mode on port " + cfg.Port +
+                Console.WriteLine("Lab Control console mode on port " + cfg.Port +
                     ". Press Enter to stop.");
                 Console.ReadLine();
                 server.Stop();
@@ -1370,7 +1370,7 @@ namespace LabUnlock
 
         private static int Setup(string configPath)
         {
-            Console.WriteLine("=== LabUnlock setup ===");
+            Console.WriteLine("=== Lab Control setup ===");
             Console.WriteLine("Use the SAME token and the SAME Windows password on every PC.");
             Console.WriteLine();
 

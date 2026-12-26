@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title LabUnlock uninstaller
+title Lab Control uninstaller
 
 net session >nul 2>&1
 if %errorlevel% neq 0 (
@@ -12,6 +12,7 @@ if %errorlevel% neq 0 (
 sc stop LabUnlock >nul 2>&1
 timeout /t 2 /nobreak >nul
 sc delete LabUnlock >nul 2>&1
+netsh advfirewall firewall delete rule name="Lab Control" >nul 2>&1
 netsh advfirewall firewall delete rule name="LabUnlock" >nul 2>&1
 reg delete "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v SoftwareSASGeneration /f >nul 2>&1
 

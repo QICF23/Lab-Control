@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title LabUnlock - change token / password
+title Lab Control - change token / password
 
 net session >nul 2>&1
 if %errorlevel% neq 0 (
@@ -14,7 +14,7 @@ set "EXE=%DIR%\LabUnlockAgent.exe"
 set "CFG=%DIR%\config.txt"
 
 if not exist "%EXE%" (
-  echo LabUnlock is not installed yet. Run install.bat first.
+  echo Lab Control is not installed yet. Run install.bat first.
   pause
   exit /b 1
 )

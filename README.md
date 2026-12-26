@@ -1,14 +1,14 @@
-# LabUnlock
+# Lab Control
 
 Control your own Windows lab PCs from your phone on the same local network: power on (Wake-on-LAN), unlock, lock, sleep, restart and shut down — all PCs together with one tap. Completely free, local network only, no internet, no account, no subscription.
 
 এক ট্যাপে ল্যাবের সব Windows পিসি ফোন থেকে চালু, আনলক, লক, স্লিপ, রিস্টার্ট ও বন্ধ করুন। সম্পূর্ণ ফ্রি, শুধু লোকাল নেটওয়ার্কে কাজ করে, ইন্টারনেট বা অ্যাকাউন্ট লাগে না।
 
-**Privacy policy:** https://qicf23.github.io/LabUnlock/privacy/
+**Privacy policy:** https://qicf23.github.io/Lab-Control/privacy/
 
 ## How it works
 
-LabUnlock has two parts:
+Lab Control has two parts:
 
 1. **Android app** (`android-app/`) — the phone controller. Package name `com.labunlock.app`, Gradle project, open the `android-app` folder in Android Studio.
 2. **Windows companion agent** (`UnlockAgent.cs` + `install.bat`) — a small Windows service installed on each PC. It listens on the local network (TCP port 8765, local subnet only) and types that PC's own PIN/password on the lock screen when it receives an authenticated command from the phone.
@@ -18,7 +18,7 @@ Each PC stores its own sign-in PIN/password encrypted on that PC. The phone and 
 ## Setup summary
 
 1. On each Windows PC, run `install.bat` as administrator and set the same token on every PC, plus that PC's own PIN/password exactly as shown on its lock screen.
-2. Install the LabUnlock app on the phone and join the same Wi-Fi as the PCs.
+2. Install the Lab Control app on the phone and join the same Wi-Fi as the PCs.
 3. Enter the token in the app, tap "find PCs on the network" to discover and save the PCs (name, IP, MAC).
 4. Use the quick actions to power on and unlock all PCs, or control each PC individually.
 
