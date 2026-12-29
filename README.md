@@ -1,8 +1,8 @@
 # Lab Control
 
-Control your own Windows lab PCs from your phone on the same local network: power on (Wake-on-LAN), unlock, lock, sleep, restart and shut down — all PCs together with one tap. Completely free, local network only, no internet, no account, no subscription.
+Control your own Windows lab PCs from your phone on the same local network: power on (Wake-on-LAN), unlock, lock, sleep, restart and shut down, and exchange files with each PC — all PCs together with one tap. Completely free, local network only, no internet, no account, no subscription.
 
-এক ট্যাপে ল্যাবের সব Windows পিসি ফোন থেকে চালু, আনলক, লক, স্লিপ, রিস্টার্ট ও বন্ধ করুন। সম্পূর্ণ ফ্রি, শুধু লোকাল নেটওয়ার্কে কাজ করে, ইন্টারনেট বা অ্যাকাউন্ট লাগে না।
+এক ট্যাপে ল্যাবের সব Windows পিসি ফোন থেকে চালু, আনলক, লক, স্লিপ, রিস্টার্ট ও বন্ধ করুন, ফাইল আদান-প্রদানও করুন। সম্পূর্ণ ফ্রি, শুধু লোকাল নেটওয়ার্কে কাজ করে, ইন্টারনেট বা অ্যাকাউন্ট লাগে না।
 
 **Privacy policy:** https://qicf23.github.io/Lab-Control/privacy/
 

@@ -288,9 +288,8 @@ namespace LabControl
             try { listener.Start(); }
             catch (SocketException ex)
             {
-                // AddressAlreadyInUse: another process (for example a
-                // leftover test agent) holds our port and is answering
-                // the phone while this service cannot start.
+                // AddressAlreadyInUse: another process already holds
+                // the port, so this service cannot start.
                 if (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
                     throw new InvalidOperationException(
                         "port " + cfg.Port + " is already in use by " +
@@ -2499,7 +2498,7 @@ namespace LabControl
         private static int Setup(string configPath)
         {
             Console.WriteLine("=== Lab Control setup ===");
-            Console.WriteLine("Use the SAME token and the SAME Windows password on every PC.");
+            Console.WriteLine("Use the SAME token on every PC, and this PC's own sign-in PIN or password.");
             Console.WriteLine();
 
             string token;
@@ -2513,7 +2512,7 @@ namespace LabControl
                 {
                     token = Crypto.RandomToken(16);
                     Console.WriteLine("Generated token: " + token);
-                    Console.WriteLine("Write it down. Use this same token on every PC and in the phone page.");
+                    Console.WriteLine("Write it down. Use this same token on every PC and in the phone app.");
                     break;
                 }
                 bool valid = token.Length >= 10;

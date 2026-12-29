@@ -1585,21 +1585,36 @@ public class MainActivity extends Activity {
             }
         });
         box.addView(tokenRow);
-        TextView hint = text(t("সব পিসিতে একই টোকেন থাকতে হবে। ফোনে এটি Android Keystore দিয়ে এনক্রিপ্ট করে রাখা হয়।", "Every PC must have the same token. On the phone it is kept encrypted with the Android Keystore."), 12, MUTED, false);
+        TextView hint = text(t("সব পিসিতে একই টোকেন থাকতে হবে। ফোনে এটি Android Keystore দিয়ে এনক্রিপ্ট করে রাখা হয়। টোকেন মুছতে ঘর খালি করে সংরক্ষণ করুন, অথবা মুছুন চাপুন।", "Every PC must have the same token. On the phone it is kept encrypted with the Android Keystore. To remove the token, clear the field and save, or tap Delete."), 12, MUTED, false);
         box.addView(hint, lpTop(-1, -2, 0, 8));
-        new TrackedBuilder(this)
+        AlertDialog.Builder b = new TrackedBuilder(this)
                 .setTitle(t("টোকেন সেটিংস", "Token settings"))
                 .setView(box)
                 .setPositiveButton(t("সংরক্ষণ", "Save"), new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
                         String v = tokenF.getText().toString().trim();
-                        if (v.isEmpty()) { toast(t("টোকেন খালি রাখা যাবে না", "Token cannot be empty")); return; }
+                        if (v.isEmpty()) {
+                            clearToken();
+                            toast(t("টোকেন মুছে ফেলা হয়েছে। পিসিতে কমান্ড পাঠাতে আবার টোকেন দিতে হবে।", "Token deleted. Enter a token again to send commands to PCs."));
+                            refreshAll();
+                            return;
+                        }
                         saveToken(v);
                         toast(t("টোকেন সংরক্ষিত হয়েছে", "Token saved"));
                         if (after != null) after.run(); else refreshAll();
                     }
                 })
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+                .setNegativeButton(t("বাতিল", "Cancel"), null);
+        if (!token().isEmpty()) {
+            b.setNeutralButton(t("মুছুন", "Delete"), new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface di, int w) {
+                    clearToken();
+                    toast(t("টোকেন মুছে ফেলা হয়েছে। পিসিতে কমান্ড পাঠাতে আবার টোকেন দিতে হবে।", "Token deleted. Enter a token again to send commands to PCs."));
+                    refreshAll();
+                }
+            });
+        }
+        b.show();
     }
 
     void manualAddDialog() {
@@ -1678,6 +1693,10 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             toast(t("টোকেন সংরক্ষণ করা যায়নি", "Token could not be saved"));
         }
+    }
+
+    void clearToken() {
+        prefs.edit().remove("token_enc").remove("token").apply();
     }
 
     String token() {
@@ -2547,7 +2566,7 @@ public class MainActivity extends Activity {
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         String upLabel = t("ফাইল পাঠান", "Send a file");
-        String refLabel = t("আবার দেখুন", "Refresh");
+        String refLabel = t("রিফ্রেশ", "Refresh");
         String closeLabel = t("বন্ধ করুন", "Close");
         Button up = filledButton(upLabel, 0);
         Button ref = neutralButton(refLabel, 0);

@@ -27,24 +27,18 @@ if not exist "%DIR%" mkdir "%DIR%"
 rem Shared folder for phone <-> PC file sharing (app Files button).
 if not exist "C:\Users\Public\LabControlFiles" mkdir "C:\Users\Public\LabControlFiles"
 
-rem Clean reinstall: stop any old service, compile the new agent to a
-rem temporary exe, self-test it, then replace the old exe. Whatever
-rem state a previous attempt left behind, this puts it right. The
-rem existing config (token + password) is kept.
+rem Install or update: stop the current service, compile the new
+rem agent to a temporary exe, self-test it, then replace the old
+rem exe. The existing config (token + password) is kept.
 set "NEWEXE=%DIR%\LabControlAgent.new.exe"
-rem Remove the old pre-rename service first. If it stays registered
-rem with auto-start/recovery, Windows restarts the old agent, it
-rem grabs port 8765 again (even after a reboot), and the new
-rem service cannot start. Only the service registration is removed;
-rem the old folder and config are left untouched.
+rem Remove services from older versions first, so an old agent
+rem cannot restart and hold port 8765. Only the service
+rem registration is removed; old folders and config are kept.
 call :removeold LabUnlock
 call :removeold LabManager
-rem Clean other leftovers an old install or a test run may have left
-rem inside Windows: scheduled tasks, firewall rules and auto-run
-rem registry entries that point at the old LabUnlock/LabManager
-rem agent, plus any leftover old agent process. Only entries that
-rem clearly belong to the old names are touched; the LabControl
-rem service, config, token and SAS setting are never removed here.
+rem Remove scheduled tasks, firewall rules and auto-run entries
+rem left by older versions, and stop any old agent process. Only
+rem entries that clearly belong to the old names are touched.
 call :cleanupold
 sc query LabControl >nul 2>&1
 if not errorlevel 1 (
@@ -57,9 +51,8 @@ if not errorlevel 1 (
 )
 taskkill /F /IM LabControlAgent.exe >nul 2>&1
 taskkill /F /IM "LabControlAgent*.exe" >nul 2>&1
-rem A leftover test/console agent (possibly under another exe name) can
-rem keep holding port 8765 and answering the phone while the real
-rem service cannot start. Find and close whoever holds the port.
+rem Close any process holding port 8765, so the service can
+rem start on that port.
 call :freeport
 timeout /t 1 /nobreak >nul
 
@@ -164,7 +157,7 @@ sc start LabControl >nul 2>&1
 call :waitrunning
 if not defined RUNNING (
   echo Service did not start on the first try.
-  echo Checking port 8765 for a leftover process and retrying once...
+  echo Checking port 8765 and retrying once...
   call :freeport
   timeout /t 2 /nobreak >nul
   sc start LabControl >nul 2>&1
@@ -184,7 +177,7 @@ if defined RUNNING (
   sc query LabControl
   call :showfailure
   echo Restart the PC and run install.bat again as administrator.
-  echo If it still fails, send a photo of this whole window.
+  echo Check the diagnostics above and the agent log for the cause.
   pause
   exit /b 1
 )
@@ -224,11 +217,10 @@ endlocal
 exit /b 0
 
 rem ---------------------------------------------------------------
-rem :removeold - remove a pre-rename service (LabUnlock, or the
-rem brief LabManager name) so it cannot auto-start or be restarted
-rem by recovery and grab port 8765 again after a reboot. The old
-rem folder/config under ProgramData is kept. A service whose
-rem registered path does not mention the old name is left alone.
+rem :removeold - remove a service from an older version so it
+rem cannot auto-start and hold port 8765. The old folder and
+rem config are kept. A service whose registered path does not
+rem mention the old name is left alone.
 :removeold
 sc query %~1 >nul 2>&1
 if errorlevel 1 exit /b 0
@@ -262,13 +254,10 @@ if errorlevel 1 (
 exit /b 0
 
 rem ---------------------------------------------------------------
-rem :cleanupold - remove old-name leftovers inside Windows that a
-rem previous install or test run may have left: scheduled tasks,
-rem firewall rules and Run/RunOnce auto-run entries pointing at
-rem the old LabUnlock/LabManager agent, and leftover old agent
-rem processes (even if they are not holding the port right now).
-rem Every removal is named on screen. Anything that does not
-rem clearly mention the old names is left alone.
+rem :cleanupold - remove entries left by older versions:
+rem scheduled tasks, firewall rules and Run/RunOnce auto-run
+rem entries pointing at the old agent, and old agent processes.
+rem Every removal is named on screen.
 :cleanupold
 taskkill /F /IM LabUnlockAgent.exe >nul 2>&1
 taskkill /F /IM LabManagerAgent.exe >nul 2>&1
@@ -305,11 +294,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
 exit /b 0
 
 rem ---------------------------------------------------------------
-rem :freeport - close any process listening on TCP 8765. A leftover
-rem console/test agent holding the port makes the service fail to
-rem start (port already in use) while lock/unlock still seem to work
-rem through the leftover process. The holder is named on screen
-rem before it is closed. System (PID 4) is never touched.
+rem :freeport - close any process listening on TCP 8765 so the
+rem service can start. The holder is named on screen before it
+rem is closed. System (PID 4) is never touched.
 :freeport
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$conns = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue;" ^
