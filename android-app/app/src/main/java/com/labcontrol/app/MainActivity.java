@@ -310,6 +310,33 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Fit a row of dialog buttons: after layout, measure each label
+    // against its button's real width (padding included) and set one
+    // shared text size so every label shows fully on one line.
+    void fitButtonRow(final Button[] buttons, final String[] labels,
+                      final float maxSp) {
+        buttons[0].post(new Runnable() {
+            public void run() {
+                float scaled = getResources().getDisplayMetrics().scaledDensity;
+                Paint p = new Paint();
+                float sizeSp = maxSp;
+                for (int i = 0; i < buttons.length; i++) {
+                    int avail = buttons[i].getWidth()
+                            - buttons[i].getPaddingLeft()
+                            - buttons[i].getPaddingRight() - dp(2);
+                    if (avail <= 0) continue;
+                    p.setTypeface(buttons[i].getTypeface());
+                    p.setTextSize(maxSp * scaled);
+                    float w = p.measureText(labels[i]);
+                    if (w > avail && w > 0)
+                        sizeSp = Math.min(sizeSp, maxSp * avail / w);
+                }
+                sizeSp = Math.max(9f, sizeSp);
+                for (Button b : buttons) b.setTextSize(sizeSp);
+            }
+        });
+    }
+
     Button filledButton(String label, int iconRes) {
         Button b = baseButton(label, ACCENT, ACCENT_SOFT, false);
         b.setTypeface(Typeface.DEFAULT_BOLD);
@@ -958,19 +985,44 @@ public class MainActivity extends Activity {
         p2.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         box.addView(p1);
         box.addView(p2, lpTop(-1, -2, 0, 8));
-        new TrackedBuilder(this).setTitle(t("অ্যাপ লকের PIN সেট করুন", "Set the app lock PIN")).setView(box)
-                .setPositiveButton(t("সংরক্ষণ", "Save"), new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) {
-                        String a = p1.getText().toString().trim();
-                        String b = p2.getText().toString().trim();
-                        if (a.length() < 4 || a.length() > 6) { toast(t("PIN ৪ থেকে ৬ সংখ্যার হতে হবে", "PIN must be 4 to 6 digits")); return; }
-                        if (!a.equals(b)) { toast(t("দুটো PIN মেলেনি", "The two PINs do not match")); return; }
-                        setPin(a);
-                        sessionUnlocked = true;
-                        toast(t("অ্যাপ লক চালু হয়েছে", "App lock turned on"));
-                    }
-                })
+        // Keep the dialog open on any mistake: AlertDialog buttons dismiss
+        // by themselves, so the Save handler is replaced after show().
+        // Valid first PIN + empty retype moves focus to the retype field
+        // with a toast; only a matching pair saves and closes.
+        final AlertDialog dlg = new TrackedBuilder(this).setTitle(t("অ্যাপ লকের PIN সেট করুন", "Set the app lock PIN")).setView(box)
+                .setPositiveButton(t("সংরক্ষণ", "Save"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                String a = p1.getText().toString().trim();
+                String b = p2.getText().toString().trim();
+                if (a.length() < 4 || a.length() > 6) {
+                    toast(t("PIN ৪ থেকে ৬ সংখ্যার হতে হবে", "PIN must be 4 to 6 digits"));
+                    p1.requestFocus();
+                    return;
+                }
+                if (b.isEmpty()) {
+                    toast(t("আবার PIN লিখুন", "Type the PIN again"));
+                    p2.requestFocus();
+                    android.view.inputmethod.InputMethodManager imm =
+                            (android.view.inputmethod.InputMethodManager)
+                                    getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(p2,
+                            android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                    return;
+                }
+                if (!a.equals(b)) {
+                    toast(t("দুটো PIN মেলেনি, আবার লিখুন", "The two PINs do not match, type it again"));
+                    p2.setText("");
+                    p2.requestFocus();
+                    return;
+                }
+                setPin(a);
+                sessionUnlocked = true;
+                dlg.dismiss();
+                toast(t("অ্যাপ লক চালু হয়েছে", "App lock turned on"));
+            }
+        });
     }
 
     void showMenu(View anchor) {
@@ -1377,32 +1429,35 @@ public class MainActivity extends Activity {
                 .create();
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button dl = neutralButton(t("ফাইল ডাউনলোড", "Download file"), 0);
-        dl.setTextSize(11);
-        dl.setSingleLine(true);
-        dl.setPadding(dp(2), dp(6), dp(2), dp(6));
+        // Three same-style buttons in one row; widths follow label length
+        // (OK is short) and fitButtonRow shrinks the shared text size if
+        // needed so no label is clipped in either language.
+        String dlLabel = t("ফাইল ডাউনলোড", "Download file");
+        String wizLabel = t("ধাপে ধাপে সেটআপ", "Step-by-step setup");
+        String okLabel = t("ঠিক আছে", "OK");
+        Button dl = neutralButton(dlLabel, 0);
+        Button wiz = neutralButton(wizLabel, 0);
+        Button ok = filledButton(okLabel, 0);
+        Button[] guideBtns = {dl, wiz, ok};
+        for (Button b : guideBtns) {
+            b.setTextSize(12);
+            b.setSingleLine(true);
+            b.setPadding(dp(4), 0, dp(4), 0);
+        }
         dl.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { downloadPcSetup(); }
         });
-        Button wiz = neutralButton(t("ধাপে ধাপে সেটআপ", "Step-by-step setup"), 0);
-        wiz.setTextSize(11);
-        wiz.setSingleLine(true);
-        wiz.setPadding(dp(2), dp(6), dp(2), dp(6));
         wiz.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { guideDlg.dismiss(); setupWizard(0); }
         });
-        Button ok = filledButton(t("ঠিক আছে", "OK"), 0);
-        ok.setTextSize(11);
-        ok.setSingleLine(true);
-        ok.setPadding(dp(2), dp(6), dp(2), dp(6));
         ok.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { guideDlg.dismiss(); }
         });
-        btnRow.addView(dl, lp(0, ROW, 1));
-        LinearLayout.LayoutParams bp1 = lp(0, ROW, 1);
+        btnRow.addView(dl, lp(0, ROW, 115));
+        LinearLayout.LayoutParams bp1 = lp(0, ROW, 150);
         bp1.leftMargin = dp(6);
         btnRow.addView(wiz, bp1);
-        LinearLayout.LayoutParams bp2 = lp(0, ROW, 1);
+        LinearLayout.LayoutParams bp2 = lp(0, ROW, 75);
         bp2.leftMargin = dp(6);
         btnRow.addView(ok, bp2);
         LinearLayout.LayoutParams brp = lpTop(-1, -2, 0, 12);
@@ -1410,6 +1465,7 @@ public class MainActivity extends Activity {
         box.setPadding(dp(20), dp(6), dp(20), dp(18));
         box.addView(btnRow, brp);
         guideDlg.show();
+        fitButtonRow(guideBtns, new String[]{dlLabel, wizLabel, okLabel}, 12f);
         openDialogs.add(guideDlg);
     }
 
