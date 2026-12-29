@@ -997,16 +997,18 @@ namespace LabControl
                     // while the prompt was still moving into place, the
                     // second one focuses the settled box.
                     Native.ClickAtPercent(50, 54);
-                    Thread.Sleep(650);
+                    Thread.Sleep(350);
                     Native.ClickAtPercent(50, 54);
-                    Thread.Sleep(650);
+                    Thread.Sleep(350);
                     // Clear anything already in the box (leftover from an
                     // earlier partial attempt would corrupt the password).
                     Native.SendSelectAllAndClear();
-                    Thread.Sleep(350);
+                    Thread.Sleep(150);
 
                     Native.SendText(password);
-                    Thread.Sleep(600);
+                    // Short pause only: the whole password should sit in
+                    // the box for as little time as possible.
+                    Thread.Sleep(150);
                     Native.SendVirtualKey(0x0D); // Enter
                     Log.Write("Attempt " + attempt + ": typed " +
                         password.Length + " chars + Enter");
@@ -1343,9 +1345,13 @@ namespace LabControl
                 inputs[1].U.ki.wScan = ch;
                 inputs[1].U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
                 SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
-                // 60 ms between characters: at 25 ms a busy LogonUI on a
-                // slow, just-booted PC dropped the first characters.
-                Thread.Sleep(60);
+                // 20 ms between characters: type fast so the password is
+                // in the box for as short a time as possible (nobody in
+                // front of the PC gets a chance to click the reveal-eye
+                // button). The lost-first-characters bug was NOT typing speed - it was
+                // typing before the box was ready, which
+                // WaitForCredentialStable now prevents.
+                Thread.Sleep(20);
             }
         }
 
