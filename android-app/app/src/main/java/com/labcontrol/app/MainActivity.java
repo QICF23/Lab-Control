@@ -286,13 +286,28 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    // Keep a button label on one line: shrink the text (never wrap) when
-    // the button is too narrow, e.g. "Shut down all" in the 3-button row.
-    void fitOneLine(Button b) {
-        b.setSingleLine(true);
-        b.setPadding(dp(4), 0, dp(4), 0);
-        b.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1,
-                android.util.TypedValue.COMPLEX_UNIT_SP);
+    // Keep the 3 quick-action labels fully visible on one line. Framework
+    // autosize does not count the icon/gap ReplacementSpans in the label,
+    // so it kept 14sp and "Shut down all" clipped on the right. Measure
+    // the longest label ourselves (icon + gap + padding included) and set
+    // one shared text size for all three buttons.
+    void fitQuickRow(Button[] buttons, String[] labels) {
+        float scaled = getResources().getDisplayMetrics().scaledDensity;
+        int rowWidth = getResources().getDisplayMetrics().widthPixels
+                - dp(32) - dp(16); // root padding + gaps between buttons
+        float avail = rowWidth / 3f - dp(8) - dp(18) - dp(8) - dp(2);
+        Paint p = new Paint();
+        p.setTypeface(Typeface.DEFAULT_BOLD);
+        p.setTextSize(14f * scaled);
+        float widest = 0;
+        for (String label : labels) widest = Math.max(widest, p.measureText(label));
+        float sizeSp = 14f;
+        if (widest > avail && widest > 0) sizeSp = Math.max(10f, 14f * avail / widest);
+        for (Button b : buttons) {
+            b.setSingleLine(true);
+            b.setPadding(dp(4), 0, dp(4), 0);
+            b.setTextSize(sizeSp);
+        }
     }
 
     Button filledButton(String label, int iconRes) {
@@ -561,9 +576,9 @@ public class MainActivity extends Activity {
         allOff.setTypeface(Typeface.DEFAULT_BOLD);
         setIconLabel(allOff, t("সব বন্ধ", "Shut down all"), R.drawable.ic_power, BAD, 18);
         allOff.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { bulkClick("shutdown"); } });
-        fitOneLine(allUnlock);
-        fitOneLine(allLock);
-        fitOneLine(allOff);
+        fitQuickRow(new Button[]{allUnlock, allLock, allOff},
+                new String[]{t("সব আনলক", "Unlock all"), t("সব লক", "Lock all"),
+                        t("সব বন্ধ", "Shut down all")});
         row1.addView(allUnlock, lp(0, ROW, 1));
         row1.addView(gap(8), lp(dp(8), 1, 0));
         row1.addView(allLock, lp(0, ROW, 1));
