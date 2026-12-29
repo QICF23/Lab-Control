@@ -47,8 +47,8 @@ public class ScheduleReceiver extends BroadcastReceiver {
         // killed after ~10 seconds, far too short for wake + unlock.
         Intent svc = new Intent(ctx, WorkService.class);
         svc.putExtra("sched_action", action);
-        svc.putExtra("text", action.equals("on") ? "সময়সূচি: পিসি চালু ও আনলক হচ্ছে..."
-                : "সময়সূচি: পিসি বন্ধ হচ্ছে...");
+        svc.putExtra("text", action.equals("on") ? I18n.t(ctx, "সময়সূচি: পিসি চালু ও আনলক হচ্ছে...", "Schedule: turning on & unlocking PCs...")
+                : I18n.t(ctx, "সময়সূচি: পিসি বন্ধ হচ্ছে...", "Schedule: shutting down PCs..."));
         try {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(svc);
             else ctx.startService(svc);
@@ -142,7 +142,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
         if (action.equals("off")) {
             for (PcInfo p : pcs) {
                 boolean ok = post(p.ip, "/shutdown", token, 4000);
-                logHistory(prefs, p.name, "সময়সূচি: বন্ধ", ok);
+                logHistory(prefs, p.name, I18n.t(ctx, "সময়সূচি: বন্ধ", "Schedule: shut down"), ok);
             }
             return;
         }
@@ -154,8 +154,8 @@ public class ScheduleReceiver extends BroadcastReceiver {
             List<PcInfo> done = new ArrayList<PcInfo>();
             for (PcInfo p : pending) {
                 if (post(p.ip, "/status", token, 3000)) {
-                    boolean ok = post(p.ip, "/unlock", token, 15000);
-                    logHistory(prefs, p.name, "সময়সূচি: চালু ও আনলক", ok);
+                    boolean ok = post(p.ip, "/unlock", token, 30000);
+                    logHistory(prefs, p.name, I18n.t(ctx, "সময়সূচি: চালু ও আনলক", "Schedule: turn on & unlock"), ok);
                     done.add(p);
                 }
             }
@@ -166,7 +166,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 for (PcInfo p : pending) wake(ctx, p);
             }
         }
-        for (PcInfo p : pending) logHistory(prefs, p.name, "সময়সূচি: চালু ও আনলক", false);
+        for (PcInfo p : pending) logHistory(prefs, p.name, I18n.t(ctx, "সময়সূচি: চালু ও আনলক", "Schedule: turn on & unlock"), false);
     }
 
     static void logHistory(SharedPreferences prefs, String pc, String action, boolean ok) {

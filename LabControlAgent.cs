@@ -647,7 +647,7 @@ namespace LabControl
                             Marshal.GetLastWin32Error();
                         return false;
                     }
-                    uint wait = Native.WaitForSingleObject(pi.hProcess, 25000);
+                    uint wait = Native.WaitForSingleObject(pi.hProcess, 40000);
                     if (wait != 0)
                     {
                         detail = "Helper timed out";
@@ -845,6 +845,65 @@ namespace LabControl
             return InputIs("Winlogon");
         }
 
+        // Wait until the credential prompt is really ready for typing.
+        // Input desktop "Winlogon" alone is NOT enough: on a slow or
+        // just-booted PC the desktop switches before LogonUI has finished
+        // its animation, loaded the user tile and focused the PIN/password
+        // box, so the first typed characters were lost and the first
+        // attempt showed "password incorrect" (reported 2026-12-29; the
+        // retry then succeeded because by then everything was ready).
+        // Require LogonUI in the foreground on the Winlogon desktop for
+        // several consecutive checks AND a minimum settle time since the
+        // prompt was first seen. If the foreground signal never settles
+        // (unexpected layout), fall back to proceeding anyway after the
+        // timeout - the caller still checks CredentialReady() and the
+        // already-unlocked guard before typing.
+        private static void WaitForCredentialStable(int sessionId,
+            IntPtr hWinlogon, IntPtr hDefault)
+        {
+            const int pollMs = 200;
+            const int stableChecksNeeded = 4;   // ~800 ms of stable LogonUI
+            const int minSettleMs = 1600;       // since prompt first seen
+            const int maxWaitMs = 7000;
+            int waited = 0;
+            int stable = 0;
+            int sinceFirstSeen = -1;
+            while (waited <= maxWaitMs)
+            {
+                if (LooksUnlocked(sessionId, hDefault, false)) return;
+                if (hWinlogon != IntPtr.Zero)
+                    Native.SetThreadDesktop(hWinlogon);
+                bool prompt = InputIs("Winlogon");
+                string fg = prompt ? Native.ForegroundProcessName() : "";
+                if (prompt)
+                {
+                    if (sinceFirstSeen < 0) sinceFirstSeen = 0;
+                    if (string.Equals(fg, "LogonUI",
+                            StringComparison.OrdinalIgnoreCase))
+                        stable++;
+                    else
+                        stable = 0;
+                    if (stable >= stableChecksNeeded &&
+                        sinceFirstSeen >= minSettleMs)
+                    {
+                        Log.Write("Credential prompt stable after " +
+                            waited + " ms (foreground=" + fg + ")");
+                        return;
+                    }
+                }
+                else
+                {
+                    stable = 0;
+                    sinceFirstSeen = -1;
+                }
+                Thread.Sleep(pollMs);
+                waited += pollMs;
+                if (sinceFirstSeen >= 0) sinceFirstSeen += pollMs;
+            }
+            Log.Write("Credential prompt stability wait timed out after " +
+                waited + " ms, proceeding with caution");
+        }
+
         // Runs as SYSTEM in the console session on the Winlogon desktop.
         public static int HelperMain(string configPath)
         {
@@ -882,7 +941,7 @@ namespace LabControl
                     if (hDefault != IntPtr.Zero)
                         Native.SetThreadDesktop(hDefault);
                     Native.ClickAtPercent(50, 50);
-                    Thread.Sleep(900);
+                    Thread.Sleep(1200);
                     if (hWinlogon != IntPtr.Zero)
                         Native.SetThreadDesktop(hWinlogon);
                     LogState("After dismiss click " + (dismiss + 1), sessionId);
@@ -899,6 +958,11 @@ namespace LabControl
                     return LooksUnlocked(sessionId, hDefault, false) ? 2 : 4;
                 }
 
+                // Do not type into a prompt that is still animating /
+                // initialising - that is how the first characters were
+                // lost on slow, just-booted PCs.
+                WaitForCredentialStable(sessionId, hWinlogon, hDefault);
+
                 for (int attempt = 1; attempt <= 2; attempt++)
                 {
                     if (LooksUnlocked(sessionId, hDefault, attempt > 1))
@@ -913,19 +977,36 @@ namespace LabControl
                         return LooksUnlocked(sessionId, hDefault, true) ? 0 : 4;
                     }
 
+                    if (attempt == 2)
+                    {
+                        // The "incorrect password" message animates back
+                        // to the prompt; wait for it to settle too.
+                        WaitForCredentialStable(sessionId, hWinlogon,
+                            hDefault);
+                        if (LooksUnlocked(sessionId, hDefault, true))
+                            return 0;
+                        if (!CredentialReady(sessionId))
+                            return LooksUnlocked(sessionId, hDefault, true)
+                                ? 0 : 4;
+                    }
+
                     if (hWinlogon != IntPtr.Zero)
                         Native.SetThreadDesktop(hWinlogon);
                     // Focus the PIN/password box (centred on screen).
+                    // Click twice with a pause: if the first click landed
+                    // while the prompt was still moving into place, the
+                    // second one focuses the settled box.
                     Native.ClickAtPercent(50, 54);
-                    Thread.Sleep(450);
-                    if (attempt == 2)
-                    {
-                        Native.SendSelectAllAndClear();
-                        Thread.Sleep(200);
-                    }
+                    Thread.Sleep(650);
+                    Native.ClickAtPercent(50, 54);
+                    Thread.Sleep(650);
+                    // Clear anything already in the box (leftover from an
+                    // earlier partial attempt would corrupt the password).
+                    Native.SendSelectAllAndClear();
+                    Thread.Sleep(350);
 
                     Native.SendText(password);
-                    Thread.Sleep(350);
+                    Thread.Sleep(600);
                     Native.SendVirtualKey(0x0D); // Enter
                     Log.Write("Attempt " + attempt + ": typed " +
                         password.Length + " chars + Enter");
@@ -1262,7 +1343,9 @@ namespace LabControl
                 inputs[1].U.ki.wScan = ch;
                 inputs[1].U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
                 SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
-                Thread.Sleep(25);
+                // 60 ms between characters: at 25 ms a busy LogonUI on a
+                // slow, just-booted PC dropped the first characters.
+                Thread.Sleep(60);
             }
         }
 

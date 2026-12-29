@@ -24,12 +24,14 @@ public class WorkService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String text = (intent != null) ? intent.getStringExtra("text") : null;
-        if (text == null || text.isEmpty()) text = "পিসিতে কাজ চলছে...";
+        if (text == null || text.isEmpty()) text = I18n.t(this, "পিসিতে কাজ চলছে...", "Working on the PCs...");
 
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm != null && nm.getNotificationChannel(CHANNEL_ID) == null) {
+        // Creating the channel again also refreshes its name, so it
+        // follows the app language chosen in the menu.
+        if (nm != null) {
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, "Lab Control কাজ", NotificationManager.IMPORTANCE_LOW);
+                    CHANNEL_ID, I18n.t(this, "Lab Control কাজ", "Lab Control work"), NotificationManager.IMPORTANCE_LOW);
             channel.setShowBadge(false);
             nm.createNotificationChannel(channel);
         }
