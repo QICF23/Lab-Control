@@ -32,6 +32,13 @@ rem temporary exe, self-test it, then replace the old exe. Whatever
 rem state a previous attempt left behind, this puts it right. The
 rem existing config (token + password) is kept.
 set "NEWEXE=%DIR%\LabControlAgent.new.exe"
+rem Remove the old pre-rename service first. If it stays registered
+rem with auto-start/recovery, Windows restarts the old agent, it
+rem grabs port 8765 again (even after a reboot), and the new
+rem service cannot start. Only the service registration is removed;
+rem the old folder and config are left untouched.
+call :removeold LabUnlock
+call :removeold LabManager
 sc query LabControl >nul 2>&1
 if not errorlevel 1 (
   echo Stopping existing Lab Control service...
@@ -99,6 +106,8 @@ rem the service starts so Windows does not pop up an "allow this app"
 rem prompt. Remove rules from earlier installs under either name.
 netsh advfirewall firewall delete rule name="LabControl" >nul 2>&1
 netsh advfirewall firewall delete rule name="Lab Control" >nul 2>&1
+netsh advfirewall firewall delete rule name="LabUnlock" >nul 2>&1
+netsh advfirewall firewall delete rule name="Lab Unlock" >nul 2>&1
 netsh advfirewall firewall add rule name="Lab Control" dir=in action=allow protocol=TCP localport=8765 remoteip=localsubnet profile=any >nul
 if errorlevel 1 (
   echo WARNING: firewall rule could not be added. The phone may not
@@ -203,6 +212,44 @@ echo enter the token, then tap Discover to add this PC.
 echo.
 pause
 endlocal
+exit /b 0
+
+rem ---------------------------------------------------------------
+rem :removeold - remove a pre-rename service (LabUnlock, or the
+rem brief LabManager name) so it cannot auto-start or be restarted
+rem by recovery and grab port 8765 again after a reboot. The old
+rem folder/config under ProgramData is kept. A service whose
+rem registered path does not mention the old name is left alone.
+:removeold
+sc query %~1 >nul 2>&1
+if errorlevel 1 exit /b 0
+sc qc %~1 | findstr /I /C:"%~1" >nul 2>&1
+if errorlevel 1 (
+  echo Found a service named %~1 but its path is not ours - leaving it alone.
+  exit /b 0
+)
+echo Removing old %~1 service so it cannot restart and take port 8765...
+sc config %~1 start= disabled >nul 2>&1
+sc failure %~1 reset= 0 actions= "" >nul 2>&1
+sc failureflag %~1 0 >nul 2>&1
+sc stop %~1 >nul 2>&1
+for /L %%i in (1,1,10) do (
+  sc query %~1 | findstr /C:"STOPPED" >nul 2>&1
+  if errorlevel 1 timeout /t 1 /nobreak >nul
+)
+taskkill /F /IM %~1Agent.exe >nul 2>&1
+sc delete %~1 >nul 2>&1
+for /L %%i in (1,1,10) do (
+  sc query %~1 >nul 2>&1
+  if not errorlevel 1 timeout /t 1 /nobreak >nul
+)
+sc query %~1 >nul 2>&1
+if errorlevel 1 (
+  echo Old %~1 service removed. Its old folder and config were kept.
+) else (
+  echo WARNING: old %~1 service is disabled but could not be fully
+  echo removed yet. Restart the PC and run install.bat again.
+)
 exit /b 0
 
 rem ---------------------------------------------------------------
