@@ -27,37 +27,52 @@ if not exist "%DIR%" mkdir "%DIR%"
 rem Shared folder for phone <-> PC file sharing (app Files button).
 if not exist "C:\Users\Public\LabControlFiles" mkdir "C:\Users\Public\LabControlFiles"
 
-rem If a previous install is running, its exe file is locked and the
-rem compiler cannot overwrite it (error CS0016). Stop it first.
+rem Clean reinstall: stop any old service, compile the new agent to a
+rem temporary exe, self-test it, then replace the old exe. Whatever
+rem state a previous attempt left behind, this puts it right. The
+rem existing config (token + password) is kept.
+set "NEWEXE=%DIR%\LabControlAgent.new.exe"
 sc query LabControl >nul 2>&1
 if not errorlevel 1 (
   echo Stopping existing Lab Control service...
   sc stop LabControl >nul 2>&1
-  timeout /t 3 /nobreak >nul
+  for /L %%i in (1,1,10) do (
+    sc query LabControl | findstr /C:"STOPPED" >nul 2>&1
+    if errorlevel 1 timeout /t 1 /nobreak >nul
+  )
 )
 taskkill /F /IM LabControlAgent.exe >nul 2>&1
 timeout /t 1 /nobreak >nul
 
 echo Compiling LabControlAgent.exe ...
-"%CSC%" /nologo /target:exe /out:"%EXE%" /r:System.ServiceProcess.dll /r:System.Security.dll "%SRC%LabControlAgent.cs"
+"%CSC%" /nologo /target:exe /out:"%NEWEXE%" /r:System.ServiceProcess.dll /r:System.Security.dll "%SRC%LabControlAgent.cs"
 if errorlevel 1 (
   echo Compile failed once - closing any locked file and retrying...
   taskkill /F /IM LabControlAgent.exe >nul 2>&1
   timeout /t 2 /nobreak >nul
-  "%CSC%" /nologo /target:exe /out:"%EXE%" /r:System.ServiceProcess.dll /r:System.Security.dll "%SRC%LabControlAgent.cs"
+  "%CSC%" /nologo /target:exe /out:"%NEWEXE%" /r:System.ServiceProcess.dll /r:System.Security.dll "%SRC%LabControlAgent.cs"
 )
 if errorlevel 1 (
-  echo Compile failed.
+  echo Compile failed. The old agent was left untouched.
   pause
   exit /b 1
 )
 
-"%EXE%" --selftest
+"%NEWEXE%" --selftest
 if %errorlevel% neq 0 (
-  echo Self-test failed.
+  echo Self-test failed. The old agent was left untouched.
+  del "%NEWEXE%" >nul 2>&1
   pause
   exit /b 1
 )
+
+move /Y "%NEWEXE%" "%EXE%" >nul
+if errorlevel 1 (
+  echo Could not replace the old exe. Restart the PC and run install.bat again.
+  pause
+  exit /b 1
+)
+echo New agent installed: %EXE%
 
 if exist "%CFG%" (
   echo Existing config found - keeping token and password.
@@ -74,38 +89,78 @@ if exist "%CFG%" (
 rem Allow the service/helper to show the sign-in screen (Ctrl+Alt+Del / SAS).
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v SoftwareSASGeneration /t REG_DWORD /d 3 /f >nul
 
-rem Firewall: allow TCP 8765 only from the local subnet.
+rem Firewall: allow TCP 8765 only from the local subnet, set up before
+rem the service starts so Windows does not pop up an "allow this app"
+rem prompt. Remove rules from earlier installs under either name.
 netsh advfirewall firewall delete rule name="LabControl" >nul 2>&1
+netsh advfirewall firewall delete rule name="Lab Control" >nul 2>&1
 netsh advfirewall firewall add rule name="Lab Control" dir=in action=allow protocol=TCP localport=8765 remoteip=localsubnet profile=any >nul
+if errorlevel 1 (
+  echo WARNING: firewall rule could not be added. The phone may not
+  echo reach this PC, and Windows may ask to allow the app.
+) else (
+  netsh advfirewall firewall show rule name="Lab Control" >nul 2>&1
+  if errorlevel 1 (
+    echo WARNING: firewall rule was not found after adding it.
+  ) else (
+    echo Firewall rule OK: TCP 8765 from the local network only.
+  )
+)
 
 rem Restrict folder to SYSTEM + Administrators (config holds encrypted password).
 icacls "%DIR%" /inheritance:r /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" >nul
 
-rem (Re)create the service.
+rem (Re)create the service: auto start with Windows, restart itself
+rem if it ever crashes.
 sc query LabControl >nul 2>&1
 if %errorlevel% equ 0 (
   sc stop LabControl >nul 2>&1
   timeout /t 2 /nobreak >nul
   sc delete LabControl >nul 2>&1
-  timeout /t 2 /nobreak >nul
+  for /L %%i in (1,1,10) do (
+    sc query LabControl >nul 2>&1
+    if not errorlevel 1 timeout /t 1 /nobreak >nul
+  )
 )
 sc create LabControl binPath= "\"%EXE%\"" start= auto obj= LocalSystem DisplayName= "Lab Control Agent" >nul
 if %errorlevel% neq 0 (
-  echo Service creation failed.
+  echo Service creation failed. Restart the PC and run install.bat again.
   pause
   exit /b 1
 )
 sc description LabControl "Local-network control agent for the training lab (Lab Control)" >nul
 sc failure LabControl reset= 86400 actions= restart/5000/restart/5000/restart/5000 >nul
-sc start LabControl >nul
-timeout /t 2 /nobreak >nul
-sc query LabControl | findstr /C:"RUNNING" >nul
-if %errorlevel% equ 0 (
-  echo Service is RUNNING.
-) else (
-  echo WARNING: service did not start. Check %DIR%\agent.log
-)
+sc failureflag LabControl 1 >nul 2>&1
 
+echo Starting Lab Control service...
+sc start LabControl >nul 2>&1
+set "RUNNING="
+for /L %%i in (1,1,15) do (
+  sc query LabControl | findstr /C:"RUNNING" >nul 2>&1
+  if not errorlevel 1 set "RUNNING=1"
+  if defined RUNNING goto :checkport
+  timeout /t 1 /nobreak >nul
+)
+:checkport
+if defined RUNNING (
+  echo Service is RUNNING and will start automatically with Windows.
+  netstat -an | findstr /C:":8765" | findstr /C:"LISTENING" >nul 2>&1
+  if not errorlevel 1 (
+    echo Port 8765 is listening. This PC is ready.
+  ) else (
+    echo WARNING: service is running but port 8765 is not listening yet.
+    echo Wait a few seconds and check the app again.
+  )
+) else (
+  echo ERROR: the Lab Control service did not start.
+  sc query LabControl
+  echo Last lines of the agent log:
+  powershell -NoProfile -Command "Get-Content '%DIR%\agent.log' -Tail 10 -ErrorAction SilentlyContinue"
+  echo Restart the PC and run install.bat again as administrator.
+  echo If it still fails, send a photo of this window.
+  pause
+  exit /b 1
+)
 
 rem Wake-on-LAN: turn on every Windows-side setting that lets the phone
 rem switch this PC on with a magic packet. A failed step only warns,
