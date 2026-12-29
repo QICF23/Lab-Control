@@ -411,6 +411,34 @@ public class MainActivity extends Activity {
         return e;
     }
 
+    // PIN field with a show/hide eye button, same look/behaviour as the
+    // token eye button.
+    LinearLayout pinRow(final EditText f, int height) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(f, lp(0, height, 1));
+        final ImageButton eyeBtn = iconButton(R.drawable.ic_eye, t("PIN দেখুন", "Show PIN"));
+        LinearLayout.LayoutParams elp = lp(TOUCH, height > 0 ? height : TOUCH, 0);
+        elp.leftMargin = dp(6);
+        row.addView(eyeBtn, elp);
+        final boolean[] shown = {false};
+        eyeBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                shown[0] = !shown[0];
+                int sel = f.getSelectionStart();
+                int grav = f.getGravity();
+                f.setInputType(InputType.TYPE_CLASS_NUMBER | (shown[0]
+                        ? 0 : InputType.TYPE_NUMBER_VARIATION_PASSWORD));
+                f.setGravity(grav);
+                if (sel >= 0) f.setSelection(Math.min(sel, f.getText().length()));
+                eyeBtn.setImageDrawable(icon(shown[0] ? R.drawable.ic_eye_off : R.drawable.ic_eye, INK, 22));
+                eyeBtn.setContentDescription(shown[0] ? t("PIN লুকান", "Hide PIN") : t("PIN দেখুন", "Show PIN"));
+            }
+        });
+        return row;
+    }
+
     final Runnable autoRefresh = new Runnable() {
         public void run() {
             refreshAll();
@@ -770,7 +798,7 @@ public class MainActivity extends Activity {
         final EditText pinF = field(t("PIN দিন", "Enter PIN"), false);
         pinF.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         pinF.setGravity(Gravity.CENTER);
-        row.addView(pinF, lp(0, ROW, 1));
+        row.addView(pinRow(pinF, ROW), lp(0, ROW, 1));
         if (biometricAvailable()) {
             ImageButton finger = new ImageButton(this);
             finger.setImageDrawable(icon(R.drawable.ic_fingerprint, Color.WHITE, 26));
@@ -945,7 +973,7 @@ public class MainActivity extends Activity {
         LinearLayout box = dialogBox();
         final EditText cur = field(t("বর্তমান PIN", "Current PIN"), false);
         cur.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        box.addView(cur);
+        box.addView(pinRow(cur, -2));
         new TrackedBuilder(this).setTitle(t("বর্তমান PIN দিন", "Enter your current PIN")).setView(box)
                 .setPositiveButton(t("পরবর্তী", "Next"), new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
@@ -962,7 +990,7 @@ public class MainActivity extends Activity {
         LinearLayout box = dialogBox();
         final EditText cur = field(t("বর্তমান PIN", "Current PIN"), false);
         cur.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        box.addView(cur);
+        box.addView(pinRow(cur, -2));
         new TrackedBuilder(this).setTitle(t("লক বন্ধ করতে PIN দিন", "Enter PIN to turn off the lock")).setView(box)
                 .setPositiveButton(t("বন্ধ করুন", "Turn off"), new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
@@ -983,8 +1011,8 @@ public class MainActivity extends Activity {
         p1.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         final EditText p2 = field(t("আবার লিখুন", "Type it again"), false);
         p2.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        box.addView(p1);
-        box.addView(p2, lpTop(-1, -2, 0, 8));
+        box.addView(pinRow(p1, -2));
+        box.addView(pinRow(p2, -2), lpTop(-1, -2, 0, 8));
         // Keep the dialog open on any mistake: AlertDialog buttons dismiss
         // by themselves, so the Save handler is replaced after show().
         // Valid first PIN + empty retype moves focus to the retype field
@@ -1164,27 +1192,65 @@ public class MainActivity extends Activity {
     static final String SETUP_PAGE = "https://qicf23.github.io/Lab-Control/setup/";
 
     void pcSetupDialog() {
-        new TrackedBuilder(this)
+        LinearLayout box = dialogBox();
+        TextView msg = text(t("পিসিতে agent বসানোর zip ফাইলটি ফোনে ডাউনলোড করে পিসিতে নিতে পারেন, ", "You can download the zip file for installing the agent on the PC to your phone and take it to the PC, ")
+                + t("অথবা লিংকটি কপি/শেয়ার করে সরাসরি পিসিতে পাঠাতে পারেন।", "or copy/share the link to send it straight to the PC."), 14, INK, false);
+        msg.setLineSpacing(0, 1.3f);
+        box.addView(msg);
+        TextView link = text(SETUP_PAGE, 14, ACCENT, false);
+        box.addView(link, lpTop(-1, -2, 0, 12));
+        final AlertDialog dlg = new TrackedBuilder(this)
                 .setTitle(t("পিসি সেটআপ ফাইল", "PC setup file"))
-                .setMessage(t("পিসিতে agent বসানোর zip ফাইলটি ফোনে ডাউনলোড করে পিসিতে নিতে পারেন, ", "You can download the zip file for installing the agent on the PC to your phone and take it to the PC, ")
-                        + t("অথবা লিংকটি কপি/শেয়ার করে সরাসরি পিসিতে পাঠাতে পারেন।\n\n", "or copy/share the link to send it straight to the PC.\n\n") + SETUP_PAGE)
-                .setPositiveButton(t("ডাউনলোড", "Download"), new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) { downloadPcSetup(); }
-                })
-                .setNeutralButton(t("লিংক কপি", "Copy link"), new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) {
-                        copyToClipboard(t("সেটআপ লিংক", "Setup link"), SETUP_PAGE);
-                    }
-                })
-                .setNegativeButton(t("শেয়ার", "Share"), new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) {
-                        Intent send = new Intent(Intent.ACTION_SEND);
-                        send.setType("text/plain");
-                        send.putExtra(Intent.EXTRA_TEXT,
-                                t("Lab Control পিসি সেটআপ: ", "Lab Control PC setup: ") + SETUP_PAGE);
-                        startActivity(Intent.createChooser(send, t("সেটআপ লিংক পাঠান", "Send setup link")));
-                    }
-                }).show();
+                .setView(box)
+                .create();
+        // Same three-button row style as the setup guide dialog.
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        String copyLabel = t("লিংক কপি", "Copy link");
+        String shareLabel = t("শেয়ার", "Share");
+        String dlLabel = t("ডাউনলোড", "Download");
+        Button copy = neutralButton(copyLabel, 0);
+        Button share = neutralButton(shareLabel, 0);
+        Button dl = filledButton(dlLabel, 0);
+        Button[] btns = {copy, share, dl};
+        for (Button b : btns) {
+            b.setTextSize(12);
+            b.setSingleLine(true);
+            b.setPadding(dp(4), 0, dp(4), 0);
+        }
+        copy.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                copyToClipboard(t("সেটআপ লিংক", "Setup link"), SETUP_PAGE);
+                dlg.dismiss();
+            }
+        });
+        share.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("text/plain");
+                send.putExtra(Intent.EXTRA_TEXT,
+                        t("Lab Control পিসি সেটআপ: ", "Lab Control PC setup: ") + SETUP_PAGE);
+                startActivity(Intent.createChooser(send, t("সেটআপ লিংক পাঠান", "Send setup link")));
+                dlg.dismiss();
+            }
+        });
+        dl.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { downloadPcSetup(); dlg.dismiss(); }
+        });
+        btnRow.addView(copy, lp(0, ROW, 100));
+        LinearLayout.LayoutParams bp1 = lp(0, ROW, 80);
+        bp1.leftMargin = dp(6);
+        btnRow.addView(share, bp1);
+        LinearLayout.LayoutParams bp2 = lp(0, ROW, 110);
+        bp2.leftMargin = dp(6);
+        btnRow.addView(dl, bp2);
+        LinearLayout.LayoutParams brp = lpTop(-1, -2, 0, 16);
+        brp.bottomMargin = dp(4);
+        box.setPadding(dp(20), dp(6), dp(20), dp(18));
+        box.addView(btnRow, brp);
+        dlg.show();
+        openDialogs.add(dlg);
+        fitButtonRow(btns, new String[]{copyLabel, shareLabel, dlLabel}, 12f);
     }
 
     // ---------- schedule (1): daily auto power-on/unlock and shutdown ----------
