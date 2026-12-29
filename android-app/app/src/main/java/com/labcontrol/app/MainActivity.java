@@ -2135,6 +2135,16 @@ public class MainActivity extends Activity {
             {"winlogon পাওয়া যায়নি", "winlogon not found"},
             {"ফাইলের নাম ঠিক নয়।", "The file name is not valid."},
             {"ফাইলটি পাওয়া যায়নি।", "The file was not found."},
+            {"পুরো পথ দিন, যেমন D:\\ClassFiles",
+             "Give the full path, for example D:\\ClassFiles"},
+            {"ড্রাইভের মূল ফোল্ডার দেওয়া যাবে না, ভেতরে একটি ফোল্ডারের নাম দিন, যেমন D:\\ClassFiles",
+             "The drive root cannot be used; name a folder inside it, for example D:\\ClassFiles"},
+            {"এই ফোল্ডার ব্যবহার করা যাবে না। অন্য একটি ফোল্ডার বেছে নিন, যেমন D:\\ClassFiles",
+             "That folder cannot be used. Choose another folder, for example D:\\ClassFiles"},
+            {"ওই ফোল্ডার তৈরি করা বা তাতে লেখা যায়নি। পথ ঠিক আছে কি না দেখুন, যেমন D:\\ClassFiles",
+             "That folder could not be created or written to. Check the path, for example D:\\ClassFiles"},
+            {"ফোল্ডারের পথ সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।",
+             "The folder path could not be saved. Please try again."},
             {"ফাইলটি অনেক বড়। সর্বোচ্চ ২০০ MB পাঠানো যায়।",
              "The file is too large. Up to 200 MB can be sent."},
             {"ফাইল পুরোপুরি পৌঁছায়নি, আবার চেষ্টা করুন।",
@@ -2160,6 +2170,8 @@ public class MainActivity extends Activity {
             {"কাজটি সম্পন্ন হয়নি (কোড ", "The action did not complete (code "},
             {"ফাইল পৌঁছেছে: ", "File received: "},
             {"ফাইল মোছা হয়েছে: ", "File deleted: "},
+            {"ফাইলের ফোল্ডার বসানো হয়েছে: ", "Files folder set to: "},
+            {"পথে অবৈধ অক্ষর আছে: ", "The path has invalid characters: "},
             {"ফাইল রাখা যায়নি: ", "Could not save the file: "},
             {"ফাইল মোছা যায়নি: ", "Could not delete the file: "},
         };
@@ -2428,6 +2440,11 @@ public class MainActivity extends Activity {
 
     JSONObject fileJsonPost(Pc pc, String path, String name, String dirPath)
             throws Exception {
+        return fileJsonPost(pc, path, name, dirPath, null);
+    }
+
+    JSONObject fileJsonPost(Pc pc, String path, String name, String dirPath,
+            String folderPath) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(
                 "http://" + pc.ip + ":" + PORT + path).openConnection();
         try {
@@ -2441,6 +2458,7 @@ public class MainActivity extends Activity {
             body.put("token", token());
             if (name != null) body.put("name", name);
             if (dirPath != null) body.put("path", dirPath);
+            if (folderPath != null) body.put("folder", folderPath);
             byte[] bytes = body.toString().getBytes(Charset.forName("UTF-8"));
             conn.setFixedLengthStreamingMode(bytes.length);
             OutputStream os = conn.getOutputStream();
@@ -2495,9 +2513,32 @@ public class MainActivity extends Activity {
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
         box.addView(scroll, lpTop(-1, dp(380), 0, 10));
-        box.addView(text(t("ফাইল চাপলে ফোনের Downloads ফোল্ডারে আসবে। পিসিতে ফাইল থাকে C:\\Users\\Public\\LabControlFiles ফোল্ডারে।",
+        final TextView folderNote = text(t(
+                "ফাইল চাপলে ফোনের Downloads ফোল্ডারে আসবে। পিসিতে ফাইল থাকে C:\\Users\\Public\\LabControlFiles ফোল্ডারে।",
                 "Tap a file to bring it to the phone's Downloads folder. On the PC, files live in C:\\Users\\Public\\LabControlFiles."),
-                12, MUTED, false), lpTop(-1, -2, 0, 8));
+                12, MUTED, false);
+        box.addView(folderNote, lpTop(-1, -2, 0, 8));
+        final String[] pcFolder = new String[]{
+                "C:\\Users\\Public\\LabControlFiles"};
+        final Runnable[] loadRefHolder = new Runnable[1];
+        final boolean[] resetPath = new boolean[]{false};
+        Button pathBtn = neutralButton(t("ফোল্ডারের পথ বদলান",
+                "Change folder path"), R.drawable.ic_folder);
+        pathBtn.setTextSize(13);
+        pathBtn.setSingleLine(true);
+        pathBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                changeFolderPathDialog(pc, pcFolder[0], status,
+                        new Runnable() {
+                    public void run() {
+                        resetPath[0] = true;
+                        if (loadRefHolder[0] != null)
+                            loadRefHolder[0].run();
+                    }
+                });
+            }
+        });
+        box.addView(pathBtn, lpTop(-1, ROW, 0, 8));
 
         final AlertDialog dlg = new TrackedBuilder(this)
                 .setTitle(pc.name + t(" — ফাইল", " — Files"))
@@ -2517,7 +2558,7 @@ public class MainActivity extends Activity {
             b.setSingleLine(true);
             b.setPadding(dp(4), 0, dp(4), 0);
         }
-        final Runnable[] loadRef = new Runnable[1];
+        final Runnable[] loadRef = loadRefHolder;
         final String[] currentPath = new String[]{""};
         up.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -2549,11 +2590,13 @@ public class MainActivity extends Activity {
 
         loadRef[0] = new Runnable() {
             public void run() {
+                if (resetPath[0]) { resetPath[0] = false; currentPath[0] = ""; }
                 status.setText(t("তালিকা আনা হচ্ছে...", "Loading the list..."));
                 pool.execute(new Runnable() {
                     public void run() {
                         final List<RemoteFile> files = new ArrayList<RemoteFile>();
                         String error = null;
+                        String folderFromPc = null;
                         try {
                             JSONObject o = fileJsonPost(pc, "/files/list",
                                     null, currentPath[0]);
@@ -2563,6 +2606,7 @@ public class MainActivity extends Activity {
                                 error = t("পিসিতে পুরনো এজেন্ট চলছে। পিসিতে নতুন install.bat চালান।",
                                         "An older agent is running on the PC. Run the new install.bat on the PC.");
                             } else {
+                                folderFromPc = o.optString("folder", "");
                                 JSONArray arr = o.optJSONArray("files");
                                 if (arr != null) {
                                     for (int i = 0; i < arr.length(); i++) {
@@ -2582,9 +2626,19 @@ public class MainActivity extends Activity {
                                     "The PC is not responding. Check it is on and on the same Wi-Fi. With an older agent, run the new install.bat on the PC.");
                         }
                         final String err = error;
+                        final String folderShown = folderFromPc;
                         ui.post(new Runnable() {
                             public void run() {
                                 if (!dlg.isShowing()) return;
+                                if (folderShown != null
+                                        && !folderShown.isEmpty()) {
+                                    pcFolder[0] = folderShown;
+                                    folderNote.setText(t(
+                                            "ফাইল চাপলে ফোনের Downloads ফোল্ডারে আসবে। পিসিতে ফাইল থাকে ",
+                                            "Tap a file to bring it to the phone's Downloads folder. On the PC, files live in ")
+                                            + folderShown
+                                            + t(" ফোল্ডারে।", "."));
+                                }
                                 list.removeAllViews();
                                 if (err != null && !err.isEmpty()) {
                                     status.setText(err);
@@ -2701,6 +2755,65 @@ public class MainActivity extends Activity {
             }
         };
         loadRef[0].run();
+    }
+
+    void changeFolderPathDialog(final Pc pc, String currentFolder,
+            final TextView status, final Runnable reload) {
+        LinearLayout box = dialogBox();
+        final EditText pathF = field(t(
+                "ফোল্ডারের পুরো পথ  •  যেমন D:\\ClassFiles",
+                "Full folder path  •  e.g. D:\\ClassFiles"), false);
+        pathF.setText(currentFolder);
+        pathF.setSelection(pathF.getText().length());
+        box.addView(pathF);
+        box.addView(text(t(
+                "এই পিসির ফাইল এরপর এই ফোল্ডারেই থাকবে, তালিকা ও পাঠানো দুটোই। ফোল্ডার না থাকলে তৈরি হয়ে যাবে। খালি রাখলে আগের C:\\Users\\Public\\LabControlFiles ফোল্ডারে ফিরে যাবে।",
+                "This PC's files will live in this folder from now on, for both the list and sending. The folder is created if it does not exist. Leave it empty to go back to C:\\Users\\Public\\LabControlFiles."),
+                12, MUTED, false), lpTop(-1, -2, 0, 8));
+        new TrackedBuilder(this)
+                .setTitle(pc.name + t(" — ফোল্ডারের পথ",
+                        " — Folder path"))
+                .setView(box)
+                .setPositiveButton(t("সংরক্ষণ", "Save"),
+                        new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        final String wanted =
+                                pathF.getText().toString().trim();
+                        status.setText(t("ফোল্ডারের পথ বসানো হচ্ছে...",
+                                "Setting the folder path..."));
+                        pool.execute(new Runnable() {
+                            public void run() {
+                                String msg;
+                                boolean ok = false;
+                                try {
+                                    JSONObject o = fileJsonPost(pc,
+                                            "/files/setfolder", null, null,
+                                            wanted);
+                                    ok = o.optBoolean("ok", false);
+                                    msg = translateAgentMessage(
+                                            o.optString("message", ""));
+                                    if (!ok && msg.isEmpty())
+                                        msg = t("ফোল্ডারের পথ বসানো যায়নি। পিসিতে নতুন install.bat চালানো আছে কি না দেখুন।",
+                                                "The folder path could not be set. Check the new install.bat has been run on the PC.");
+                                } catch (Exception e) {
+                                    msg = t("পিসি সাড়া দিচ্ছে না। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন।",
+                                            "The PC is not responding. Check it is on and on the same Wi-Fi.");
+                                }
+                                final String m = msg;
+                                final boolean done = ok;
+                                ui.post(new Runnable() {
+                                    public void run() {
+                                        status.setText(m);
+                                        toast(m);
+                                        if (done && reload != null)
+                                            reload.run();
+                                    }
+                                });
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
     }
 
     void deleteRemoteFile(final Pc pc, final RemoteFile rf,
@@ -4283,7 +4396,7 @@ public class MainActivity extends Activity {
                 pickFileForTargets(new ArrayList<Pc>(selected), "", null);
             }
         });
-        Button groupBtn = neutralButton(t("গ্রুপের নাম দিন", "Set group name"), R.drawable.ic_edit);
+        Button groupBtn = neutralButton(t("গ্রুপের নাম", "Group name"), R.drawable.ic_edit);
         groupBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { groupSelectedDialog(); }
         });
@@ -4298,10 +4411,12 @@ public class MainActivity extends Activity {
         row2.addView(groupBtn, lp(0, ROW, 1));
         row2.addView(gap(8), lp(dp(8), 1, 0));
         row2.addView(deleteBtn, lp(0, ROW, 1));
+        // Normal 14sp text; the shorter "Group name" label fits on
+        // one line without shrinking.
         fitButtonRow(new Button[]{fileBtn, groupBtn, deleteBtn},
                 new String[]{t("ফাইল পাঠান", "Send file"),
-                        t("গ্রুপের নাম দিন", "Set group name"),
-                        t("মুছুন", "Delete")}, 13f);
+                        t("গ্রুপের নাম", "Group name"),
+                        t("মুছুন", "Delete")}, 14f);
         return bar;
     }
 

@@ -39,6 +39,13 @@ rem service cannot start. Only the service registration is removed;
 rem the old folder and config are left untouched.
 call :removeold LabUnlock
 call :removeold LabManager
+rem Clean other leftovers an old install or a test run may have left
+rem inside Windows: scheduled tasks, firewall rules and auto-run
+rem registry entries that point at the old LabUnlock/LabManager
+rem agent, plus any leftover old agent process. Only entries that
+rem clearly belong to the old names are touched; the LabControl
+rem service, config, token and SAS setting are never removed here.
+call :cleanupold
 sc query LabControl >nul 2>&1
 if not errorlevel 1 (
   echo Stopping existing Lab Control service...
@@ -108,6 +115,8 @@ netsh advfirewall firewall delete rule name="LabControl" >nul 2>&1
 netsh advfirewall firewall delete rule name="Lab Control" >nul 2>&1
 netsh advfirewall firewall delete rule name="LabUnlock" >nul 2>&1
 netsh advfirewall firewall delete rule name="Lab Unlock" >nul 2>&1
+netsh advfirewall firewall delete rule name="LabManager" >nul 2>&1
+netsh advfirewall firewall delete rule name="Lab Manager" >nul 2>&1
 netsh advfirewall firewall add rule name="Lab Control" dir=in action=allow protocol=TCP localport=8765 remoteip=localsubnet profile=any >nul
 if errorlevel 1 (
   echo WARNING: firewall rule could not be added. The phone may not
@@ -250,6 +259,49 @@ if errorlevel 1 (
   echo WARNING: old %~1 service is disabled but could not be fully
   echo removed yet. Restart the PC and run install.bat again.
 )
+exit /b 0
+
+rem ---------------------------------------------------------------
+rem :cleanupold - remove old-name leftovers inside Windows that a
+rem previous install or test run may have left: scheduled tasks,
+rem firewall rules and Run/RunOnce auto-run entries pointing at
+rem the old LabUnlock/LabManager agent, and leftover old agent
+rem processes (even if they are not holding the port right now).
+rem Every removal is named on screen. Anything that does not
+rem clearly mention the old names is left alone.
+:cleanupold
+taskkill /F /IM LabUnlockAgent.exe >nul 2>&1
+taskkill /F /IM LabManagerAgent.exe >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {" ^
+  "  $t = $_; $hit = $t.TaskName -match 'LabUnlock|LabManager|Lab Unlock|Lab Manager';" ^
+  "  if (-not $hit) { foreach ($a in $t.Actions) {" ^
+  "    if (($a.Execute + ' ' + $a.Arguments) -match 'LabUnlock|LabManager') { $hit = $true } } }" ^
+  "  $hit } | ForEach-Object {" ^
+  "  Write-Host ('Removing old scheduled task: ' + $_.TaskPath + $_.TaskName);" ^
+  "  Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false -ErrorAction SilentlyContinue }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {" ^
+  "  $_.DisplayName -match 'LabUnlock|LabManager|Lab Unlock|Lab Manager' } |" ^
+  "  ForEach-Object { Write-Host ('Removing old firewall rule: ' + $_.DisplayName);" ^
+  "    Remove-NetFirewallRule -Name $_.Name -ErrorAction SilentlyContinue };" ^
+  "Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object {" ^
+  "  $_.Program -match 'LabUnlockAgent|LabManagerAgent' } | ForEach-Object {" ^
+  "  $rule = $_ | Get-NetFirewallRule -ErrorAction SilentlyContinue;" ^
+  "  if ($rule) { Write-Host ('Removing old firewall rule for ' + $_.Program);" ^
+  "    Remove-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue } }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "foreach ($key in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'," ^
+  "  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'," ^
+  "  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'," ^
+  "  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce')) {" ^
+  "  $props = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue;" ^
+  "  if (-not $props) { continue }" ^
+  "  foreach ($prop in $props.PSObject.Properties) {" ^
+  "    if ($prop.Name -like 'PS*') { continue }" ^
+  "    if ([string]$prop.Value -match 'LabUnlock|LabManager') {" ^
+  "      Write-Host ('Removing old auto-run entry: ' + $key + ' ' + $prop.Name);" ^
+  "      Remove-ItemProperty -Path $key -Name $prop.Name -ErrorAction SilentlyContinue } } }"
 exit /b 0
 
 rem ---------------------------------------------------------------
