@@ -115,6 +115,10 @@ public class MainActivity extends Activity {
     boolean selectMode = false;
     final Set<Pc> selected = new HashSet<Pc>();
     static final int PORT = 8765;
+    static final int REQ_PICK_FILE = 7001;
+    static final long MAX_FILE_BYTES = 200L * 1024 * 1024;
+    Pc pendingUploadPc;          // null = send to all PCs
+    Runnable pendingUploadDone;  // refresh the file list after an upload
 
     static class Job {
         final String action;
@@ -1070,11 +1074,12 @@ public class MainActivity extends Activity {
         hp.bottomMargin = dp(6);
         panel.addView(hairline, hp);
         String[] labels = {t("ম্যানুয়ালি পিসি যোগ করুন", "Add a PC manually"), t("টোকেন সেটিংস", "Token settings"), t("সময়সূচি", "Schedule"),
-                t("কার্যের ইতিহাস", "Action history"), t("সেটআপ নির্দেশিকা", "Setup guide"), t("পিসি সেটআপ ফাইল", "PC setup file"), t("অ্যাপ লক", "App lock"),
+                t("কার্যের ইতিহাস", "Action history"), t("সেটআপ নির্দেশিকা", "Setup guide"), t("পিসি সেটআপ ফাইল", "PC setup file"),
+                t("সব পিসিতে ফাইল পাঠান", "Send file to all PCs"), t("অ্যাপ লক", "App lock"),
                 t("ভাষা / Language", "ভাষা / Language")};
         int[] icons = {R.drawable.ic_plus, R.drawable.ic_key, R.drawable.ic_clock,
                 R.drawable.ic_history, R.drawable.ic_guide, R.drawable.ic_download,
-                R.drawable.ic_lock, R.drawable.ic_language};
+                R.drawable.ic_file, R.drawable.ic_lock, R.drawable.ic_language};
         for (int i = 0; i < labels.length; i++) {
             final int id = i + 1;
             LinearLayout row = new LinearLayout(this);
@@ -1098,7 +1103,8 @@ public class MainActivity extends Activity {
                     else if (id == 4) showHistory();
                     else if (id == 5) setupGuideDialog();
                     else if (id == 6) pcSetupDialog();
-                    else if (id == 7) appLockDialog();
+                    else if (id == 7) pickFileFor(null, null);
+                    else if (id == 8) appLockDialog();
                     else languageDialog();
                 }
             });
@@ -2013,6 +2019,15 @@ public class MainActivity extends Activity {
             });
             b.setNegativeButton(t("বাতিল", "Cancel"), null).show();
         }});
+        Button files = baseButton(t("ফাইল", "Files"), ACCENT, 0x00000000, false);
+        files.setTextSize(12);
+        files.setTypeface(Typeface.DEFAULT_BOLD);
+        setIconLabel(files, t("ফাইল", "Files"), R.drawable.ic_file, ACCENT, 15);
+        files.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { filesDialog(pc); }
+        });
+        manage.addView(files, lp(-2, SMALL, 0));
+        manage.addView(gap(4), lp(0, 1, 1));
         manage.addView(edit, lp(-2, SMALL, 0));
         manage.addView(gap(4), lp(dp(4), 1, 0));
         manage.addView(remove, lp(-2, SMALL, 0));
@@ -2077,6 +2092,8 @@ public class MainActivity extends Activity {
         if (action.equals("restart")) return t("রিস্টার্ট", "Restart");
         if (action.equals("shutdown")) return t("বন্ধ", "Shut down");
         if (action.equals("test")) return t("টেস্ট", "Test");
+        if (action.equals("file_send")) return t("ফাইল পাঠানো", "File sent");
+        if (action.equals("file_get")) return t("ফাইল আনা", "File received");
         return t("অবস্থা যাচাই", "Check status");
     }
 
@@ -2090,6 +2107,7 @@ public class MainActivity extends Activity {
             {"সময়সূচি: বন্ধ", "Schedule: shut down"},
             {"সময়সূচি: চালু ও আনলক", "Schedule: turn on & unlock"},
             {"সব চালু ও আনলক", "Turn on & unlock all"},
+            {"ফাইল পাঠানো", "File sent"}, {"ফাইল আনা", "File received"},
         };
         for (String[] p : pairs)
             if (stored.equals(p[0]) || stored.equals(p[1])) return t(p[0], p[1]);
@@ -2106,6 +2124,12 @@ public class MainActivity extends Activity {
             {"shutdown.exe চালানো যায়নি", "Could not run shutdown.exe"},
             {"কোনো সক্রিয় লগইন সেশন নেই", "No active logon session"},
             {"winlogon পাওয়া যায়নি", "winlogon not found"},
+            {"ফাইলের নাম ঠিক নয়।", "The file name is not valid."},
+            {"ফাইলটি পাওয়া যায়নি।", "The file was not found."},
+            {"ফাইলটি অনেক বড়। সর্বোচ্চ ২০০ MB পাঠানো যায়।",
+             "The file is too large. Up to 200 MB can be sent."},
+            {"ফাইল পুরোপুরি পৌঁছায়নি, আবার চেষ্টা করুন।",
+             "The file did not arrive completely; please try again."},
             {"পাসওয়ার্ড দেওয়ার পরও লক আছে। PIN চালু আছে কি না, "
              + "আর সংরক্ষিত পাসওয়ার্ড ঠিক আছে কি না দেখুন।",
              "Still locked after entering the password. Check whether a PIN "
@@ -2125,6 +2149,10 @@ public class MainActivity extends Activity {
             {"আগেই আনলক ছিল: ", "Already unlocked: "},
             {"আনলক হয়েছে: ", "Unlocked: "},
             {"কাজটি সম্পন্ন হয়নি (কোড ", "The action did not complete (code "},
+            {"ফাইল পৌঁছেছে: ", "File received: "},
+            {"ফাইল মোছা হয়েছে: ", "File deleted: "},
+            {"ফাইল রাখা যায়নি: ", "Could not save the file: "},
+            {"ফাইল মোছা যায়নি: ", "Could not delete the file: "},
         };
         for (String[] p : prefix)
             if (msg.startsWith(p[0]))
@@ -2331,6 +2359,586 @@ public class MainActivity extends Activity {
             if (conn != null) conn.disconnect();
         }
         return r;
+    }
+
+
+    // ---------- file sharing ----------
+    // Files live in C:\Users\Public\LabControlFiles on each PC. The agent
+    // checks the same token on every file request and only ever touches
+    // plain file names inside that one folder.
+
+    static class RemoteFile {
+        String name; long size; long modified;
+    }
+
+    interface ProgressCb { void onProgress(long done, long total); }
+
+    String formatSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024)
+            return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024 * 1024)
+            return String.format(Locale.US, "%.1f MB", bytes / 1048576.0);
+        return String.format(Locale.US, "%.2f GB", bytes / 1073741824.0);
+    }
+
+    JSONObject fileJsonPost(Pc pc, String path, String name) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(
+                "http://" + pc.ip + ":" + PORT + path).openConnection();
+        try {
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(15000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            JSONObject body = new JSONObject();
+            body.put("token", token());
+            if (name != null) body.put("name", name);
+            byte[] bytes = body.toString().getBytes(Charset.forName("UTF-8"));
+            OutputStream os = conn.getOutputStream();
+            os.write(bytes);
+            os.close();
+            int code = conn.getResponseCode();
+            InputStream is = code >= 400 ? conn.getErrorStream()
+                    : conn.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            if (is != null) {
+                BufferedReader br = new BufferedReader(
+                        new InputStreamReader(is, Charset.forName("UTF-8")));
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
+            }
+            JSONObject o = new JSONObject(sb.toString());
+            o.put("_code", code);
+            return o;
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    void filesDialog(final Pc pc) {
+        if (token().isEmpty()) {
+            toast(t("আগে গোপন টোকেন দিন", "Enter the secret token first"));
+            return;
+        }
+        LinearLayout box = dialogBox();
+        final TextView status = text(t("তালিকা আনা হচ্ছে...", "Loading the list..."),
+                13, MUTED, false);
+        box.addView(status);
+        final ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(0);
+        bar.setVisibility(View.GONE);
+        box.addView(bar, lpTop(-1, -2, 0, 8));
+        final ScrollView scroll = new ScrollView(this);
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        box.addView(scroll, lpTop(-1, dp(380), 0, 10));
+        box.addView(text(t("ফাইল চাপলে ফোনের Downloads ফোল্ডারে আসবে। পিসিতে ফাইল থাকে C:\\Users\\Public\\LabControlFiles ফোল্ডারে।",
+                "Tap a file to bring it to the phone's Downloads folder. On the PC, files live in C:\\Users\\Public\\LabControlFiles."),
+                12, MUTED, false), lpTop(-1, -2, 0, 8));
+
+        final AlertDialog dlg = new TrackedBuilder(this)
+                .setTitle(pc.name + t(" — ফাইল", " — Files"))
+                .setView(box)
+                .create();
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        String upLabel = t("ফাইল পাঠান", "Send a file");
+        String refLabel = t("আবার দেখুন", "Refresh");
+        String closeLabel = t("বন্ধ করুন", "Close");
+        Button up = filledButton(upLabel, 0);
+        Button ref = neutralButton(refLabel, 0);
+        Button close = neutralButton(closeLabel, 0);
+        Button[] btns = {up, ref, close};
+        for (Button b : btns) {
+            b.setTextSize(12);
+            b.setSingleLine(true);
+            b.setPadding(dp(4), 0, dp(4), 0);
+        }
+        final Runnable[] loadRef = new Runnable[1];
+        up.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                pickFileFor(pc, new Runnable() {
+                    public void run() { if (loadRef[0] != null) loadRef[0].run(); }
+                });
+            }
+        });
+        ref.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { if (loadRef[0] != null) loadRef[0].run(); }
+        });
+        close.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { dlg.dismiss(); }
+        });
+        btnRow.addView(up, lp(0, ROW, 120));
+        LinearLayout.LayoutParams bp1 = lp(0, ROW, 100);
+        bp1.leftMargin = dp(6);
+        btnRow.addView(ref, bp1);
+        LinearLayout.LayoutParams bp2 = lp(0, ROW, 90);
+        bp2.leftMargin = dp(6);
+        btnRow.addView(close, bp2);
+        LinearLayout.LayoutParams brp = lpTop(-1, -2, 0, 12);
+        brp.bottomMargin = dp(4);
+        box.setPadding(dp(20), dp(6), dp(20), dp(18));
+        box.addView(btnRow, brp);
+        dlg.show();
+        fitButtonRow(btns, new String[]{upLabel, refLabel, closeLabel}, 12f);
+        openDialogs.add(dlg);
+
+        loadRef[0] = new Runnable() {
+            public void run() {
+                status.setText(t("তালিকা আনা হচ্ছে...", "Loading the list..."));
+                pool.execute(new Runnable() {
+                    public void run() {
+                        final List<RemoteFile> files = new ArrayList<RemoteFile>();
+                        String error = null;
+                        try {
+                            JSONObject o = fileJsonPost(pc, "/files/list", null);
+                            if (!o.optBoolean("ok", false)) {
+                                error = translateAgentMessage(o.optString("message", ""));
+                            } else {
+                                JSONArray arr = o.optJSONArray("files");
+                                if (arr != null) {
+                                    for (int i = 0; i < arr.length(); i++) {
+                                        JSONObject f = arr.getJSONObject(i);
+                                        RemoteFile rf = new RemoteFile();
+                                        rf.name = f.optString("name", "");
+                                        rf.size = f.optLong("size", 0);
+                                        rf.modified = f.optLong("modified", 0);
+                                        files.add(rf);
+                                    }
+                                }
+                            }
+                        } catch (Exception e) {
+                            error = t("পিসি সাড়া দিচ্ছে না। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন। পুরনো এজেন্ট হলে পিসিতে নতুন install.bat চালাতে হবে।",
+                                    "The PC is not responding. Check it is on and on the same Wi-Fi. With an older agent, run the new install.bat on the PC.");
+                        }
+                        final String err = error;
+                        ui.post(new Runnable() {
+                            public void run() {
+                                if (!dlg.isShowing()) return;
+                                list.removeAllViews();
+                                if (err != null && !err.isEmpty()) {
+                                    status.setText(err);
+                                    return;
+                                }
+                                status.setText(files.isEmpty()
+                                        ? t("এই পিসিতে কোনো ফাইল নেই। \"ফাইল পাঠান\" চেপে ফোন থেকে পাঠান।",
+                                            "No files on this PC yet. Tap \"Send a file\" to send one from the phone.")
+                                        : files.size() + t("টি ফাইল", " file(s)"));
+                                SimpleDateFormat fmt = new SimpleDateFormat(
+                                        "dd/MM/yyyy  HH:mm", Locale.US);
+                                for (int i = 0; i < files.size(); i++) {
+                                    final RemoteFile rf = files.get(i);
+                                    LinearLayout row = new LinearLayout(MainActivity.this);
+                                    row.setOrientation(LinearLayout.HORIZONTAL);
+                                    row.setGravity(Gravity.CENTER_VERTICAL);
+                                    row.setPadding(dp(10), dp(8), dp(6), dp(8));
+                                    row.setBackground(ripple(rounded(NEUTRAL_SOFT, 12)));
+                                    row.setLayoutParams(lpTop(-1, -2, 0, i == 0 ? 0 : 5));
+                                    LinearLayout texts = new LinearLayout(MainActivity.this);
+                                    texts.setOrientation(LinearLayout.VERTICAL);
+                                    texts.addView(text(rf.name, 13, INK, true), lp(-1, -2, 0));
+                                    texts.addView(text(formatSize(rf.size) + "  •  "
+                                            + fmt.format(new Date(rf.modified)),
+                                            12, MUTED, false), lpTop(-1, -2, 0, 2));
+                                    row.addView(texts, lp(0, -2, 1));
+                                    ImageButton dl = iconButton(R.drawable.ic_download,
+                                            t("ফোনে আনুন", "Bring to phone"));
+                                    dl.setOnClickListener(new View.OnClickListener() {
+                                        public void onClick(View v) {
+                                            downloadFile(pc, rf, status, bar);
+                                        }
+                                    });
+                                    row.addView(dl, lp(TOUCH, TOUCH, 0));
+                                    ImageButton del = iconButton(R.drawable.ic_trash,
+                                            t("মুছুন", "Delete"));
+                                    del.setOnClickListener(new View.OnClickListener() {
+                                        public void onClick(View v) {
+                                            new TrackedBuilder(MainActivity.this)
+                                                    .setMessage(rf.name + t(" পিসি থেকে মুছবেন?",
+                                                            " — delete from the PC?"))
+                                                    .setPositiveButton(t("মুছুন", "Delete"),
+                                                            new DialogInterface.OnClickListener() {
+                                                                public void onClick(DialogInterface di, int w) {
+                                                                    deleteRemoteFile(pc, rf, status, loadRef[0]);
+                                                                }
+                                                            })
+                                                    .setNegativeButton(t("বাতিল", "Cancel"), null)
+                                                    .show();
+                                        }
+                                    });
+                                    row.addView(del, lp(TOUCH, TOUCH, 0));
+                                    row.setOnClickListener(new View.OnClickListener() {
+                                        public void onClick(View v) {
+                                            downloadFile(pc, rf, status, bar);
+                                        }
+                                    });
+                                    list.addView(row);
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        };
+        loadRef[0].run();
+    }
+
+    void deleteRemoteFile(final Pc pc, final RemoteFile rf,
+            final TextView status, final Runnable reload) {
+        pool.execute(new Runnable() {
+            public void run() {
+                boolean ok = false;
+                String msg;
+                try {
+                    JSONObject o = fileJsonPost(pc, "/files/delete", rf.name);
+                    ok = o.optBoolean("ok", false);
+                    msg = translateAgentMessage(o.optString("message", ""));
+                } catch (Exception e) {
+                    msg = t("পিসি সাড়া দিচ্ছে না", "The PC is not responding");
+                }
+                final String m = msg;
+                ui.post(new Runnable() {
+                    public void run() {
+                        status.setText(m);
+                        if (reload != null) reload.run();
+                    }
+                });
+            }
+        });
+    }
+
+    void downloadFile(final Pc pc, final RemoteFile rf,
+            final TextView status, final ProgressBar bar) {
+        status.setText(t("আনা হচ্ছে: ", "Bringing: ") + rf.name);
+        bar.setVisibility(View.VISIBLE);
+        bar.setProgress(0);
+        pool.execute(new Runnable() {
+            public void run() {
+                boolean ok = false;
+                String msg;
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL("http://" + pc.ip + ":"
+                            + PORT + "/files/download").openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setConnectTimeout(5000);
+                    conn.setReadTimeout(120000);
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    JSONObject body = new JSONObject();
+                    body.put("token", token());
+                    body.put("name", rf.name);
+                    OutputStream os = conn.getOutputStream();
+                    os.write(body.toString().getBytes(Charset.forName("UTF-8")));
+                    os.close();
+                    int code = conn.getResponseCode();
+                    if (code != 200) {
+                        InputStream es = conn.getErrorStream();
+                        StringBuilder sb = new StringBuilder();
+                        if (es != null) {
+                            BufferedReader br = new BufferedReader(
+                                    new InputStreamReader(es, Charset.forName("UTF-8")));
+                            String line;
+                            while ((line = br.readLine()) != null) sb.append(line);
+                            br.close();
+                        }
+                        String m = "";
+                        try {
+                            m = translateAgentMessage(
+                                    new JSONObject(sb.toString()).optString("message", ""));
+                        } catch (Exception ignored) {}
+                        throw new Exception(m.isEmpty()
+                                ? t("ফাইল আনা যায়নি", "Could not bring the file") : m);
+                    }
+                    long total = conn.getContentLength();
+                    InputStream in = conn.getInputStream();
+                    OutputStream out = openDownloadsStream(rf.name);
+                    byte[] buf = new byte[65536];
+                    long done = 0;
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        done += n;
+                        final long d = done;
+                        final long tt = total;
+                        ui.post(new Runnable() {
+                            public void run() {
+                                if (tt > 0) bar.setProgress((int) (d * 100 / tt));
+                                status.setText(t("আনা হচ্ছে: ", "Bringing: ") + rf.name
+                                        + "  " + formatSize(d)
+                                        + (tt > 0 ? " / " + formatSize(tt) : ""));
+                            }
+                        });
+                    }
+                    out.close();
+                    in.close();
+                    ok = true;
+                    msg = t("ডাউনলোড হয়েছে: Downloads/", "Downloaded: Downloads/") + rf.name;
+                } catch (Exception e) {
+                    msg = e.getMessage() == null || e.getMessage().isEmpty()
+                            ? t("ফাইল আনা যায়নি, পিসি চালু আছে কি না দেখুন",
+                                "Could not bring the file; check the PC is on")
+                            : e.getMessage();
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+                logAction(pc.name, "file_get", ok, rf.name);
+                final String m = msg;
+                ui.post(new Runnable() {
+                    public void run() {
+                        bar.setVisibility(View.GONE);
+                        status.setText(m);
+                        toast(m);
+                    }
+                });
+            }
+        });
+    }
+
+    OutputStream openDownloadsStream(String name) throws Exception {
+        String mime = "application/octet-stream";
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) {
+            String ext = name.substring(dot + 1).toLowerCase(Locale.US);
+            String guessed = android.webkit.MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(ext);
+            if (guessed != null) mime = guessed;
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            android.content.ContentValues v = new android.content.ContentValues();
+            v.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name);
+            v.put(android.provider.MediaStore.Downloads.MIME_TYPE, mime);
+            android.net.Uri uri = getContentResolver().insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            if (uri == null) throw new Exception(
+                    t("Downloads ফোল্ডারে রাখা যায়নি", "Could not save to Downloads"));
+            return getContentResolver().openOutputStream(uri);
+        }
+        java.io.File dir = android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_DOWNLOADS);
+        return new java.io.FileOutputStream(new java.io.File(dir, name));
+    }
+
+    // pc == null means send to every PC on this Wi-Fi.
+    void pickFileFor(Pc pc, Runnable onDone) {
+        if (token().isEmpty()) {
+            toast(t("আগে গোপন টোকেন দিন", "Enter the secret token first"));
+            return;
+        }
+        if (pc == null && currentPcs().isEmpty()) {
+            toast(t("এই Wi-Fi-তে কোনো পিসি নেই, আগে পিসি খুঁজুন বা যোগ করুন",
+                    "No PCs on this Wi-Fi yet; find or add PCs first"));
+            return;
+        }
+        pendingUploadPc = pc;
+        pendingUploadDone = onDone;
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        try {
+            startActivityForResult(i, REQ_PICK_FILE);
+        } catch (Exception e) {
+            toast(t("ফাইল বেছে নেওয়ার অ্যাপ পাওয়া যায়নি",
+                    "No file picker app found"));
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_FILE || resultCode != RESULT_OK
+                || data == null || data.getData() == null) return;
+        final android.net.Uri uri = data.getData();
+        String name = "file";
+        long size = -1;
+        try {
+            android.database.Cursor c = getContentResolver().query(uri,
+                    null, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int ni = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                int si = c.getColumnIndex(android.provider.OpenableColumns.SIZE);
+                if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni);
+                if (si >= 0 && !c.isNull(si)) size = c.getLong(si);
+            }
+            if (c != null) c.close();
+        } catch (Exception ignored) {}
+        if (size > MAX_FILE_BYTES) {
+            toast(t("ফাইলটি অনেক বড়। সর্বোচ্চ ২০০ MB পাঠানো যায়।",
+                    "The file is too large. Up to 200 MB can be sent."));
+            return;
+        }
+        final List<Pc> targets = new ArrayList<Pc>();
+        if (pendingUploadPc != null) targets.add(pendingUploadPc);
+        else targets.addAll(currentPcs());
+        final Runnable onDone = pendingUploadDone;
+        pendingUploadPc = null;
+        pendingUploadDone = null;
+        uploadToPcs(targets, uri, name, onDone);
+    }
+
+    void uploadToPcs(final List<Pc> targets, final android.net.Uri uri,
+            final String name, final Runnable onDone) {
+        LinearLayout box = dialogBox();
+        final TextView status = text(t("প্রস্তুত করা হচ্ছে...", "Preparing..."),
+                14, INK, false);
+        box.addView(status);
+        final ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(0);
+        box.addView(bar, lpTop(-1, -2, 0, 10));
+        final AlertDialog dlg = new TrackedBuilder(this)
+                .setTitle(t("ফাইল পাঠানো", "Send file"))
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        box.setPadding(dp(20), dp(6), dp(20), dp(18));
+        dlg.show();
+        openDialogs.add(dlg);
+        pool.execute(new Runnable() {
+            public void run() {
+                // Copy once to cache so the exact size is known and the
+                // same file can go to several PCs.
+                java.io.File tmp = new java.io.File(getCacheDir(),
+                        "labcontrol-upload.tmp");
+                String error = null;
+                long size = 0;
+                try {
+                    InputStream in = getContentResolver().openInputStream(uri);
+                    if (in == null) throw new Exception("open");
+                    java.io.FileOutputStream out =
+                            new java.io.FileOutputStream(tmp);
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        size += n;
+                        if (size > MAX_FILE_BYTES) {
+                            out.close();
+                            in.close();
+                            throw new Exception(t(
+                                    "ফাইলটি অনেক বড়। সর্বোচ্চ ২০০ MB পাঠানো যায়।",
+                                    "The file is too large. Up to 200 MB can be sent."));
+                        }
+                    }
+                    out.close();
+                    in.close();
+                } catch (Exception e) {
+                    error = e.getMessage() != null && e.getMessage().length() > 4
+                            ? e.getMessage()
+                            : t("ফাইলটি পড়া যায়নি", "Could not read the file");
+                }
+                int okCount = 0;
+                final List<String> lines = new ArrayList<String>();
+                if (error == null) {
+                    for (int i = 0; i < targets.size(); i++) {
+                        final Pc pc = targets.get(i);
+                        final int idx = i;
+                        ui.post(new Runnable() {
+                            public void run() {
+                                status.setText(pc.name + t("-এ পাঠানো হচ্ছে (",
+                                        " — sending (") + (idx + 1) + "/"
+                                        + targets.size() + "): " + name);
+                                bar.setProgress(0);
+                            }
+                        });
+                        String result = uploadOne(pc, tmp, name, size,
+                                new ProgressCb() {
+                                    public void onProgress(final long done,
+                                            final long total) {
+                                        ui.post(new Runnable() {
+                                            public void run() {
+                                                if (total > 0) bar.setProgress(
+                                                        (int) (done * 100 / total));
+                                            }
+                                        });
+                                    }
+                                });
+                        boolean ok = result == null;
+                        if (ok) okCount++;
+                        logAction(pc.name, "file_send", ok, name);
+                        lines.add(pc.name + ": " + (ok
+                                ? t("সফল", "Success") : result));
+                    }
+                }
+                try { tmp.delete(); } catch (Exception ignored) {}
+                final String err = error;
+                final int oks = okCount;
+                ui.post(new Runnable() {
+                    public void run() {
+                        dlg.dismiss();
+                        if (err != null) {
+                            toast(err);
+                        } else if (targets.size() == 1) {
+                            toast(oks == 1
+                                    ? t("ফাইল পাঠানো হয়েছে: ", "File sent: ") + name
+                                    : lines.get(0));
+                        } else {
+                            toast(oks + "/" + targets.size()
+                                    + t("টি পিসিতে ফাইল পৌঁছেছে",
+                                        " PCs received the file"));
+                        }
+                        if (onDone != null) onDone.run();
+                    }
+                });
+            }
+        });
+    }
+
+    // Returns null on success, otherwise a readable failure message.
+    String uploadOne(Pc pc, java.io.File tmp, String name, long size,
+            ProgressCb cb) {
+        HttpURLConnection conn = null;
+        try {
+            String enc = java.net.URLEncoder.encode(name, "UTF-8")
+                    .replace("+", "%20");
+            conn = (HttpURLConnection) new URL("http://" + pc.ip + ":" + PORT
+                    + "/files/upload?name=" + enc).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(120000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/octet-stream");
+            conn.setRequestProperty("X-LabControl-Token", token());
+            conn.setFixedLengthStreamingMode(size);
+            OutputStream os = conn.getOutputStream();
+            java.io.FileInputStream in = new java.io.FileInputStream(tmp);
+            byte[] buf = new byte[65536];
+            long done = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                os.write(buf, 0, n);
+                done += n;
+                if (cb != null) cb.onProgress(done, size);
+            }
+            in.close();
+            os.close();
+            int code = conn.getResponseCode();
+            InputStream is = code >= 400 ? conn.getErrorStream()
+                    : conn.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            if (is != null) {
+                BufferedReader br = new BufferedReader(
+                        new InputStreamReader(is, Charset.forName("UTF-8")));
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
+            }
+            JSONObject o = new JSONObject(sb.toString());
+            if (o.optBoolean("ok", false)) return null;
+            String m = translateAgentMessage(o.optString("message", ""));
+            return m.isEmpty() ? t("পাঠানো যায়নি", "Could not send") : m;
+        } catch (Exception e) {
+            return t("পিসি সাড়া দিচ্ছে না (বন্ধ, অন্য Wi-Fi, বা পুরনো এজেন্ট)",
+                    "PC not responding (off, different Wi-Fi, or older agent)");
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     // ---------- Wake-on-LAN ----------

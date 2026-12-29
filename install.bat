@@ -24,6 +24,9 @@ if not exist "%CSC%" (
 
 if not exist "%DIR%" mkdir "%DIR%"
 
+rem Shared folder for phone <-> PC file sharing (app Files button).
+if not exist "C:\Users\Public\LabControlFiles" mkdir "C:\Users\Public\LabControlFiles"
+
 rem If a previous install is running, its exe file is locked and the
 rem compiler cannot overwrite it (error CS0016). Stop it first.
 sc query LabControl >nul 2>&1

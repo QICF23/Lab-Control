@@ -228,11 +228,25 @@ namespace LabControl
                 client.SendTimeout = 8000;
                 using (NetworkStream stream = client.GetStream())
                 {
-                    string method, path, body;
-                    if (!ReadRequest(stream, out method, out path, out body))
+                    string method, path, query, body;
+                    Dictionary<string, string> headers;
+                    byte[] leftover;
+                    long contentLength;
+                    if (!ReadHeaders(stream, out method, out path, out query,
+                            out headers, out leftover, out contentLength))
                     {
                         Send(stream, 400, "text/plain; charset=utf-8", "Bad request");
                         return;
+                    }
+                    body = "";
+                    if (path != "/files/upload")
+                    {
+                        if (contentLength < 0 || contentLength > 65536)
+                        {
+                            Send(stream, 400, "text/plain; charset=utf-8", "Bad request");
+                            return;
+                        }
+                        body = ReadBody(stream, leftover, (int)contentLength);
                     }
 
                     if (method == "OPTIONS")
@@ -303,6 +317,13 @@ namespace LabControl
                         return;
                     }
 
+                    if (method == "POST" && IsFilePath(path))
+                    {
+                        HandleFileRequest(stream, client, path, query, headers,
+                            leftover, contentLength, body, remote);
+                        return;
+                    }
+
                     Send(stream, 404, "text/plain; charset=utf-8", "Not found");
                 }
             }
@@ -336,10 +357,14 @@ namespace LabControl
             return sb.ToString();
         }
 
-        private static bool ReadRequest(NetworkStream stream,
-            out string method, out string path, out string body)
+        private static bool ReadHeaders(NetworkStream stream,
+            out string method, out string path, out string query,
+            out Dictionary<string, string> headers, out byte[] leftover,
+            out long contentLength)
         {
-            method = ""; path = ""; body = "";
+            method = ""; path = ""; query = "";
+            headers = new Dictionary<string, string>();
+            leftover = new byte[0]; contentLength = 0;
             MemoryStream ms = new MemoryStream();
             byte[] buf = new byte[4096];
             int headerEnd = -1;
@@ -360,23 +385,35 @@ namespace LabControl
             method = first[0].ToUpperInvariant();
             path = first[1];
             int q = path.IndexOf('?');
-            if (q >= 0) path = path.Substring(0, q);
+            if (q >= 0) { query = path.Substring(q + 1); path = path.Substring(0, q); }
 
-            int contentLength = 0;
             foreach (string line in lines)
             {
                 int colon = line.IndexOf(':');
                 if (colon <= 0) continue;
                 string name = line.Substring(0, colon).Trim().ToLowerInvariant();
-                if (name == "content-length")
-                    int.TryParse(line.Substring(colon + 1).Trim(), out contentLength);
+                headers[name] = line.Substring(colon + 1).Trim();
             }
-            if (contentLength < 0 || contentLength > 65536) return false;
+            string cl;
+            if (headers.TryGetValue("content-length", out cl))
+                long.TryParse(cl, out contentLength);
 
             int bodyStart = headerEnd + 4;
-            MemoryStream bodyMs = new MemoryStream();
             if (all.Length > bodyStart)
-                bodyMs.Write(all, bodyStart, all.Length - bodyStart);
+            {
+                leftover = new byte[all.Length - bodyStart];
+                Array.Copy(all, bodyStart, leftover, 0, leftover.Length);
+            }
+            return true;
+        }
+
+        private static string ReadBody(NetworkStream stream, byte[] leftover,
+            int contentLength)
+        {
+            MemoryStream bodyMs = new MemoryStream();
+            if (leftover.Length > 0)
+                bodyMs.Write(leftover, 0, Math.Min(leftover.Length, contentLength));
+            byte[] buf = new byte[4096];
             while (bodyMs.Length < contentLength)
             {
                 int n = stream.Read(buf, 0, Math.Min(buf.Length,
@@ -384,8 +421,285 @@ namespace LabControl
                 if (n <= 0) break;
                 bodyMs.Write(buf, 0, n);
             }
-            body = Encoding.UTF8.GetString(bodyMs.ToArray());
-            return true;
+            return Encoding.UTF8.GetString(bodyMs.ToArray());
+        }
+
+        // ---------- file sharing ----------
+        // Files live in one shared folder the PC user can also open.
+        // Only plain file names inside that folder are ever touched.
+        internal const long MaxFileBytes = 200L * 1024 * 1024; // 200 MB
+
+        internal static string FilesFolder()
+        {
+            string pub = Environment.GetEnvironmentVariable("PUBLIC");
+            if (string.IsNullOrEmpty(pub)) pub = @"C:\Users\Public";
+            return Path.Combine(pub, "LabControlFiles");
+        }
+
+        // Returns a safe plain file name, or "" if the name is not usable.
+        internal static string SafeFileName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            name = name.Trim();
+            if (name.Length == 0 || name.Length > 180) return "";
+            if (name == "." || name == "..") return "";
+            foreach (char ch in name)
+            {
+                if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' ||
+                    ch == '?' || ch == '"' || ch == '<' || ch == '>' ||
+                    ch == '|' || ch < 32)
+                    return "";
+            }
+            if (Path.GetFileName(name) != name) return "";
+            return name;
+        }
+
+        private static string ExtractJsonString(string body, string key)
+        {
+            if (string.IsNullOrEmpty(body)) return "";
+            int i = body.IndexOf("\"" + key + "\"");
+            if (i < 0) return "";
+            int colon = body.IndexOf(':', i);
+            if (colon < 0) return "";
+            int q1 = body.IndexOf('"', colon);
+            if (q1 < 0) return "";
+            StringBuilder sb = new StringBuilder();
+            for (int j = q1 + 1; j < body.Length; j++)
+            {
+                char ch = body[j];
+                if (ch == '\\' && j + 1 < body.Length)
+                {
+                    char e = body[j + 1];
+                    if (e == 'u' && j + 5 < body.Length)
+                    {
+                        int code;
+                        if (int.TryParse(body.Substring(j + 2, 4),
+                                System.Globalization.NumberStyles.HexNumber,
+                                null, out code))
+                        {
+                            sb.Append((char)code);
+                            j += 5;
+                            continue;
+                        }
+                    }
+                    sb.Append(e);
+                    j++;
+                    continue;
+                }
+                if (ch == '"') break;
+                sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        private static string QueryValue(string query, string key)
+        {
+            if (string.IsNullOrEmpty(query)) return "";
+            foreach (string pair in query.Split('&'))
+            {
+                int eq = pair.IndexOf('=');
+                if (eq <= 0) continue;
+                if (pair.Substring(0, eq) == key)
+                    return Uri.UnescapeDataString(pair.Substring(eq + 1));
+            }
+            return "";
+        }
+
+        private void HandleFileRequest(NetworkStream stream, TcpClient client,
+            string path, string query, Dictionary<string, string> headers,
+            byte[] leftover, long contentLength, string body, string remote)
+        {
+            string token;
+            if (path == "/files/upload")
+            {
+                if (!headers.TryGetValue("x-labcontrol-token", out token))
+                    token = "";
+            }
+            else
+            {
+                token = ExtractToken(body);
+            }
+            if (!Crypto.TokenMatches(token, cfg.TokenHash))
+            {
+                Log.Write("Rejected " + path + " from " + remote + " (wrong token)");
+                Thread.Sleep(1000);
+                SendJson(stream, 401, false, "টোকেন ভুল। মোবাইলে সঠিক টোকেন দিন।");
+                return;
+            }
+
+            string folder = FilesFolder();
+            try { Directory.CreateDirectory(folder); } catch { }
+
+            if (path == "/files/list")
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.Append("{\"ok\":true,\"pc\":\"")
+                  .Append(JsonEscape(Environment.MachineName))
+                  .Append("\",\"folder\":\"").Append(JsonEscape(folder))
+                  .Append("\",\"files\":[");
+                try
+                {
+                    string[] files = Directory.GetFiles(folder);
+                    Array.Sort(files, delegate(string a, string b)
+                    {
+                        return File.GetLastWriteTime(b).CompareTo(
+                            File.GetLastWriteTime(a));
+                    });
+                    bool firstFile = true;
+                    foreach (string f in files)
+                    {
+                        FileInfo fi = new FileInfo(f);
+                        if (!firstFile) sb.Append(",");
+                        firstFile = false;
+                        sb.Append("{\"name\":\"").Append(JsonEscape(fi.Name))
+                          .Append("\",\"size\":").Append(fi.Length)
+                          .Append(",\"modified\":")
+                          .Append((long)(fi.LastWriteTimeUtc -
+                              new DateTime(1970, 1, 1, 0, 0, 0,
+                                  DateTimeKind.Utc)).TotalMilliseconds)
+                          .Append("}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Write("File list failed: " + ex.Message);
+                }
+                sb.Append("]}");
+                Send(stream, 200, "application/json; charset=utf-8", sb.ToString());
+                return;
+            }
+
+            if (path == "/files/upload")
+            {
+                string name = SafeFileName(QueryValue(query, "name"));
+                if (name.Length == 0)
+                {
+                    SendJson(stream, 400, false, "ফাইলের নাম ঠিক নয়।");
+                    return;
+                }
+                if (contentLength < 0 || contentLength > MaxFileBytes)
+                {
+                    SendJson(stream, 400, false,
+                        "ফাইলটি অনেক বড়। সর্বোচ্চ ২০০ MB পাঠানো যায়।");
+                    return;
+                }
+                client.ReceiveTimeout = 120000;
+                client.SendTimeout = 120000;
+                string tmp = Path.Combine(folder, name + ".part-" +
+                    Guid.NewGuid().ToString("N"));
+                long written = 0;
+                try
+                {
+                    using (FileStream fs = new FileStream(tmp, FileMode.Create,
+                            FileAccess.Write, FileShare.None))
+                    {
+                        if (leftover.Length > 0)
+                        {
+                            int take = (int)Math.Min(leftover.Length, contentLength);
+                            fs.Write(leftover, 0, take);
+                            written += take;
+                        }
+                        byte[] buf = new byte[65536];
+                        while (written < contentLength)
+                        {
+                            int n = stream.Read(buf, 0, (int)Math.Min(
+                                buf.Length, contentLength - written));
+                            if (n <= 0) break;
+                            fs.Write(buf, 0, n);
+                            written += n;
+                        }
+                    }
+                    if (written != contentLength)
+                    {
+                        try { File.Delete(tmp); } catch { }
+                        SendJson(stream, 400, false,
+                            "ফাইল পুরোপুরি পৌঁছায়নি, আবার চেষ্টা করুন।");
+                        return;
+                    }
+                    string dest = Path.Combine(folder, name);
+                    if (File.Exists(dest)) File.Delete(dest);
+                    File.Move(tmp, dest);
+                    Log.Write("File received from " + remote + ": " + name +
+                        " (" + written + " bytes)");
+                    SendJson(stream, 200, true, "ফাইল পৌঁছেছে: " + name);
+                }
+                catch (Exception ex)
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                    Log.Write("File upload failed: " + ex.Message);
+                    SendJson(stream, 500, false, "ফাইল রাখা যায়নি: " + ex.Message);
+                }
+                return;
+            }
+
+            string fileName = SafeFileName(ExtractJsonString(body, "name"));
+            if (fileName.Length == 0)
+            {
+                SendJson(stream, 400, false, "ফাইলের নাম ঠিক নয়।");
+                return;
+            }
+            string full = Path.Combine(folder, fileName);
+
+            if (path == "/files/delete")
+            {
+                try
+                {
+                    if (!File.Exists(full))
+                    {
+                        SendJson(stream, 404, false, "ফাইলটি পাওয়া যায়নি।");
+                        return;
+                    }
+                    File.Delete(full);
+                    Log.Write("File deleted from " + remote + ": " + fileName);
+                    SendJson(stream, 200, true, "ফাইল মোছা হয়েছে: " + fileName);
+                }
+                catch (Exception ex)
+                {
+                    SendJson(stream, 500, false, "ফাইল মোছা যায়নি: " + ex.Message);
+                }
+                return;
+            }
+
+            // /files/download
+            if (!File.Exists(full))
+            {
+                SendJson(stream, 404, false, "ফাইলটি পাওয়া যায়নি।");
+                return;
+            }
+            client.ReceiveTimeout = 120000;
+            client.SendTimeout = 120000;
+            try
+            {
+                FileInfo fi = new FileInfo(full);
+                string head = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/octet-stream\r\n" +
+                    "Content-Length: " + fi.Length + "\r\n" +
+                    "Cache-Control: no-store\r\n" +
+                    "Connection: close\r\n\r\n";
+                byte[] headBytes = Encoding.ASCII.GetBytes(head);
+                stream.Write(headBytes, 0, headBytes.Length);
+                using (FileStream fs = new FileStream(full, FileMode.Open,
+                        FileAccess.Read, FileShare.ReadWrite))
+                {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+                        stream.Write(buf, 0, n);
+                }
+                stream.Flush();
+                Log.Write("File sent to " + remote + ": " + fileName +
+                    " (" + fi.Length + " bytes)");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("File download failed: " + ex.Message);
+            }
+        }
+
+        private static bool IsFilePath(string p)
+        {
+            return p == "/files/list" || p == "/files/upload" ||
+                   p == "/files/download" || p == "/files/delete";
         }
 
         private static int IndexOfHeaderEnd(byte[] data)
@@ -1560,6 +1874,18 @@ namespace LabControl
             // JSON escaping
             if (AgentServer.JsonEscape("a\"b\\c") != "a\\\"b\\\\c")
                 failures.Add("json escape");
+
+            // File name safety (no folder escape)
+            if (AgentServer.SafeFileName("class.pdf") != "class.pdf")
+                failures.Add("safe name ok");
+            if (AgentServer.SafeFileName("..\\secret.txt") != "")
+                failures.Add("safe name traversal");
+            if (AgentServer.SafeFileName("../secret.txt") != "")
+                failures.Add("safe name slash");
+            if (AgentServer.SafeFileName("..") != "")
+                failures.Add("safe name dotdot");
+            if (AgentServer.SafeFileName("") != "")
+                failures.Add("safe name empty");
 
             if (failures.Count == 0)
             {
