@@ -71,11 +71,6 @@ if exist "%CFG%" (
 rem Allow the service/helper to show the sign-in screen (Ctrl+Alt+Del / SAS).
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v SoftwareSASGeneration /t REG_DWORD /d 3 /f >nul
 
-rem The password reveal (eye) button stays available for manual typing.
-rem An earlier version hid it; remove that setting if it is still present
-rem so re-running this installer restores the button.
-reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\CredUI" /v DisablePasswordReveal /f >nul 2>&1
-
 rem Firewall: allow TCP 8765 only from the local subnet.
 netsh advfirewall firewall delete rule name="LabControl" >nul 2>&1
 netsh advfirewall firewall add rule name="Lab Control" dir=in action=allow protocol=TCP localport=8765 remoteip=localsubnet profile=any >nul
