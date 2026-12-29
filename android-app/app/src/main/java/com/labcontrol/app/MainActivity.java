@@ -286,6 +286,15 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    // Keep a button label on one line: shrink the text (never wrap) when
+    // the button is too narrow, e.g. "Shut down all" in the 3-button row.
+    void fitOneLine(Button b) {
+        b.setSingleLine(true);
+        b.setPadding(dp(4), 0, dp(4), 0);
+        b.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1,
+                android.util.TypedValue.COMPLEX_UNIT_SP);
+    }
+
     Button filledButton(String label, int iconRes) {
         Button b = baseButton(label, ACCENT, ACCENT_SOFT, false);
         b.setTypeface(Typeface.DEFAULT_BOLD);
@@ -552,6 +561,9 @@ public class MainActivity extends Activity {
         allOff.setTypeface(Typeface.DEFAULT_BOLD);
         setIconLabel(allOff, t("সব বন্ধ", "Shut down all"), R.drawable.ic_power, BAD, 18);
         allOff.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { bulkClick("shutdown"); } });
+        fitOneLine(allUnlock);
+        fitOneLine(allLock);
+        fitOneLine(allOff);
         row1.addView(allUnlock, lp(0, ROW, 1));
         row1.addView(gap(8), lp(dp(8), 1, 0));
         row1.addView(allLock, lp(0, ROW, 1));
@@ -3069,31 +3081,33 @@ public class MainActivity extends Activity {
             for (int i = arr.length() - 1; i >= 0 && shown < 60; i--, shown++) {
                 JSONObject o = arr.getJSONObject(i);
                 boolean ok = o.optBoolean("ok");
+                // Two rows so nothing is cut off: full PC name on the
+                // first row, action + date/time + badge on the second.
                 LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(8), dp(8), dp(8), dp(8));
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(dp(10), dp(8), dp(10), dp(8));
                 row.setBackground(rounded(NEUTRAL_SOFT, 12));
                 LinearLayout.LayoutParams rp = lpTop(-1, -2, 0, shown == 0 ? 0 : 5);
                 row.setLayoutParams(rp);
 
                 TextView name = text(o.optString("pc"), 13, INK, true);
-                name.setSingleLine(true);
-                name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                row.addView(name, lp(0, -2, 1));
+                row.addView(name, lp(-1, -2, 0));
+
+                LinearLayout second = new LinearLayout(this);
+                second.setOrientation(LinearLayout.HORIZONTAL);
+                second.setGravity(Gravity.CENTER_VERTICAL);
                 TextView when = text(historyActionText(o.optString("a")) + "  •  "
                         + fmt.format(new Date(o.optLong("t"))), 12, MUTED, false);
-                when.setSingleLine(true);
-                LinearLayout.LayoutParams wp = lp(-2, -2, 0);
-                wp.leftMargin = dp(6);
-                row.addView(when, wp);
+                second.addView(when, lp(0, -2, 1));
 
                 TextView pill = text(ok ? t("সফল", "Success") : t("ব্যর্থ", "Failed"), 11, ok ? OK : BAD, true);
+                pill.setSingleLine(true);
                 pill.setPadding(dp(6), dp(2), dp(6), dp(2));
                 pill.setBackground(rounded(ok ? OK_SOFT : BAD_SOFT, 10));
                 LinearLayout.LayoutParams pp = lp(-2, -2, 0);
                 pp.leftMargin = dp(6);
-                row.addView(pill, pp);
+                second.addView(pill, pp);
+                row.addView(second, lpTop(-1, -2, 0, 3));
                 list.addView(row);
             }
         } catch (Exception ignored) {}
@@ -3126,30 +3140,30 @@ public class MainActivity extends Activity {
             String[] r = results.get(i);
             boolean ok = r[1].equals(t("সফল", "Success"));
             boolean cancelled = r[1].equals(t("বাতিল", "Cancel"));
+            // Same two-row card as history: full PC name first, then
+            // detail + badge, so the name is never cut off.
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.VERTICAL);
-            row.setPadding(dp(8), dp(8), dp(8), dp(8));
+            row.setPadding(dp(10), dp(8), dp(10), dp(8));
             row.setBackground(rounded(NEUTRAL_SOFT, 12));
             row.setLayoutParams(lpTop(-1, -2, 0, i == 0 ? 0 : 5));
 
-            LinearLayout top = new LinearLayout(this);
-            top.setOrientation(LinearLayout.HORIZONTAL);
-            top.setGravity(Gravity.CENTER_VERTICAL);
             TextView name = text(r[0], 13, INK, true);
-            name.setSingleLine(true);
-            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            top.addView(name, lp(0, -2, 1));
+            row.addView(name, lp(-1, -2, 0));
+
+            LinearLayout second = new LinearLayout(this);
+            second.setOrientation(LinearLayout.HORIZONTAL);
+            second.setGravity(Gravity.CENTER_VERTICAL);
+            String detail = (r[2] == null) ? "" : r[2];
+            second.addView(text(detail, 12, MUTED, false), lp(0, -2, 1));
             TextView pill = text(r[1], 11, ok ? OK : (cancelled ? MUTED : BAD), true);
+            pill.setSingleLine(true);
             pill.setPadding(dp(6), dp(2), dp(6), dp(2));
             pill.setBackground(ripple(rounded(ok ? OK_SOFT : (cancelled ? SURFACE : BAD_SOFT), 10)));
             LinearLayout.LayoutParams pp = lp(-2, -2, 0);
             pp.leftMargin = dp(6);
-            top.addView(pill, pp);
-            row.addView(top);
-
-            if (r[2] != null && r[2].length() > 0) {
-                row.addView(text(r[2], 12, MUTED, false), lpTop(-1, -2, 0, 3));
-            }
+            second.addView(pill, pp);
+            row.addView(second, lpTop(-1, -2, 0, 3));
             list.addView(row);
         }
         new TrackedBuilder(this)
