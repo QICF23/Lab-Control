@@ -228,7 +228,7 @@ namespace LabControl
                 remote = ((IPEndPoint)client.Client.RemoteEndPoint).Address.ToString();
                 client.ReceiveTimeout = 8000;
                 client.SendTimeout = 8000;
-                using (NetworkStream stream = client.GetStream())
+                NetworkStream stream = client.GetStream();
                 {
                     string method, path, query, body;
                     Dictionary<string, string> headers;
@@ -245,9 +245,16 @@ namespace LabControl
                     // response before sending the body. Without this reply
                     // both sides wait and the upload times out.
                     string expect;
-                    if (headers.TryGetValue("expect", out expect) &&
-                        expect.IndexOf("100-continue",
-                            StringComparison.OrdinalIgnoreCase) >= 0)
+                    bool wantsContinue = headers.TryGetValue("expect",
+                        out expect) && expect.IndexOf("100-continue",
+                            StringComparison.OrdinalIgnoreCase) >= 0;
+                    // For uploads the interim reply is sent only after
+                    // token/name/size validation (in HandleFileRequest).
+                    // Sending it first and then rejecting made the phone
+                    // start streaming the body into a closing socket,
+                    // which it reported as "connection reset" instead of
+                    // the real error.
+                    if (wantsContinue && path != "/files/upload")
                     {
                         byte[] cont = Encoding.ASCII.GetBytes(
                             "HTTP/1.1 100 Continue\r\n\r\n");
@@ -257,6 +264,7 @@ namespace LabControl
                     body = "";
                     if (path != "/files/upload")
                     {
+                        if (contentLength < 0) contentLength = 0;
                         if (IsChunked(headers))
                         {
                             body = ReadChunkedBody(stream, leftover, 65536);
@@ -348,7 +356,8 @@ namespace LabControl
                     if (method == "POST" && IsFilePath(path))
                     {
                         HandleFileRequest(stream, client, path, query, headers,
-                            leftover, contentLength, body, remote);
+                            leftover, contentLength, body, remote,
+                            wantsContinue);
                         return;
                     }
 
@@ -361,6 +370,31 @@ namespace LabControl
             }
             finally
             {
+                // Close gracefully: signal end of our response, then drain
+                // anything the client is still sending (e.g. an upload
+                // body after an early rejection). Closing a socket with
+                // unread received data makes Windows send a RST, which
+                // can destroy the response and looks like a connection
+                // reset on the phone.
+                try
+                {
+                    client.Client.Shutdown(SocketShutdown.Send);
+                    client.ReceiveTimeout = 800;
+                    NetworkStream ns = client.GetStream();
+                    byte[] drain = new byte[65536];
+                    DateTime until = DateTime.UtcNow.AddSeconds(10);
+                    long drained = 0;
+                    while (DateTime.UtcNow < until &&
+                           drained < MaxFileBytes + 1048576)
+                    {
+                        int n;
+                        try { n = ns.Read(drain, 0, drain.Length); }
+                        catch { break; }
+                        if (n <= 0) break;
+                        drained += n;
+                    }
+                }
+                catch { }
                 try { client.Close(); } catch { }
             }
         }
@@ -392,7 +426,7 @@ namespace LabControl
         {
             method = ""; path = ""; query = "";
             headers = new Dictionary<string, string>();
-            leftover = new byte[0]; contentLength = 0;
+            leftover = new byte[0]; contentLength = -1;
             MemoryStream ms = new MemoryStream();
             byte[] buf = new byte[4096];
             int headerEnd = -1;
@@ -578,6 +612,85 @@ namespace LabControl
             return name;
         }
 
+        // Turns an uploaded file name into a usable plain name instead of
+        // rejecting it: drops any folder part, replaces characters
+        // Windows forbids, trims trailing dots/spaces, avoids reserved
+        // device names and truncates very long names (keeping the
+        // extension). Returns "" only when nothing usable remains.
+        internal static string SanitizeFileName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            int slash = Math.Max(name.LastIndexOf('/'),
+                name.LastIndexOf('\\'));
+            if (slash >= 0) name = name.Substring(slash + 1);
+            StringBuilder sb = new StringBuilder();
+            foreach (char ch in name.Trim())
+            {
+                if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' ||
+                    ch == '?' || ch == '"' || ch == '<' || ch == '>' ||
+                    ch == '|' || ch < 32)
+                    sb.Append('_');
+                else
+                    sb.Append(ch);
+            }
+            name = sb.ToString().Trim().TrimEnd('.', ' ');
+            if (name.Length == 0 || name == "." || name == "..") return "";
+            string stem = name;
+            int dot = name.LastIndexOf('.');
+            if (dot > 0) stem = name.Substring(0, dot);
+            string upper = stem.ToUpperInvariant();
+            if (upper == "CON" || upper == "PRN" || upper == "AUX" ||
+                upper == "NUL" ||
+                (upper.Length == 4 &&
+                 (upper.StartsWith("COM") || upper.StartsWith("LPT")) &&
+                 upper[3] >= '1' && upper[3] <= '9'))
+                name = "_" + name;
+            if (name.Length > 180)
+            {
+                string ext = "";
+                int d = name.LastIndexOf('.');
+                if (d > 0 && name.Length - d <= 21) ext = name.Substring(d);
+                name = name.Substring(0, 180 - ext.Length)
+                           .TrimEnd('.', ' ') + ext;
+            }
+            return SafeFileName(name);
+        }
+
+        // Validates a relative path inside the shared folder ("" = the
+        // folder itself). Segments must be plain names; the resolved
+        // full path must stay inside the shared folder.
+        internal static bool SafeRelativePath(string rel, out string full,
+            out string cleanRel)
+        {
+            full = ""; cleanRel = "";
+            string folder = FilesFolder();
+            if (string.IsNullOrEmpty(rel) || rel == "/")
+            {
+                full = folder;
+                return true;
+            }
+            string[] parts = rel.Replace('\\', '/')
+                .Split(new char[] { '/' },
+                    StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0 || parts.Length > 12) return false;
+            string cur = folder;
+            foreach (string part in parts)
+            {
+                if (SafeFileName(part) != part) return false;
+                cur = Path.Combine(cur, part);
+            }
+            string rootFull = Path.GetFullPath(folder);
+            string fullPath = Path.GetFullPath(cur);
+            if (!fullPath.Equals(rootFull,
+                    StringComparison.OrdinalIgnoreCase) &&
+                !fullPath.StartsWith(rootFull + Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase))
+                return false;
+            full = fullPath;
+            cleanRel = string.Join("/", parts);
+            return true;
+        }
+
         private static string ExtractJsonString(string body, string key)
         {
             if (string.IsNullOrEmpty(body)) return "";
@@ -624,14 +737,22 @@ namespace LabControl
                 int eq = pair.IndexOf('=');
                 if (eq <= 0) continue;
                 if (pair.Substring(0, eq) == key)
-                    return Uri.UnescapeDataString(pair.Substring(eq + 1));
+                {
+                    try
+                    {
+                        return Uri.UnescapeDataString(
+                            pair.Substring(eq + 1).Replace("+", " "));
+                    }
+                    catch { return ""; }
+                }
             }
             return "";
         }
 
         private void HandleFileRequest(NetworkStream stream, TcpClient client,
             string path, string query, Dictionary<string, string> headers,
-            byte[] leftover, long contentLength, string body, string remote)
+            byte[] leftover, long contentLength, string body, string remote,
+            bool wantsContinue)
         {
             string token;
             if (path == "/files/upload")
@@ -656,33 +777,91 @@ namespace LabControl
 
             if (path == "/files/list")
             {
+                string rel = ExtractJsonString(body, "path");
+                string dirFull, cleanRel;
+                if (!SafeRelativePath(rel, out dirFull, out cleanRel) ||
+                    !Directory.Exists(dirFull))
+                {
+                    SendJson(stream, 404, false, "ফোল্ডারটি পাওয়া যায়নি।");
+                    return;
+                }
                 StringBuilder sb = new StringBuilder();
                 sb.Append("{\"ok\":true,\"agent\":\"")
                   .Append(AgentVersion).Append("\",\"pc\":\"")
                   .Append(JsonEscape(Environment.MachineName))
                   .Append("\",\"folder\":\"").Append(JsonEscape(folder))
+                  .Append("\",\"path\":\"").Append(JsonEscape(cleanRel))
                   .Append("\",\"files\":[");
+                bool firstEntry = true;
+                // Folders first (so files the PC user keeps in a
+                // subfolder are reachable), then files, newest first.
                 try
                 {
-                    string[] files = Directory.GetFiles(folder);
+                    string[] dirs = Directory.GetDirectories(dirFull);
+                    Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                    foreach (string d in dirs)
+                    {
+                        try
+                        {
+                            DirectoryInfo di = new DirectoryInfo(d);
+                            if ((di.Attributes & FileAttributes.Hidden) != 0 &&
+                                (di.Attributes & FileAttributes.System) != 0)
+                                continue;
+                            if (!firstEntry) sb.Append(",");
+                            firstEntry = false;
+                            string childRel = cleanRel.Length == 0
+                                ? di.Name : cleanRel + "/" + di.Name;
+                            sb.Append("{\"name\":\"")
+                              .Append(JsonEscape(di.Name))
+                              .Append("\",\"path\":\"")
+                              .Append(JsonEscape(childRel))
+                              .Append("\",\"dir\":true,\"size\":0,\"modified\":")
+                              .Append(EpochMs(di.LastWriteTimeUtc))
+                              .Append("}");
+                        }
+                        catch { }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Write("Folder list failed: " + ex.Message);
+                }
+                try
+                {
+                    string[] files = Directory.GetFiles(dirFull);
                     Array.Sort(files, delegate(string a, string b)
                     {
-                        return File.GetLastWriteTime(b).CompareTo(
-                            File.GetLastWriteTime(a));
+                        try
+                        {
+                            return File.GetLastWriteTime(b).CompareTo(
+                                File.GetLastWriteTime(a));
+                        }
+                        catch { return 0; }
                     });
-                    bool firstFile = true;
                     foreach (string f in files)
                     {
-                        FileInfo fi = new FileInfo(f);
-                        if (!firstFile) sb.Append(",");
-                        firstFile = false;
-                        sb.Append("{\"name\":\"").Append(JsonEscape(fi.Name))
-                          .Append("\",\"size\":").Append(fi.Length)
-                          .Append(",\"modified\":")
-                          .Append((long)(fi.LastWriteTimeUtc -
-                              new DateTime(1970, 1, 1, 0, 0, 0,
-                                  DateTimeKind.Utc)).TotalMilliseconds)
-                          .Append("}");
+                        try
+                        {
+                            FileInfo fi = new FileInfo(f);
+                            // Hide our own in-progress upload temp files.
+                            if (fi.Name.StartsWith(".labcontrol-") &&
+                                fi.Name.EndsWith(".tmp"))
+                                continue;
+                            if (!firstEntry) sb.Append(",");
+                            firstEntry = false;
+                            string childRel = cleanRel.Length == 0
+                                ? fi.Name : cleanRel + "/" + fi.Name;
+                            sb.Append("{\"name\":\"")
+                              .Append(JsonEscape(fi.Name))
+                              .Append("\",\"path\":\"")
+                              .Append(JsonEscape(childRel))
+                              .Append("\",\"dir\":false,\"size\":")
+                              .Append(fi.Length)
+                              .Append(",\"modified\":")
+                              .Append(EpochMs(fi.LastWriteTimeUtc))
+                              .Append("}");
+                        }
+                        catch { }
                     }
                 }
                 catch (Exception ex)
@@ -696,47 +875,70 @@ namespace LabControl
 
             if (path == "/files/upload")
             {
-                string name = SafeFileName(QueryValue(query, "name"));
+                // Validate everything before telling the phone to send
+                // the body (100 Continue). Rejecting after that made
+                // the phone stream into a closing socket and report a
+                // connection reset instead of the real error.
+                string name = SanitizeFileName(QueryValue(query, "name"));
                 if (name.Length == 0)
                 {
                     SendJson(stream, 400, false, "ফাইলের নাম ঠিক নয়।");
                     return;
                 }
+                string dirFull, cleanRel;
+                if (!SafeRelativePath(QueryValue(query, "dir"),
+                        out dirFull, out cleanRel) ||
+                    !Directory.Exists(dirFull))
+                {
+                    SendJson(stream, 404, false, "ফোল্ডারটি পাওয়া যায়নি।");
+                    return;
+                }
                 bool chunked = IsChunked(headers);
-                if (!chunked && (contentLength < 0 ||
-                        contentLength > MaxFileBytes))
+                if (!chunked && contentLength < 0)
+                {
+                    SendJson(stream, 400, false,
+                        "ফাইল পাঠানোর অনুরোধ ঠিক নয়। আবার চেষ্টা করুন।");
+                    return;
+                }
+                if (!chunked && contentLength > MaxFileBytes)
                 {
                     SendJson(stream, 400, false,
                         "ফাইলটি অনেক বড়। সর্বোচ্চ ২০০ MB পাঠানো যায়।");
                     return;
                 }
+                string dest = Path.Combine(dirFull, name);
+                if (Directory.Exists(dest))
+                {
+                    SendJson(stream, 400, false,
+                        "একই নামে একটি ফোল্ডার আছে, ফাইল রাখা যায়নি।");
+                    return;
+                }
                 client.ReceiveTimeout = 120000;
                 client.SendTimeout = 120000;
-                Log.Write("File upload started from " + remote + ": " + name +
+                if (wantsContinue)
+                {
+                    byte[] cont = Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 100 Continue\r\n\r\n");
+                    stream.Write(cont, 0, cont.Length);
+                    stream.Flush();
+                }
+                Log.Write("File upload started from " + remote + ": " +
+                    (cleanRel.Length == 0 ? name : cleanRel + "/" + name) +
                     (chunked ? " (chunked)" :
                         " (" + contentLength + " bytes)"));
-                string tmp = Path.Combine(folder, name + ".part-" +
-                    Guid.NewGuid().ToString("N"));
+                // Short temp name: name + suffix could exceed the
+                // Windows path length limit for long file names.
+                string tmp = Path.Combine(dirFull, ".labcontrol-" +
+                    Guid.NewGuid().ToString("N") + ".tmp");
                 long written = 0;
                 try
                 {
                     using (FileStream fs = new FileStream(tmp, FileMode.Create,
                             FileAccess.Write, FileShare.None))
                     {
-                        if (leftover.Length > 0)
-                        {
-                            int take = (int)Math.Min(leftover.Length, contentLength);
-                            fs.Write(leftover, 0, take);
-                            written += take;
-                        }
                         byte[] buf = new byte[65536];
                         if (chunked)
                         {
-                            // leftover was not written above for chunked:
-                            // it is part of the chunk stream, so rewind.
-                            fs.SetLength(0);
-                            fs.Position = 0;
-                            written = 0;
                             ChunkReader reader =
                                 new ChunkReader(stream, leftover);
                             while (true)
@@ -777,6 +979,13 @@ namespace LabControl
                         }
                         else
                         {
+                            if (leftover.Length > 0)
+                            {
+                                int take = (int)Math.Min(
+                                    leftover.Length, contentLength);
+                                fs.Write(leftover, 0, take);
+                                written += take;
+                            }
                             while (written < contentLength)
                             {
                                 int n = stream.Read(buf, 0, (int)Math.Min(
@@ -794,8 +1003,15 @@ namespace LabControl
                             "ফাইল পুরোপুরি পৌঁছায়নি, আবার চেষ্টা করুন।");
                         return;
                     }
-                    string dest = Path.Combine(folder, name);
-                    if (File.Exists(dest)) File.Delete(dest);
+                    if (File.Exists(dest))
+                    {
+                        try
+                        {
+                            File.SetAttributes(dest, FileAttributes.Normal);
+                        }
+                        catch { }
+                        File.Delete(dest);
+                    }
                     File.Move(tmp, dest);
                     Log.Write("File received from " + remote + ": " + name +
                         " (" + written + " bytes)");
@@ -804,19 +1020,23 @@ namespace LabControl
                 catch (Exception ex)
                 {
                     try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                    Log.Write("File upload failed: " + ex.Message);
-                    SendJson(stream, 500, false, "ফাইল রাখা যায়নি: " + ex.Message);
+                    Log.Write("File upload failed: " + ex);
+                    SendJson(stream, 500, false,
+                        "ফাইল রাখা যায়নি। আবার চেষ্টা করুন।");
                 }
                 return;
             }
 
-            string fileName = SafeFileName(ExtractJsonString(body, "name"));
-            if (fileName.Length == 0)
+            // download / delete: "name" is a relative path inside the
+            // shared folder (subfolders included).
+            string relPath = ExtractJsonString(body, "name");
+            string full, cleanPath;
+            if (!SafeRelativePath(relPath, out full, out cleanPath) ||
+                cleanPath.Length == 0)
             {
                 SendJson(stream, 400, false, "ফাইলের নাম ঠিক নয়।");
                 return;
             }
-            string full = Path.Combine(folder, fileName);
 
             if (path == "/files/delete")
             {
@@ -827,13 +1047,18 @@ namespace LabControl
                         SendJson(stream, 404, false, "ফাইলটি পাওয়া যায়নি।");
                         return;
                     }
+                    try { File.SetAttributes(full, FileAttributes.Normal); }
+                    catch { }
                     File.Delete(full);
-                    Log.Write("File deleted from " + remote + ": " + fileName);
-                    SendJson(stream, 200, true, "ফাইল মোছা হয়েছে: " + fileName);
+                    Log.Write("File deleted from " + remote + ": " + cleanPath);
+                    SendJson(stream, 200, true, "ফাইল মোছা হয়েছে: " +
+                        Path.GetFileName(full));
                 }
                 catch (Exception ex)
                 {
-                    SendJson(stream, 500, false, "ফাইল মোছা যায়নি: " + ex.Message);
+                    Log.Write("File delete failed: " + ex);
+                    SendJson(stream, 500, false,
+                        "ফাইল মোছা যায়নি। আবার চেষ্টা করুন।");
                 }
                 return;
             }
@@ -865,13 +1090,19 @@ namespace LabControl
                         stream.Write(buf, 0, n);
                 }
                 stream.Flush();
-                Log.Write("File sent to " + remote + ": " + fileName +
+                Log.Write("File sent to " + remote + ": " + cleanPath +
                     " (" + fi.Length + " bytes)");
             }
             catch (Exception ex)
             {
                 Log.Write("File download failed: " + ex.Message);
             }
+        }
+
+        private static long EpochMs(DateTime utc)
+        {
+            return (long)(utc - new DateTime(1970, 1, 1, 0, 0, 0,
+                DateTimeKind.Utc)).TotalMilliseconds;
         }
 
         private static bool IsFilePath(string p)
@@ -971,8 +1202,18 @@ namespace LabControl
         internal static string JsonEscape(string s)
         {
             if (s == null) return "";
-            return s.Replace("\\", "\\\\").Replace("\"", "\\\"")
-                    .Replace("\r", "\\r").Replace("\n", "\\n");
+            StringBuilder sb = new StringBuilder();
+            foreach (char ch in s)
+            {
+                if (ch == '"') sb.Append("\\\"");
+                else if (ch == '\\') sb.Append("\\\\");
+                else if (ch == '\r') sb.Append("\\r");
+                else if (ch == '\n') sb.Append("\\n");
+                else if (ch == '\t') sb.Append("\\t");
+                else if (ch < 32) sb.Append("\\u").Append(((int)ch).ToString("x4"));
+                else sb.Append(ch);
+            }
+            return sb.ToString();
         }
 
         private static void Send(NetworkStream stream, int code, string contentType, string text)
@@ -2065,6 +2306,24 @@ namespace LabControl
                 failures.Add("safe name dotdot");
             if (AgentServer.SafeFileName("") != "")
                 failures.Add("safe name empty");
+            if (AgentServer.SanitizeFileName("bad:name?.txt") != "bad_name_.txt")
+                failures.Add("sanitize invalid chars");
+            if (AgentServer.SanitizeFileName("folder/file.txt") != "file.txt")
+                failures.Add("sanitize folder part");
+            string longName = new string('a', 190) + ".txt";
+            string sanitized = AgentServer.SanitizeFileName(longName);
+            if (sanitized.Length != 180 || !sanitized.EndsWith(".txt"))
+                failures.Add("sanitize long name");
+            string fullPath, cleanRel;
+            if (!AgentServer.SafeRelativePath("sub/file.txt",
+                    out fullPath, out cleanRel) || cleanRel != "sub/file.txt")
+                failures.Add("relative path ok");
+            if (AgentServer.SafeRelativePath("../secret.txt",
+                    out fullPath, out cleanRel))
+                failures.Add("relative path traversal");
+            if (AgentServer.SafeRelativePath("sub/../../secret.txt",
+                    out fullPath, out cleanRel))
+                failures.Add("relative path deep traversal");
 
             if (failures.Count == 0)
             {

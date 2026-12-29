@@ -118,6 +118,7 @@ public class MainActivity extends Activity {
     static final int REQ_PICK_FILE = 7001;
     static final long MAX_FILE_BYTES = 200L * 1024 * 1024;
     List<Pc> pendingUploadTargets; // PCs chosen for the next file send
+    String pendingUploadDir = ""; // folder on the PC for the next send
     Runnable pendingUploadDone;  // refresh the file list after an upload
 
     static class Job {
@@ -328,6 +329,11 @@ public class MainActivity extends Activity {
                     int avail = buttons[i].getWidth()
                             - buttons[i].getPaddingLeft()
                             - buttons[i].getPaddingRight() - dp(2);
+                    // Icon + gap spans take room too; not counting them
+                    // left "Set group name" wrapping to two lines.
+                    CharSequence bt = buttons[i].getText();
+                    if (bt != null && bt.toString().indexOf('\uFFFC') >= 0)
+                        avail -= dp(18) + dp(8);
                     if (avail <= 0) continue;
                     p.setTypeface(buttons[i].getTypeface());
                     p.setTextSize(maxSp * scaled);
@@ -336,7 +342,11 @@ public class MainActivity extends Activity {
                         sizeSp = Math.min(sizeSp, maxSp * avail / w);
                 }
                 sizeSp = Math.max(9f, sizeSp);
-                for (Button b : buttons) b.setTextSize(sizeSp);
+                for (Button b : buttons) {
+                    b.setSingleLine(true);
+                    b.setEllipsize(null);
+                    b.setTextSize(sizeSp);
+                }
             }
         });
     }
@@ -2368,6 +2378,37 @@ public class MainActivity extends Activity {
 
     static class RemoteFile {
         String name; long size; long modified;
+        boolean dir; String path; // path is relative to LabControlFiles
+    }
+
+    // Same cleaning the agent applies, done here too so the name shown
+    // on the phone matches the name saved on the PC.
+    static String sanitizeFileName(String name) {
+        if (name == null) return "file";
+        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        if (slash >= 0) name = name.substring(slash + 1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < name.trim().length(); i++) {
+            char ch = name.trim().charAt(i);
+            if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' ||
+                    ch == '?' || ch == '"' || ch == '<' || ch == '>' ||
+                    ch == '|' || ch < 32)
+                sb.append('_');
+            else
+                sb.append(ch);
+        }
+        String clean = sb.toString().trim();
+        while (clean.endsWith(".") || clean.endsWith(" "))
+            clean = clean.substring(0, clean.length() - 1);
+        if (clean.isEmpty() || clean.equals(".") || clean.equals(".."))
+            return "file";
+        if (clean.length() > 180) {
+            String ext = "";
+            int d = clean.lastIndexOf('.');
+            if (d > 0 && clean.length() - d <= 21) ext = clean.substring(d);
+            clean = clean.substring(0, 180 - ext.length()).trim() + ext;
+        }
+        return clean;
     }
 
     interface ProgressCb { void onProgress(long done, long total); }
@@ -2382,6 +2423,11 @@ public class MainActivity extends Activity {
     }
 
     JSONObject fileJsonPost(Pc pc, String path, String name) throws Exception {
+        return fileJsonPost(pc, path, name, null);
+    }
+
+    JSONObject fileJsonPost(Pc pc, String path, String name, String dirPath)
+            throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(
                 "http://" + pc.ip + ":" + PORT + path).openConnection();
         try {
@@ -2393,6 +2439,7 @@ public class MainActivity extends Activity {
             JSONObject body = new JSONObject();
             body.put("token", token());
             if (name != null) body.put("name", name);
+            if (dirPath != null) body.put("path", dirPath);
             byte[] bytes = body.toString().getBytes(Charset.forName("UTF-8"));
             OutputStream os = conn.getOutputStream();
             os.write(bytes);
@@ -2459,9 +2506,10 @@ public class MainActivity extends Activity {
             b.setPadding(dp(4), 0, dp(4), 0);
         }
         final Runnable[] loadRef = new Runnable[1];
+        final String[] currentPath = new String[]{""};
         up.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                pickFileFor(pc, new Runnable() {
+                pickFileFor(pc, currentPath[0], new Runnable() {
                     public void run() { if (loadRef[0] != null) loadRef[0].run(); }
                 });
             }
@@ -2495,7 +2543,8 @@ public class MainActivity extends Activity {
                         final List<RemoteFile> files = new ArrayList<RemoteFile>();
                         String error = null;
                         try {
-                            JSONObject o = fileJsonPost(pc, "/files/list", null);
+                            JSONObject o = fileJsonPost(pc, "/files/list",
+                                    null, currentPath[0]);
                             if (!o.optBoolean("ok", false)) {
                                 error = translateAgentMessage(o.optString("message", ""));
                             } else {
@@ -2507,6 +2556,8 @@ public class MainActivity extends Activity {
                                         rf.name = f.optString("name", "");
                                         rf.size = f.optLong("size", 0);
                                         rf.modified = f.optLong("modified", 0);
+                                        rf.dir = f.optBoolean("dir", false);
+                                        rf.path = f.optString("path", rf.name);
                                         files.add(rf);
                                     }
                                 }
@@ -2530,6 +2581,35 @@ public class MainActivity extends Activity {
                                         : files.size() + t("টি ফাইল", " file(s)"));
                                 SimpleDateFormat fmt = new SimpleDateFormat(
                                         "dd/MM/yyyy  HH:mm", Locale.US);
+                                if (!currentPath[0].isEmpty()) {
+                                    status.setText(currentPath[0] + "  •  "
+                                            + status.getText());
+                                    LinearLayout back = new LinearLayout(
+                                            MainActivity.this);
+                                    back.setOrientation(LinearLayout.HORIZONTAL);
+                                    back.setGravity(Gravity.CENTER_VERTICAL);
+                                    back.setPadding(dp(10), dp(10), dp(6), dp(10));
+                                    back.setBackground(ripple(rounded(
+                                            NEUTRAL_SOFT, 12)));
+                                    back.setLayoutParams(lpTop(-1, -2, 0, 0));
+                                    back.addView(text(t("← উপরের ফোল্ডারে যান",
+                                            "← Go to the folder above"),
+                                            13, ACCENT, true), lp(0, -2, 1));
+                                    back.setOnClickListener(
+                                            new View.OnClickListener() {
+                                        public void onClick(View v) {
+                                            int sl = currentPath[0]
+                                                    .lastIndexOf('/');
+                                            currentPath[0] = sl >= 0
+                                                    ? currentPath[0]
+                                                        .substring(0, sl)
+                                                    : "";
+                                            if (loadRef[0] != null)
+                                                loadRef[0].run();
+                                        }
+                                    });
+                                    list.addView(back);
+                                }
                                 for (int i = 0; i < files.size(); i++) {
                                     final RemoteFile rf = files.get(i);
                                     LinearLayout row = new LinearLayout(MainActivity.this);
@@ -2538,13 +2618,34 @@ public class MainActivity extends Activity {
                                     row.setPadding(dp(10), dp(8), dp(6), dp(8));
                                     row.setBackground(ripple(rounded(NEUTRAL_SOFT, 12)));
                                     row.setLayoutParams(lpTop(-1, -2, 0, i == 0 ? 0 : 5));
+                                    if (rf.dir) {
+                                        ImageView fic = new ImageView(
+                                                MainActivity.this);
+                                        fic.setImageDrawable(icon(
+                                                R.drawable.ic_folder, ACCENT, 22));
+                                        row.addView(fic, lp(dp(30), dp(30), 0));
+                                    }
                                     LinearLayout texts = new LinearLayout(MainActivity.this);
                                     texts.setOrientation(LinearLayout.VERTICAL);
                                     texts.addView(text(rf.name, 13, INK, true), lp(-1, -2, 0));
-                                    texts.addView(text(formatSize(rf.size) + "  •  "
+                                    texts.addView(text((rf.dir
+                                            ? t("ফোল্ডার", "Folder")
+                                            : formatSize(rf.size)) + "  •  "
                                             + fmt.format(new Date(rf.modified)),
                                             12, MUTED, false), lpTop(-1, -2, 0, 2));
                                     row.addView(texts, lp(0, -2, 1));
+                                    if (rf.dir) {
+                                        row.setOnClickListener(
+                                                new View.OnClickListener() {
+                                            public void onClick(View v) {
+                                                currentPath[0] = rf.path;
+                                                if (loadRef[0] != null)
+                                                    loadRef[0].run();
+                                            }
+                                        });
+                                        list.addView(row);
+                                        continue;
+                                    }
                                     ImageButton dl = iconButton(R.drawable.ic_download,
                                             t("ফোনে আনুন", "Bring to phone"));
                                     dl.setOnClickListener(new View.OnClickListener() {
@@ -2594,7 +2695,7 @@ public class MainActivity extends Activity {
                 boolean ok = false;
                 String msg;
                 try {
-                    JSONObject o = fileJsonPost(pc, "/files/delete", rf.name);
+                    JSONObject o = fileJsonPost(pc, "/files/delete", rf.path);
                     ok = o.optBoolean("ok", false);
                     msg = translateAgentMessage(o.optString("message", ""));
                 } catch (Exception e) {
@@ -2631,7 +2732,7 @@ public class MainActivity extends Activity {
                     conn.setRequestProperty("Content-Type", "application/json");
                     JSONObject body = new JSONObject();
                     body.put("token", token());
-                    body.put("name", rf.name);
+                    body.put("name", rf.path);
                     OutputStream os = conn.getOutputStream();
                     os.write(body.toString().getBytes(Charset.forName("UTF-8")));
                     os.close();
@@ -2679,10 +2780,11 @@ public class MainActivity extends Activity {
                     ok = true;
                     msg = t("ডাউনলোড হয়েছে: Downloads/", "Downloaded: Downloads/") + rf.name;
                 } catch (Exception e) {
-                    msg = e.getMessage() == null || e.getMessage().isEmpty()
+                    String m = e.getMessage();
+                    msg = m == null || m.isEmpty() || m.length() > 120
                             ? t("ফাইল আনা যায়নি, পিসি চালু আছে কি না দেখুন",
                                 "Could not bring the file; check the PC is on")
-                            : e.getMessage();
+                            : m;
                 } finally {
                     if (conn != null) conn.disconnect();
                 }
@@ -2723,14 +2825,14 @@ public class MainActivity extends Activity {
         return new java.io.FileOutputStream(new java.io.File(dir, name));
     }
 
-    void pickFileFor(Pc pc, Runnable onDone) {
+    void pickFileFor(Pc pc, String dir, Runnable onDone) {
         List<Pc> one = new ArrayList<Pc>();
         if (pc != null) one.add(pc);
-        pickFileForTargets(one, onDone);
+        pickFileForTargets(one, dir, onDone);
     }
 
     // Send one chosen file to exactly these PCs (bulk select uses this).
-    void pickFileForTargets(List<Pc> targets, Runnable onDone) {
+    void pickFileForTargets(List<Pc> targets, String dir, Runnable onDone) {
         if (token().isEmpty()) {
             toast(t("আগে গোপন টোকেন দিন", "Enter the secret token first"));
             return;
@@ -2740,6 +2842,7 @@ public class MainActivity extends Activity {
             return;
         }
         pendingUploadTargets = new ArrayList<Pc>(targets);
+        pendingUploadDir = dir == null ? "" : dir;
         pendingUploadDone = onDone;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -2780,13 +2883,15 @@ public class MainActivity extends Activity {
                 ? new ArrayList<Pc>()
                 : new ArrayList<Pc>(pendingUploadTargets);
         final Runnable onDone = pendingUploadDone;
+        final String dir = pendingUploadDir == null ? "" : pendingUploadDir;
         pendingUploadTargets = null;
+        pendingUploadDir = "";
         pendingUploadDone = null;
-        uploadToPcs(targets, uri, name, onDone);
+        uploadToPcs(targets, uri, sanitizeFileName(name), dir, onDone);
     }
 
     void uploadToPcs(final List<Pc> targets, final android.net.Uri uri,
-            final String name, final Runnable onDone) {
+            final String name, final String dir, final Runnable onDone) {
         LinearLayout box = dialogBox();
         final TextView status = text(t("প্রস্তুত করা হচ্ছে...", "Preparing..."),
                 14, INK, false);
@@ -2851,7 +2956,7 @@ public class MainActivity extends Activity {
                                 bar.setProgress(0);
                             }
                         });
-                        String result = uploadOne(pc, tmp, name, size,
+                        String result = uploadOne(pc, tmp, name, size, dir,
                                 new ProgressCb() {
                                     public void onProgress(final long done,
                                             final long total) {
@@ -2896,13 +3001,16 @@ public class MainActivity extends Activity {
 
     // Returns null on success, otherwise a readable failure message.
     String uploadOne(Pc pc, java.io.File tmp, String name, long size,
-            ProgressCb cb) {
+            String dir, ProgressCb cb) {
         HttpURLConnection conn = null;
         try {
             String enc = java.net.URLEncoder.encode(name, "UTF-8")
                     .replace("+", "%20");
+            String encDir = java.net.URLEncoder.encode(
+                    dir == null ? "" : dir, "UTF-8").replace("+", "%20");
             conn = (HttpURLConnection) new URL("http://" + pc.ip + ":" + PORT
-                    + "/files/upload?name=" + enc).openConnection();
+                    + "/files/upload?name=" + enc + "&dir=" + encDir)
+                    .openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(120000);
@@ -2952,10 +3060,12 @@ public class MainActivity extends Activity {
         } catch (java.net.ConnectException e) {
             return t("পিসিতে সংযোগ করা যায়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন।",
                     "Could not connect to the PC. Check it is on and on the same Wi-Fi.");
+        } catch (java.net.SocketException e) {
+            return t("সংযোগ ছিন্ন হয়ে গেছে। আবার চেষ্টা করুন; বারবার হলে পিসিতে নতুন install.bat চালান।",
+                    "The connection was lost. Try again; if it keeps happening, run the new install.bat on the PC.");
         } catch (Exception e) {
-            String detail = e.getMessage();
-            return t("ফাইল পাঠানো যায়নি", "Could not send the file")
-                    + (detail == null || detail.isEmpty() ? "" : ": " + detail);
+            return t("ফাইল পাঠানো যায়নি। আবার চেষ্টা করুন।",
+                    "Could not send the file. Please try again.");
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -4122,7 +4232,7 @@ public class MainActivity extends Activity {
                     toast(t("কোনো পিসি নির্বাচন করা হয়নি", "No PC selected"));
                     return;
                 }
-                pickFileForTargets(new ArrayList<Pc>(selected), null);
+                pickFileForTargets(new ArrayList<Pc>(selected), "", null);
             }
         });
         Button groupBtn = neutralButton(t("গ্রুপের নাম দিন", "Set group name"), R.drawable.ic_edit);
