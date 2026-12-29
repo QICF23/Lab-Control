@@ -180,6 +180,8 @@ namespace LabControl
 
     internal class AgentServer
     {
+        internal const string AgentVersion = "5.24";
+
         private readonly Config cfg;
         private TcpListener listener;
         private Thread thread;
@@ -238,15 +240,41 @@ namespace LabControl
                         Send(stream, 400, "text/plain; charset=utf-8", "Bad request");
                         return;
                     }
+                    // Android HttpURLConnection in streaming mode sends
+                    // "Expect: 100-continue" and waits for the interim
+                    // response before sending the body. Without this reply
+                    // both sides wait and the upload times out.
+                    string expect;
+                    if (headers.TryGetValue("expect", out expect) &&
+                        expect.IndexOf("100-continue",
+                            StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        byte[] cont = Encoding.ASCII.GetBytes(
+                            "HTTP/1.1 100 Continue\r\n\r\n");
+                        stream.Write(cont, 0, cont.Length);
+                        stream.Flush();
+                    }
                     body = "";
                     if (path != "/files/upload")
                     {
-                        if (contentLength < 0 || contentLength > 65536)
+                        if (IsChunked(headers))
                         {
-                            Send(stream, 400, "text/plain; charset=utf-8", "Bad request");
-                            return;
+                            body = ReadChunkedBody(stream, leftover, 65536);
+                            if (body == null)
+                            {
+                                Send(stream, 400, "text/plain; charset=utf-8", "Bad request");
+                                return;
+                            }
                         }
-                        body = ReadBody(stream, leftover, (int)contentLength);
+                        else
+                        {
+                            if (contentLength < 0 || contentLength > 65536)
+                            {
+                                Send(stream, 400, "text/plain; charset=utf-8", "Bad request");
+                                return;
+                            }
+                            body = ReadBody(stream, leftover, (int)contentLength);
+                        }
                     }
 
                     if (method == "OPTIONS")
@@ -424,6 +452,102 @@ namespace LabControl
             return Encoding.UTF8.GetString(bodyMs.ToArray());
         }
 
+        private static bool IsChunked(Dictionary<string, string> headers)
+        {
+            string te;
+            return headers.TryGetValue("transfer-encoding", out te) &&
+                te.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // Buffered reader over the leftover bytes + socket, for chunked
+        // transfer decoding (line-based chunk sizes, then raw bytes).
+        private class ChunkReader
+        {
+            private readonly NetworkStream stream;
+            private readonly byte[] first;
+            private int pos;
+            public ChunkReader(NetworkStream stream, byte[] leftover)
+            {
+                this.stream = stream;
+                this.first = leftover ?? new byte[0];
+            }
+            public int Read(byte[] buf, int offset, int count)
+            {
+                if (pos < first.Length)
+                {
+                    int n = Math.Min(count, first.Length - pos);
+                    Array.Copy(first, pos, buf, offset, n);
+                    pos += n;
+                    return n;
+                }
+                return stream.Read(buf, offset, count);
+            }
+            public string ReadLine()
+            {
+                StringBuilder sb = new StringBuilder();
+                byte[] one = new byte[1];
+                while (true)
+                {
+                    int n = Read(one, 0, 1);
+                    if (n <= 0) return sb.Length == 0 ? null : sb.ToString();
+                    if (one[0] == 10) break;
+                    if (one[0] != 13) sb.Append((char)one[0]);
+                    if (sb.Length > 8192) return null;
+                }
+                return sb.ToString();
+            }
+            public bool ReadExact(byte[] buf, int count)
+            {
+                int done = 0;
+                while (done < count)
+                {
+                    int n = Read(buf, done, count - done);
+                    if (n <= 0) return false;
+                    done += n;
+                }
+                return true;
+            }
+        }
+
+        // Returns the decoded body, or null if it is malformed/too large.
+        private static string ReadChunkedBody(NetworkStream stream,
+            byte[] leftover, int maxBytes)
+        {
+            ChunkReader reader = new ChunkReader(stream, leftover);
+            MemoryStream ms = new MemoryStream();
+            byte[] buf = new byte[8192];
+            while (true)
+            {
+                string line = reader.ReadLine();
+                if (line == null) return null;
+                int semi = line.IndexOf(';');
+                if (semi >= 0) line = line.Substring(0, semi);
+                long size;
+                if (!long.TryParse(line.Trim(),
+                        System.Globalization.NumberStyles.HexNumber,
+                        null, out size) || size < 0) return null;
+                if (size == 0)
+                {
+                    // Trailer lines until an empty line.
+                    string trailer;
+                    do { trailer = reader.ReadLine(); }
+                    while (!string.IsNullOrEmpty(trailer));
+                    break;
+                }
+                if (ms.Length + size > maxBytes) return null;
+                long remaining = size;
+                while (remaining > 0)
+                {
+                    int want = (int)Math.Min(buf.Length, remaining);
+                    if (!reader.ReadExact(buf, want)) return null;
+                    ms.Write(buf, 0, want);
+                    remaining -= want;
+                }
+                if (reader.ReadLine() == null) return null; // chunk CRLF
+            }
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
+
         // ---------- file sharing ----------
         // Files live in one shared folder the PC user can also open.
         // Only plain file names inside that folder are ever touched.
@@ -533,7 +657,8 @@ namespace LabControl
             if (path == "/files/list")
             {
                 StringBuilder sb = new StringBuilder();
-                sb.Append("{\"ok\":true,\"pc\":\"")
+                sb.Append("{\"ok\":true,\"agent\":\"")
+                  .Append(AgentVersion).Append("\",\"pc\":\"")
                   .Append(JsonEscape(Environment.MachineName))
                   .Append("\",\"folder\":\"").Append(JsonEscape(folder))
                   .Append("\",\"files\":[");
@@ -577,7 +702,9 @@ namespace LabControl
                     SendJson(stream, 400, false, "ফাইলের নাম ঠিক নয়।");
                     return;
                 }
-                if (contentLength < 0 || contentLength > MaxFileBytes)
+                bool chunked = IsChunked(headers);
+                if (!chunked && (contentLength < 0 ||
+                        contentLength > MaxFileBytes))
                 {
                     SendJson(stream, 400, false,
                         "ফাইলটি অনেক বড়। সর্বোচ্চ ২০০ MB পাঠানো যায়।");
@@ -585,6 +712,9 @@ namespace LabControl
                 }
                 client.ReceiveTimeout = 120000;
                 client.SendTimeout = 120000;
+                Log.Write("File upload started from " + remote + ": " + name +
+                    (chunked ? " (chunked)" :
+                        " (" + contentLength + " bytes)"));
                 string tmp = Path.Combine(folder, name + ".part-" +
                     Guid.NewGuid().ToString("N"));
                 long written = 0;
@@ -600,16 +730,64 @@ namespace LabControl
                             written += take;
                         }
                         byte[] buf = new byte[65536];
-                        while (written < contentLength)
+                        if (chunked)
                         {
-                            int n = stream.Read(buf, 0, (int)Math.Min(
-                                buf.Length, contentLength - written));
-                            if (n <= 0) break;
-                            fs.Write(buf, 0, n);
-                            written += n;
+                            // leftover was not written above for chunked:
+                            // it is part of the chunk stream, so rewind.
+                            fs.SetLength(0);
+                            fs.Position = 0;
+                            written = 0;
+                            ChunkReader reader =
+                                new ChunkReader(stream, leftover);
+                            while (true)
+                            {
+                                string line = reader.ReadLine();
+                                if (line == null)
+                                    throw new IOException("chunk size missing");
+                                int semi = line.IndexOf(';');
+                                if (semi >= 0) line = line.Substring(0, semi);
+                                long size;
+                                if (!long.TryParse(line.Trim(),
+                                        System.Globalization.NumberStyles.HexNumber,
+                                        null, out size) || size < 0)
+                                    throw new IOException("bad chunk size");
+                                if (size == 0)
+                                {
+                                    string trailer;
+                                    do { trailer = reader.ReadLine(); }
+                                    while (!string.IsNullOrEmpty(trailer));
+                                    break;
+                                }
+                                if (written + size > MaxFileBytes)
+                                    throw new IOException("file too large");
+                                long remaining = size;
+                                while (remaining > 0)
+                                {
+                                    int want = (int)Math.Min(
+                                        buf.Length, remaining);
+                                    if (!reader.ReadExact(buf, want))
+                                        throw new IOException("chunk truncated");
+                                    fs.Write(buf, 0, want);
+                                    written += want;
+                                    remaining -= want;
+                                }
+                                if (reader.ReadLine() == null)
+                                    throw new IOException("chunk ending missing");
+                            }
+                        }
+                        else
+                        {
+                            while (written < contentLength)
+                            {
+                                int n = stream.Read(buf, 0, (int)Math.Min(
+                                    buf.Length, contentLength - written));
+                                if (n <= 0) break;
+                                fs.Write(buf, 0, n);
+                                written += n;
+                            }
                         }
                     }
-                    if (written != contentLength)
+                    if (!chunked && written != contentLength)
                     {
                         try { File.Delete(tmp); } catch { }
                         SendJson(stream, 400, false,
@@ -722,6 +900,7 @@ namespace LabControl
         private static void SendJson(NetworkStream stream, int code, bool ok, string message)
         {
             string json = "{\"ok\":" + (ok ? "true" : "false") +
+                          ",\"agent\":\"" + AgentVersion + "\"" +
                           ",\"locked\":" + (IsWorkstationLocked() ? "true" : "false") +
                           ",\"pc\":\"" + JsonEscape(Environment.MachineName) +
                           "\",\"mac\":\"" + JsonEscape(PrimaryMac()) +

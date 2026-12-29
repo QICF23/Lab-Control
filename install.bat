@@ -106,6 +106,30 @@ if %errorlevel% equ 0 (
   echo WARNING: service did not start. Check %DIR%\agent.log
 )
 
+
+rem Wake-on-LAN: turn on every Windows-side setting that lets the phone
+rem switch this PC on with a magic packet. A failed step only warns,
+rem it never stops the install. BIOS Wake on LAN may still be needed.
+echo Enabling Wake-on-LAN settings...
+reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f >nul 2>&1
+if errorlevel 1 echo WARNING: could not turn off Fast Startup in the registry.
+powercfg /hibernate off >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Get-NetAdapter -Physical | ForEach-Object { $n = $_.Name;" ^
+  "  foreach ($p in @('Wake on Magic Packet','Wake on pattern match','Wake on Magic Packet from power off state')) {" ^
+  "    try { Set-NetAdapterAdvancedProperty -Name $n -DisplayName $p -DisplayValue 'Enabled' -ErrorAction Stop } catch {} }" ^
+  "  try { Disable-NetAdapterPowerManagement -Name $n -ErrorAction Stop } catch {} }"
+if errorlevel 1 echo WARNING: network adapter wake settings could not all be set.
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Get-CimInstance Win32_NetworkAdapter -Filter 'PhysicalAdapter=True' | ForEach-Object {" ^
+  "  $id = $_.PNPDeviceID;" ^
+  "  Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceWakeEnable -ErrorAction SilentlyContinue |" ^
+  "    Where-Object { $_.InstanceName -like ('*' + $id + '*') } |" ^
+  "    ForEach-Object { $_ | Set-CimInstance -Property @{Enable=$true} -ErrorAction SilentlyContinue } }"
+if errorlevel 1 echo WARNING: allow-wake setting could not be set for every adapter.
+echo Wake-on-LAN settings done. If the PC still does not wake, enable
+echo Wake on LAN in the BIOS setup and keep the LAN cable plugged in.
+
 echo.
 echo This PC's IP addresses:
 ipconfig | findstr /C:"IPv4"

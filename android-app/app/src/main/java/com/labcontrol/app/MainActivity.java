@@ -117,7 +117,7 @@ public class MainActivity extends Activity {
     static final int PORT = 8765;
     static final int REQ_PICK_FILE = 7001;
     static final long MAX_FILE_BYTES = 200L * 1024 * 1024;
-    Pc pendingUploadPc;          // null = send to all PCs
+    List<Pc> pendingUploadTargets; // PCs chosen for the next file send
     Runnable pendingUploadDone;  // refresh the file list after an upload
 
     static class Job {
@@ -1075,11 +1075,11 @@ public class MainActivity extends Activity {
         panel.addView(hairline, hp);
         String[] labels = {t("ম্যানুয়ালি পিসি যোগ করুন", "Add a PC manually"), t("টোকেন সেটিংস", "Token settings"), t("সময়সূচি", "Schedule"),
                 t("কার্যের ইতিহাস", "Action history"), t("সেটআপ নির্দেশিকা", "Setup guide"), t("পিসি সেটআপ ফাইল", "PC setup file"),
-                t("সব পিসিতে ফাইল পাঠান", "Send file to all PCs"), t("অ্যাপ লক", "App lock"),
+                t("অ্যাপ লক", "App lock"),
                 t("ভাষা / Language", "ভাষা / Language")};
         int[] icons = {R.drawable.ic_plus, R.drawable.ic_key, R.drawable.ic_clock,
                 R.drawable.ic_history, R.drawable.ic_guide, R.drawable.ic_download,
-                R.drawable.ic_file, R.drawable.ic_lock, R.drawable.ic_language};
+                R.drawable.ic_lock, R.drawable.ic_language};
         for (int i = 0; i < labels.length; i++) {
             final int id = i + 1;
             LinearLayout row = new LinearLayout(this);
@@ -1103,8 +1103,7 @@ public class MainActivity extends Activity {
                     else if (id == 4) showHistory();
                     else if (id == 5) setupGuideDialog();
                     else if (id == 6) pcSetupDialog();
-                    else if (id == 7) pickFileFor(null, null);
-                    else if (id == 8) appLockDialog();
+                    else if (id == 7) appLockDialog();
                     else languageDialog();
                 }
             });
@@ -1480,7 +1479,7 @@ public class MainActivity extends Activity {
             + t("পিসির কার্ডে লম্বা চাপ দিলে একসঙ্গে অনেক পিসি নির্বাচন করে কাজ করা, গ্রুপের নাম দেওয়া বা মুছে ফেলা যায়।\n\n", "Long-press a PC's card to select several PCs at once and act on them, set a group name, or remove them.\n\n")
             + t("পিসি অন না হলে\n", "If a PC does not turn on\n")
             + t("• LAN কেবল ও বিদ্যুৎ সংযোগ আছে কি না দেখুন\n", "• Check the LAN cable and power connection\n")
-            + t("• সেটআপ zip-এর enable-wake-on-lan.bat administrator হিসেবে চালান\n", "• Run enable-wake-on-lan.bat from the setup zip as administrator\n")
+            + t("• পিসিতে install.bat আবার administrator হিসেবে চালান (Wake-on-LAN সেটিং ইনস্টলের সময়ই চালু হয়)\n", "• Run install.bat again on the PC as administrator (Wake-on-LAN settings are turned on during install)\n")
             + t("• তবু না হলে BIOS সেটআপে Wake on LAN / Power On by PCI-E চালু করুন\n", "• If it still does not work, turn on Wake on LAN / Power On by PCI-E in the BIOS setup\n")
             + t("• Wi-Fi দিয়ে বন্ধ পিসি জাগানো বেশিরভাগ ক্ষেত্রে কাজ করে না\n\n", "• Waking a PC that is off over Wi-Fi usually does not work\n\n")
             + t("সমস্যা হলে\n", "If something goes wrong\n")
@@ -2724,18 +2723,23 @@ public class MainActivity extends Activity {
         return new java.io.FileOutputStream(new java.io.File(dir, name));
     }
 
-    // pc == null means send to every PC on this Wi-Fi.
     void pickFileFor(Pc pc, Runnable onDone) {
+        List<Pc> one = new ArrayList<Pc>();
+        if (pc != null) one.add(pc);
+        pickFileForTargets(one, onDone);
+    }
+
+    // Send one chosen file to exactly these PCs (bulk select uses this).
+    void pickFileForTargets(List<Pc> targets, Runnable onDone) {
         if (token().isEmpty()) {
             toast(t("আগে গোপন টোকেন দিন", "Enter the secret token first"));
             return;
         }
-        if (pc == null && currentPcs().isEmpty()) {
-            toast(t("এই Wi-Fi-তে কোনো পিসি নেই, আগে পিসি খুঁজুন বা যোগ করুন",
-                    "No PCs on this Wi-Fi yet; find or add PCs first"));
+        if (targets == null || targets.isEmpty()) {
+            toast(t("কোনো পিসি নির্বাচন করা হয়নি", "No PC selected"));
             return;
         }
-        pendingUploadPc = pc;
+        pendingUploadTargets = new ArrayList<Pc>(targets);
         pendingUploadDone = onDone;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -2772,11 +2776,11 @@ public class MainActivity extends Activity {
                     "The file is too large. Up to 200 MB can be sent."));
             return;
         }
-        final List<Pc> targets = new ArrayList<Pc>();
-        if (pendingUploadPc != null) targets.add(pendingUploadPc);
-        else targets.addAll(currentPcs());
+        final List<Pc> targets = pendingUploadTargets == null
+                ? new ArrayList<Pc>()
+                : new ArrayList<Pc>(pendingUploadTargets);
         final Runnable onDone = pendingUploadDone;
-        pendingUploadPc = null;
+        pendingUploadTargets = null;
         pendingUploadDone = null;
         uploadToPcs(targets, uri, name, onDone);
     }
@@ -2929,13 +2933,29 @@ public class MainActivity extends Activity {
                 while ((line = br.readLine()) != null) sb.append(line);
                 br.close();
             }
-            JSONObject o = new JSONObject(sb.toString());
+            JSONObject o;
+            try {
+                o = new JSONObject(sb.toString());
+            } catch (Exception parseError) {
+                return t("পিসির উত্তর বোঝা যায়নি (কোড ", "Unexpected reply from the PC (code ")
+                        + code + t(")। পিসিতে নতুন install.bat চালানো হয়েছে কি না দেখুন।",
+                        "). Check the new install.bat has been run on the PC.");
+            }
             if (o.optBoolean("ok", false)) return null;
             String m = translateAgentMessage(o.optString("message", ""));
-            return m.isEmpty() ? t("পাঠানো যায়নি", "Could not send") : m;
+            return m.isEmpty()
+                    ? t("পাঠানো যায়নি (কোড ", "Could not send (code ") + code + ")"
+                    : m;
+        } catch (java.net.SocketTimeoutException e) {
+            return t("সময় শেষ হয়ে গেছে। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন; পুরনো এজেন্ট হলে পিসিতে নতুন install.bat চালাতে হবে।",
+                    "Timed out. Check the PC is on and on the same Wi-Fi; with an older agent, run the new install.bat on the PC.");
+        } catch (java.net.ConnectException e) {
+            return t("পিসিতে সংযোগ করা যায়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন।",
+                    "Could not connect to the PC. Check it is on and on the same Wi-Fi.");
         } catch (Exception e) {
-            return t("পিসি সাড়া দিচ্ছে না (বন্ধ, অন্য Wi-Fi, বা পুরনো এজেন্ট)",
-                    "PC not responding (off, different Wi-Fi, or older agent)");
+            String detail = e.getMessage();
+            return t("ফাইল পাঠানো যায়নি", "Could not send the file")
+                    + (detail == null || detail.isEmpty() ? "" : ": " + detail);
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -4095,6 +4115,16 @@ public class MainActivity extends Activity {
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         bar.addView(row2, lpTop(-1, -2, 0, 8));
+        Button fileBtn = neutralButton(t("ফাইল পাঠান", "Send file"), R.drawable.ic_file);
+        fileBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (selected.isEmpty()) {
+                    toast(t("কোনো পিসি নির্বাচন করা হয়নি", "No PC selected"));
+                    return;
+                }
+                pickFileForTargets(new ArrayList<Pc>(selected), null);
+            }
+        });
         Button groupBtn = neutralButton(t("গ্রুপের নাম দিন", "Set group name"), R.drawable.ic_edit);
         groupBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { groupSelectedDialog(); }
@@ -4105,9 +4135,15 @@ public class MainActivity extends Activity {
         deleteBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { deleteSelected(); }
         });
+        row2.addView(fileBtn, lp(0, ROW, 1));
+        row2.addView(gap(8), lp(dp(8), 1, 0));
         row2.addView(groupBtn, lp(0, ROW, 1));
         row2.addView(gap(8), lp(dp(8), 1, 0));
         row2.addView(deleteBtn, lp(0, ROW, 1));
+        fitButtonRow(new Button[]{fileBtn, groupBtn, deleteBtn},
+                new String[]{t("ফাইল পাঠান", "Send file"),
+                        t("গ্রুপের নাম দিন", "Set group name"),
+                        t("মুছুন", "Delete")}, 13f);
         return bar;
     }
 

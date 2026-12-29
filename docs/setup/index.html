@@ -26,7 +26,7 @@ a{color:#0e7c86}
 <p class="sub">ফোন থেকে ল্যাবের সব পিসি অন, আনলক, লক ও বন্ধ করুন। / Control all your lab PCs from your phone.</p>
 
 <p><button class="btn" id="dl">Download PC Setup (.zip)</button></p>
-<p class="note" id="status">zip-এ থাকবে: install.bat, setup-again.bat, uninstall.bat, enable-wake-on-lan.bat, LabControlAgent.cs, README-Bangla.md<br>সর্বশেষ আপডেট: ২৬ ডিসেম্বর ২০২৬ · অ্যাপ সংস্করণ 5.21</p>
+<p class="note" id="status">zip-এ থাকবে: install.bat, setup-again.bat, uninstall.bat, LabControlAgent.cs, README-Bangla.md<br>সর্বশেষ আপডেট: ২৬ ডিসেম্বর ২০২৬ · অ্যাপ সংস্করণ 5.22</p>
 
 <div class="card">
 <h2>সেটআপ (প্রতিটি পিসিতে একবার)</h2>
@@ -54,7 +54,7 @@ a{color:#0e7c86}
 <h2>পিসি অন না হলে / If a PC does not switch on</h2>
 <ul>
 <li>LAN কেবল ও বিদ্যুৎ সংযোগ ঠিক আছে কি না দেখুন। Keep the LAN cable plugged in.</li>
-<li>zip-এর <code>enable-wake-on-lan.bat</code> administrator হিসেবে চালান।</li>
+<li>পিসিতে <code>install.bat</code> আবার administrator হিসেবে চালান (Wake-on-LAN সেটিং ইনস্টলের সময়ই চালু হয়)।</li>
 <li>তবু না হলে BIOS সেটআপে Wake on LAN / Power On by PCI-E চালু করুন।</li>
 <li>Wi-Fi দিয়ে বন্ধ পিসি জাগানো বেশিরভাগ ক্ষেত্রে কাজ করে না।</li>
 </ul>
@@ -65,7 +65,7 @@ a{color:#0e7c86}
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script>
-var FILES = ["install.bat","setup-again.bat","uninstall.bat","enable-wake-on-lan.bat","LabControlAgent.cs","README-Bangla.md"];
+var FILES = ["install.bat","setup-again.bat","uninstall.bat","LabControlAgent.cs","README-Bangla.md"];
 var BASE = "https://raw.githubusercontent.com/QICF23/Lab-Control/main/";
 document.getElementById("dl").addEventListener("click", function () {
   var btn = this, status = document.getElementById("status");
