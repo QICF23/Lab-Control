@@ -219,9 +219,16 @@ namespace LabControl
             }
         }
 
+        // Bytes of request body not yet read on this connection thread.
+        // -1 = unknown (chunked). Used to drain before closing so an
+        // early rejection is not destroyed by a TCP RST.
+        [ThreadStatic]
+        private static long unreadBodyBytes;
+
         private void HandleClient(object state)
         {
             TcpClient client = (TcpClient)state;
+            unreadBodyBytes = 0;
             string remote = "?";
             try
             {
@@ -254,6 +261,11 @@ namespace LabControl
                     // start streaming the body into a closing socket,
                     // which it reported as "connection reset" instead of
                     // the real error.
+                    // With Expect: 100-continue the upload body has not
+                    // been sent yet; unread is set when we send the 100.
+                    if (path == "/files/upload" && !wantsContinue)
+                        unreadBodyBytes = IsChunked(headers) ? -1
+                            : Math.Max(0, contentLength - leftover.Length);
                     if (wantsContinue && path != "/files/upload")
                     {
                         byte[] cont = Encoding.ASCII.GetBytes(
@@ -278,6 +290,8 @@ namespace LabControl
                         {
                             if (contentLength < 0 || contentLength > 65536)
                             {
+                                unreadBodyBytes = Math.Max(0,
+                                    contentLength - leftover.Length);
                                 Send(stream, 400, "text/plain; charset=utf-8", "Bad request");
                                 return;
                             }
@@ -378,21 +392,33 @@ namespace LabControl
                 // reset on the phone.
                 try
                 {
-                    client.Client.Shutdown(SocketShutdown.Send);
-                    client.ReceiveTimeout = 800;
-                    NetworkStream ns = client.GetStream();
-                    byte[] drain = new byte[65536];
-                    DateTime until = DateTime.UtcNow.AddSeconds(10);
-                    long drained = 0;
-                    while (DateTime.UtcNow < until &&
-                           drained < MaxFileBytes + 1048576)
+                    // Drain any unread request body BEFORE signalling
+                    // end of response: a FIN makes the phone abort
+                    // writing the body ("connection reset"), and
+                    // closing with unread data makes Windows send a
+                    // RST that can destroy the response. Drain the
+                    // exact remaining body when known, with a generous
+                    // timeout for slow Wi-Fi / large files.
+                    if (unreadBodyBytes != 0)
                     {
-                        int n;
-                        try { n = ns.Read(drain, 0, drain.Length); }
-                        catch { break; }
-                        if (n <= 0) break;
-                        drained += n;
+                        client.ReceiveTimeout = 5000;
+                        NetworkStream ns = client.GetStream();
+                        byte[] drain = new byte[65536];
+                        DateTime until = DateTime.UtcNow.AddSeconds(120);
+                        long limit = unreadBodyBytes > 0
+                            ? unreadBodyBytes : MaxFileBytes + 1048576;
+                        long drained = 0;
+                        while (DateTime.UtcNow < until && drained < limit)
+                        {
+                            int n;
+                            try { n = ns.Read(drain, 0, (int)Math.Min(
+                                    drain.Length, limit - drained)); }
+                            catch { break; }
+                            if (n <= 0) break;
+                            drained += n;
+                        }
                     }
+                    client.Client.Shutdown(SocketShutdown.Send);
                 }
                 catch { }
                 try { client.Close(); } catch { }
@@ -401,22 +427,68 @@ namespace LabControl
 
         internal static string ExtractToken(string body)
         {
+            return ExtractJsonString(body, "token");
+        }
+
+        // Minimal JSON object string extractor: finds "key" as an actual
+        // key (followed by ':'), then decodes its string value with
+        // proper escape handling. Returns "" for missing/null/non-string.
+        internal static string ExtractJsonString(string body, string key)
+        {
             if (string.IsNullOrEmpty(body)) return "";
-            int i = body.IndexOf("\"token\"");
-            if (i < 0) return "";
-            int colon = body.IndexOf(':', i);
-            if (colon < 0) return "";
-            int q1 = body.IndexOf('"', colon);
-            if (q1 < 0) return "";
-            StringBuilder sb = new StringBuilder();
-            for (int j = q1 + 1; j < body.Length; j++)
+            string needle = "\"" + key + "\"";
+            int from = 0;
+            while (from < body.Length)
             {
-                char ch = body[j];
-                if (ch == '\\' && j + 1 < body.Length) { sb.Append(body[j + 1]); j++; continue; }
-                if (ch == '"') break;
-                sb.Append(ch);
+                int i = body.IndexOf(needle, from);
+                if (i < 0) return "";
+                int j = i + needle.Length;
+                while (j < body.Length && char.IsWhiteSpace(body[j])) j++;
+                if (j >= body.Length || body[j] != ':')
+                {
+                    from = i + needle.Length;
+                    continue;
+                }
+                j++;
+                while (j < body.Length && char.IsWhiteSpace(body[j])) j++;
+                if (j >= body.Length || body[j] != '"') return "";
+                StringBuilder sb = new StringBuilder();
+                for (j = j + 1; j < body.Length; j++)
+                {
+                    char ch = body[j];
+                    if (ch == '"') return sb.ToString();
+                    if (ch == '\\' && j + 1 < body.Length)
+                    {
+                        char e = body[j + 1];
+                        if (e == 'u' && j + 5 < body.Length)
+                        {
+                            int code;
+                            if (int.TryParse(body.Substring(j + 2, 4),
+                                    System.Globalization.NumberStyles.HexNumber,
+                                    null, out code))
+                            {
+                                sb.Append((char)code);
+                                j += 5;
+                                continue;
+                            }
+                        }
+                        switch (e)
+                        {
+                            case 'n': sb.Append('\n'); break;
+                            case 'r': sb.Append('\r'); break;
+                            case 't': sb.Append('\t'); break;
+                            case 'b': sb.Append('\b'); break;
+                            case 'f': sb.Append('\f'); break;
+                            default: sb.Append(e); break;
+                        }
+                        j++;
+                        continue;
+                    }
+                    sb.Append(ch);
+                }
+                return sb.ToString();
             }
-            return sb.ToString();
+            return "";
         }
 
         private static bool ReadHeaders(NetworkStream stream,
@@ -449,16 +521,24 @@ namespace LabControl
             int q = path.IndexOf('?');
             if (q >= 0) { query = path.Substring(q + 1); path = path.Substring(0, q); }
 
-            foreach (string line in lines)
+            for (int li = 1; li < lines.Length; li++)
             {
+                string line = lines[li];
                 int colon = line.IndexOf(':');
                 if (colon <= 0) continue;
                 string name = line.Substring(0, colon).Trim().ToLowerInvariant();
-                headers[name] = line.Substring(colon + 1).Trim();
+                string value = line.Substring(colon + 1).Trim();
+                string existing;
+                headers[name] = headers.TryGetValue(name, out existing)
+                    ? existing + ", " + value : value;
             }
             string cl;
-            if (headers.TryGetValue("content-length", out cl))
-                long.TryParse(cl, out contentLength);
+            if (headers.TryGetValue("content-length", out cl) &&
+                (!long.TryParse(cl.Trim(),
+                    System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out contentLength) || contentLength < 0))
+                return false;
 
             int bodyStart = headerEnd + 4;
             if (all.Length > bodyStart)
@@ -598,8 +678,8 @@ namespace LabControl
         internal static string SafeFileName(string name)
         {
             if (string.IsNullOrEmpty(name)) return "";
-            name = name.Trim();
-            if (name.Length == 0 || name.Length > 180) return "";
+            if (name.Trim().Length == 0 || name.Length > 255) return "";
+            if (name.EndsWith(".") || name.EndsWith(" ")) return "";
             if (name == "." || name == "..") return "";
             foreach (char ch in name)
             {
@@ -672,7 +752,17 @@ namespace LabControl
             string[] parts = rel.Replace('\\', '/')
                 .Split(new char[] { '/' },
                     StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0 || parts.Length > 12) return false;
+            if (parts.Length == 0)
+            {
+                // "/", "//" and similar all mean the shared folder.
+                if (rel.Trim('/', '\\', ' ').Length == 0)
+                {
+                    full = folder;
+                    return true;
+                }
+                return false;
+            }
+            if (parts.Length > 12) return false;
             string cur = folder;
             foreach (string part in parts)
             {
@@ -689,44 +779,6 @@ namespace LabControl
             full = fullPath;
             cleanRel = string.Join("/", parts);
             return true;
-        }
-
-        private static string ExtractJsonString(string body, string key)
-        {
-            if (string.IsNullOrEmpty(body)) return "";
-            int i = body.IndexOf("\"" + key + "\"");
-            if (i < 0) return "";
-            int colon = body.IndexOf(':', i);
-            if (colon < 0) return "";
-            int q1 = body.IndexOf('"', colon);
-            if (q1 < 0) return "";
-            StringBuilder sb = new StringBuilder();
-            for (int j = q1 + 1; j < body.Length; j++)
-            {
-                char ch = body[j];
-                if (ch == '\\' && j + 1 < body.Length)
-                {
-                    char e = body[j + 1];
-                    if (e == 'u' && j + 5 < body.Length)
-                    {
-                        int code;
-                        if (int.TryParse(body.Substring(j + 2, 4),
-                                System.Globalization.NumberStyles.HexNumber,
-                                null, out code))
-                        {
-                            sb.Append((char)code);
-                            j += 5;
-                            continue;
-                        }
-                    }
-                    sb.Append(e);
-                    j++;
-                    continue;
-                }
-                if (ch == '"') break;
-                sb.Append(ch);
-            }
-            return sb.ToString();
         }
 
         private static string QueryValue(string query, string key)
@@ -921,6 +973,8 @@ namespace LabControl
                         "HTTP/1.1 100 Continue\r\n\r\n");
                     stream.Write(cont, 0, cont.Length);
                     stream.Flush();
+                    unreadBodyBytes = chunked ? -1
+                        : Math.Max(0, contentLength - leftover.Length);
                 }
                 Log.Write("File upload started from " + remote + ": " +
                     (cleanRel.Length == 0 ? name : cleanRel + "/" + name) +
@@ -998,6 +1052,7 @@ namespace LabControl
                     }
                     if (!chunked && written != contentLength)
                     {
+                        unreadBodyBytes = 0;
                         try { File.Delete(tmp); } catch { }
                         SendJson(stream, 400, false,
                             "ফাইল পুরোপুরি পৌঁছায়নি, আবার চেষ্টা করুন।");
@@ -1012,6 +1067,7 @@ namespace LabControl
                         catch { }
                         File.Delete(dest);
                     }
+                    unreadBodyBytes = 0;
                     File.Move(tmp, dest);
                     Log.Write("File received from " + remote + ": " + name +
                         " (" + written + " bytes)");
@@ -1019,6 +1075,8 @@ namespace LabControl
                 }
                 catch (Exception ex)
                 {
+                    if (!chunked)
+                        unreadBodyBytes = Math.Max(0, contentLength - written);
                     try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
                     Log.Write("File upload failed: " + ex);
                     SendJson(stream, 500, false,
@@ -2325,6 +2383,18 @@ namespace LabControl
                     out fullPath, out cleanRel))
                 failures.Add("relative path deep traversal");
 
+            if (AgentServer.SafeFileName(" leading.txt") != " leading.txt")
+                failures.Add("safe name leading space");
+            if (AgentServer.SafeFileName(new string('a', 200) + ".txt").Length != 204)
+                failures.Add("safe name long existing");
+            if (!AgentServer.SafeRelativePath("//", out fullPath, out cleanRel))
+                failures.Add("relative path root slashes");
+            if (AgentServer.ExtractJsonString(
+                    "{\"path\":null,\"name\":\"a\\nb\"}", "path") != "")
+                failures.Add("json null value");
+            if (AgentServer.ExtractJsonString(
+                    "{\"name\":\"a\\nb\"}", "name") != "a\nb")
+                failures.Add("json escape newline");
             if (failures.Count == 0)
             {
                 Console.WriteLine("SELFTEST OK");

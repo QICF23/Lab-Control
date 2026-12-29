@@ -2436,11 +2436,13 @@ public class MainActivity extends Activity {
             conn.setReadTimeout(15000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Connection", "close");
             JSONObject body = new JSONObject();
             body.put("token", token());
             if (name != null) body.put("name", name);
             if (dirPath != null) body.put("path", dirPath);
             byte[] bytes = body.toString().getBytes(Charset.forName("UTF-8"));
+            conn.setFixedLengthStreamingMode(bytes.length);
             OutputStream os = conn.getOutputStream();
             os.write(bytes);
             os.close();
@@ -2455,7 +2457,17 @@ public class MainActivity extends Activity {
                 while ((line = br.readLine()) != null) sb.append(line);
                 br.close();
             }
-            JSONObject o = new JSONObject(sb.toString());
+            JSONObject o;
+            try {
+                o = new JSONObject(sb.toString());
+            } catch (Exception parseError) {
+                // Old agents answer file paths with plain-text 404.
+                o = new JSONObject();
+                o.put("ok", false);
+                o.put("message", t(
+                        "পিসিতে পুরনো এজেন্ট চলছে। পিসিতে নতুন install.bat চালান।",
+                        "An older agent is running on the PC. Run the new install.bat on the PC."));
+            }
             o.put("_code", code);
             return o;
         } finally {
@@ -2547,6 +2559,9 @@ public class MainActivity extends Activity {
                                     null, currentPath[0]);
                             if (!o.optBoolean("ok", false)) {
                                 error = translateAgentMessage(o.optString("message", ""));
+                            } else if (o.optJSONArray("files") == null) {
+                                error = t("পিসিতে পুরনো এজেন্ট চলছে। পিসিতে নতুন install.bat চালান।",
+                                        "An older agent is running on the PC. Run the new install.bat on the PC.");
                             } else {
                                 JSONArray arr = o.optJSONArray("files");
                                 if (arr != null) {
@@ -2730,11 +2745,15 @@ public class MainActivity extends Activity {
                     conn.setReadTimeout(120000);
                     conn.setDoOutput(true);
                     conn.setRequestProperty("Content-Type", "application/json");
+                    conn.setRequestProperty("Connection", "close");
                     JSONObject body = new JSONObject();
                     body.put("token", token());
                     body.put("name", rf.path);
+                    byte[] bodyBytes = body.toString()
+                            .getBytes(Charset.forName("UTF-8"));
+                    conn.setFixedLengthStreamingMode(bodyBytes.length);
                     OutputStream os = conn.getOutputStream();
-                    os.write(body.toString().getBytes(Charset.forName("UTF-8")));
+                    os.write(bodyBytes);
                     os.close();
                     int code = conn.getResponseCode();
                     if (code != 200) {
@@ -2914,7 +2933,7 @@ public class MainActivity extends Activity {
                 // Copy once to cache so the exact size is known and the
                 // same file can go to several PCs.
                 java.io.File tmp = new java.io.File(getCacheDir(),
-                        "labcontrol-upload.tmp");
+                        "labcontrol-upload-" + System.nanoTime() + ".tmp");
                 String error = null;
                 long size = 0;
                 try {
@@ -3017,16 +3036,45 @@ public class MainActivity extends Activity {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/octet-stream");
             conn.setRequestProperty("X-LabControl-Token", token());
+            conn.setRequestProperty("Connection", "close");
             conn.setFixedLengthStreamingMode(size);
             OutputStream os = conn.getOutputStream();
             java.io.FileInputStream in = new java.io.FileInputStream(tmp);
             byte[] buf = new byte[65536];
             long done = 0;
             int n;
-            while ((n = in.read(buf)) > 0) {
-                os.write(buf, 0, n);
-                done += n;
-                if (cb != null) cb.onProgress(done, size);
+            try {
+                while ((n = in.read(buf)) > 0) {
+                    os.write(buf, 0, n);
+                    done += n;
+                    if (cb != null) cb.onProgress(done, size);
+                }
+            } catch (java.io.IOException writeError) {
+                // The PC may have rejected early (wrong token, too
+                // large); its JSON error is more useful than the
+                // write failure, so try to read it before giving up.
+                try { in.close(); } catch (Exception ignored) {}
+                try {
+                    int errCode = conn.getResponseCode();
+                    InputStream es = conn.getErrorStream();
+                    if (es != null) {
+                        StringBuilder esb = new StringBuilder();
+                        BufferedReader ebr = new BufferedReader(
+                                new InputStreamReader(es,
+                                        Charset.forName("UTF-8")));
+                        String eline;
+                        while ((eline = ebr.readLine()) != null)
+                            esb.append(eline);
+                        ebr.close();
+                        String m = translateAgentMessage(new JSONObject(
+                                esb.toString()).optString("message", ""));
+                        if (!m.isEmpty()) return m;
+                    }
+                    if (errCode == 401) return t(
+                            "টোকেন ভুল। মোবাইলে সঠিক টোকেন দিন।",
+                            "Wrong token. Enter the correct token on the phone.");
+                } catch (Exception ignored) {}
+                throw writeError;
             }
             in.close();
             os.close();
