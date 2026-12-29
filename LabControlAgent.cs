@@ -27,6 +27,8 @@ using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Principal;
+using Microsoft.Win32;
 using System.ServiceProcess;
 using System.Text;
 using System.Threading;
@@ -38,7 +40,6 @@ namespace LabControl
         public int Port = 8765;
         public string TokenHash = "";
         public string PasswordEnc = "";
-        public string FilesFolderPath = "";
         public string Path = "";
 
         public static Config Load(string path)
@@ -65,7 +66,6 @@ namespace LabControl
                 if (key == "port") { int p; if (int.TryParse(val, out p)) c.Port = p; }
                 else if (key == "tokenhash") c.TokenHash = val.ToLowerInvariant();
                 else if (key == "passwordenc") c.PasswordEnc = val;
-                else if (key == "filesfolder") c.FilesFolderPath = val;
             }
             return c;
         }
@@ -108,8 +108,6 @@ namespace LabControl
             sb.AppendLine("port=" + Port);
             sb.AppendLine("tokenhash=" + TokenHash);
             sb.AppendLine("passwordenc=" + PasswordEnc);
-            if (!string.IsNullOrEmpty(FilesFolderPath))
-                sb.AppendLine("filesfolder=" + FilesFolderPath);
             File.WriteAllText(Path, sb.ToString(), Encoding.UTF8);
         }
     }
@@ -271,7 +269,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.24";
+        internal const string AgentVersion = "5.26";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -767,83 +765,132 @@ namespace LabControl
         }
 
         // ---------- file sharing ----------
-        // Files live in one shared folder the PC user can also open.
-        // Only plain file names inside that folder are ever touched.
+        // Sending a file from the phone always saves it into the PC
+        // user's Downloads folder. Browsing shows every drive, folder
+        // and file; a file can be downloaded to the phone. There is no
+        // delete operation. Every request needs the token.
         internal const long MaxFileBytes = 200L * 1024 * 1024; // 200 MB
+        internal const int MaxListEntries = 1000;
 
-        internal static string FilesFolder()
+        // The Downloads folder of the user signed in at the console.
+        // The service runs as LocalSystem, so its own profile is not
+        // the user's: resolve the console session user, honour a
+        // redirected Downloads known folder, else use the profile.
+        // With nobody signed in, fall back to the most recently used
+        // user profile, then the Public Downloads folder.
+        internal static string DownloadsFolder()
         {
+            try
+            {
+                uint session = Native.WTSGetActiveConsoleSessionId();
+                IntPtr token;
+                if (session != 0xFFFFFFFF &&
+                    Native.WTSQueryUserToken(session, out token))
+                {
+                    try
+                    {
+                        string sid = new WindowsIdentity(token).User.Value;
+                        using (RegistryKey shell = Registry.Users.OpenSubKey(
+                            sid + @"\Software\Microsoft\Windows\" +
+                            @"CurrentVersion\Explorer\User Shell Folders"))
+                        {
+                            if (shell != null)
+                            {
+                                string known = shell.GetValue(
+                                    "{374DE290-123F-4565-9164-39C4925E467B}")
+                                    as string;
+                                if (!string.IsNullOrEmpty(known))
+                                {
+                                    known = Environment.ExpandEnvironmentVariables(known);
+                                    if (Path.IsPathRooted(known)) return known;
+                                }
+                            }
+                        }
+                        using (RegistryKey profile = Registry.LocalMachine.OpenSubKey(
+                            @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\" +
+                            @"ProfileList\" + sid))
+                        {
+                            if (profile != null)
+                            {
+                                string image = profile.GetValue(
+                                    "ProfileImagePath") as string;
+                                if (!string.IsNullOrEmpty(image))
+                                    return Path.Combine(
+                                        Environment.ExpandEnvironmentVariables(image),
+                                        "Downloads");
+                            }
+                        }
+                    }
+                    finally { Native.CloseHandle(token); }
+                }
+            }
+            catch { }
+            try
+            {
+                string drive = Environment.GetEnvironmentVariable("SystemDrive");
+                if (string.IsNullOrEmpty(drive)) drive = "C:";
+                string users = drive + @"\Users";
+                string best = null;
+                DateTime bestTime = DateTime.MinValue;
+                foreach (string dir in Directory.GetDirectories(users))
+                {
+                    string name = Path.GetFileName(dir);
+                    if (name.Equals("Public", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("Default", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("Default User", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("All Users", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    try
+                    {
+                        DateTime t = Directory.GetLastWriteTimeUtc(dir);
+                        if (t > bestTime) { bestTime = t; best = dir; }
+                    }
+                    catch { }
+                }
+                if (best != null) return Path.Combine(best, "Downloads");
+            }
+            catch { }
             string pub = Environment.GetEnvironmentVariable("PUBLIC");
             if (string.IsNullOrEmpty(pub)) pub = @"C:\Users\Public";
-            return Path.Combine(pub, "LabControlFiles");
+            return Path.Combine(pub, "Downloads");
         }
 
-        internal static string FilesFolder(Config cfg)
+        // Validates an absolute browse path from the phone: "" means
+        // the drive list, otherwise "C:/" or "C:/Folder/File.txt".
+        // Dot segments and characters Windows forbids are refused, so
+        // the resolved path is always the one that was asked for.
+        internal static bool SafeBrowsePath(string input, out string full,
+            out string clean)
         {
-            if (cfg != null && !string.IsNullOrEmpty(cfg.FilesFolderPath))
-            {
-                string clean, error;
-                if (ValidateFilesFolderPath(cfg.FilesFolderPath,
-                        out clean, out error) && clean.Length > 0)
-                    return clean;
-            }
-            return FilesFolder();
-        }
-
-        // Validates a user-chosen shared folder path (for example
-        // D:\ClassFiles). Empty means "use the default folder".
-        // The drive root and Windows system folders are refused so a
-        // typo cannot expose the whole PC through file sharing.
-        internal static bool ValidateFilesFolderPath(string input,
-            out string clean, out string error)
-        {
-            clean = ""; error = "";
+            full = ""; clean = "";
             if (string.IsNullOrEmpty(input) || input.Trim().Length == 0)
                 return true;
-            string path = input.Trim().Replace('/', '\\');
-            while (path.Length > 3 && path.EndsWith("\\"))
+            string path = input.Trim().Replace('\\', '/');
+            while (path.Length > 3 && path.EndsWith("/"))
                 path = path.Substring(0, path.Length - 1);
-            bool drive = path.Length >= 3 &&
-                ((path[0] >= 'A' && path[0] <= 'Z') ||
-                 (path[0] >= 'a' && path[0] <= 'z')) &&
-                path[1] == ':' && path[2] == '\\';
-            bool unc = path.StartsWith("\\\\");
-            if (!drive && !unc)
-            {
-                error = "পুরো পথ দিন, যেমন D:\\ClassFiles";
+            if (path.Length < 3 ||
+                !((path[0] >= 'A' && path[0] <= 'Z') ||
+                  (path[0] >= 'a' && path[0] <= 'z')) ||
+                path[1] != ':' || path[2] != '/')
                 return false;
-            }
-            string[] parts = path.Split(new char[] { '\\' },
-                StringSplitOptions.RemoveEmptyEntries);
-            int minParts = drive ? 2 : 3; // drive+folder, server+share+folder
-            if (parts.Length < minParts)
+            string[] parts = path.Substring(3).Split(
+                new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length > 32) return false;
+            foreach (string part in parts)
             {
-                error = "ড্রাইভের মূল ফোল্ডার দেওয়া যাবে না, ভেতরে একটি ফোল্ডারের নাম দিন, যেমন D:\\ClassFiles";
-                return false;
-            }
-            for (int i = drive ? 1 : 2; i < parts.Length; i++)
-            {
-                if (SafeFileName(parts[i]) != parts[i])
-                {
-                    error = "পথে অবৈধ অক্ষর আছে: " + parts[i];
+                if (part == "." || part == ".." || part.Length > 255)
                     return false;
+                foreach (char ch in part)
+                {
+                    if (ch == ':' || ch == '*' || ch == '?' || ch == '"' ||
+                        ch == '<' || ch == '>' || ch == '|' || ch < 32)
+                        return false;
                 }
             }
-            string lower = path.ToLowerInvariant();
-            string[] blocked = { ":\\windows", ":\\program files",
-                ":\\programdata\\labcontrol", ":\\system volume information",
-                ":\\$recycle.bin", ":\\recovery" };
-            foreach (string b in blocked)
-            {
-                if (lower.IndexOf(b) >= 0)
-                {
-                    error = "এই ফোল্ডার ব্যবহার করা যাবে না। অন্য একটি ফোল্ডার বেছে নিন, যেমন D:\\ClassFiles";
-                    return false;
-                }
-            }
-            clean = drive
-                ? char.ToUpperInvariant(path[0]) + path.Substring(1)
-                : path;
+            string drive = char.ToUpperInvariant(path[0]) + ":";
+            clean = drive + "/" + string.Join("/", parts);
+            try { full = Path.GetFullPath(clean.Replace('/', '\\')); }
+            catch { return false; }
             return true;
         }
 
@@ -909,57 +956,6 @@ namespace LabControl
             return SafeFileName(name);
         }
 
-        // Validates a relative path inside the shared folder ("" = the
-        // folder itself). Segments must be plain names; the resolved
-        // full path must stay inside the shared folder.
-        internal static bool SafeRelativePath(string rel, out string full,
-            out string cleanRel)
-        {
-            return SafeRelativePath(rel, FilesFolder(), out full,
-                out cleanRel);
-        }
-
-        internal static bool SafeRelativePath(string rel, string folder,
-            out string full, out string cleanRel)
-        {
-            full = ""; cleanRel = "";
-            if (string.IsNullOrEmpty(rel) || rel == "/")
-            {
-                full = folder;
-                return true;
-            }
-            string[] parts = rel.Replace('\\', '/')
-                .Split(new char[] { '/' },
-                    StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0)
-            {
-                // "/", "//" and similar all mean the shared folder.
-                if (rel.Trim('/', '\\', ' ').Length == 0)
-                {
-                    full = folder;
-                    return true;
-                }
-                return false;
-            }
-            if (parts.Length > 12) return false;
-            string cur = folder;
-            foreach (string part in parts)
-            {
-                if (SafeFileName(part) != part) return false;
-                cur = Path.Combine(cur, part);
-            }
-            string rootFull = Path.GetFullPath(folder);
-            string fullPath = Path.GetFullPath(cur);
-            if (!fullPath.Equals(rootFull,
-                    StringComparison.OrdinalIgnoreCase) &&
-                !fullPath.StartsWith(rootFull + Path.DirectorySeparatorChar,
-                    StringComparison.OrdinalIgnoreCase))
-                return false;
-            full = fullPath;
-            cleanRel = string.Join("/", parts);
-            return true;
-        }
-
         private static string QueryValue(string query, string key)
         {
             if (string.IsNullOrEmpty(query)) return "";
@@ -1003,124 +999,107 @@ namespace LabControl
                 return;
             }
 
-            string folder = FilesFolder(cfg);
-
-            if (path == "/files/setfolder")
-            {
-                string wanted = ExtractJsonString(body, "folder");
-                if (string.IsNullOrEmpty(wanted))
-                    wanted = ExtractJsonString(body, "path");
-                string clean, error;
-                if (!ValidateFilesFolderPath(wanted, out clean, out error))
-                {
-                    SendJson(stream, 400, false, error);
-                    return;
-                }
-                string target = clean.Length == 0 ? FilesFolder() : clean;
-                try
-                {
-                    Directory.CreateDirectory(target);
-                    string probe = Path.Combine(target,
-                        ".labcontrol-probe-" + Guid.NewGuid().ToString("N")
-                        + ".tmp");
-                    File.WriteAllText(probe, "ok");
-                    File.Delete(probe);
-                }
-                catch (Exception ex)
-                {
-                    Log.Write("Set files folder failed: " + ex.Message);
-                    SendJson(stream, 400, false,
-                        "ওই ফোল্ডার তৈরি করা বা তাতে লেখা যায়নি। পথ ঠিক আছে কি না দেখুন, যেমন D:\\ClassFiles");
-                    return;
-                }
-                try
-                {
-                    cfg.FilesFolderPath = clean;
-                    cfg.Save();
-                }
-                catch (Exception ex)
-                {
-                    Log.Write("Save files folder failed: " + ex.Message);
-                    SendJson(stream, 500, false,
-                        "ফোল্ডারের পথ সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।");
-                    return;
-                }
-                Log.Write("Files folder set to " + target + " from " + remote);
-                string json = "{\"ok\":true,\"agent\":\"" + AgentVersion +
-                    "\",\"folder\":\"" + JsonEscape(target) +
-                    "\",\"message\":\"" + JsonEscape(
-                        "ফাইলের ফোল্ডার বসানো হয়েছে: " + target) + "\"}";
-                Send(stream, 200, "application/json; charset=utf-8", json);
-                return;
-            }
-
-            try { Directory.CreateDirectory(folder); } catch { }
-
             if (path == "/files/list")
             {
                 string rel = ExtractJsonString(body, "path");
-                string dirFull, cleanRel;
-                if (!SafeRelativePath(rel, folder, out dirFull, out cleanRel) ||
-                    !Directory.Exists(dirFull))
+                string dirFull, cleanPath;
+                if (!SafeBrowsePath(rel, out dirFull, out cleanPath))
                 {
-                    SendJson(stream, 404, false, "ফোল্ডারটি পাওয়া যায়নি।");
+                    SendJson(stream, 400, false, "পথটি ঠিক নয়।");
                     return;
                 }
                 StringBuilder sb = new StringBuilder();
                 sb.Append("{\"ok\":true,\"agent\":\"")
                   .Append(AgentVersion).Append("\",\"pc\":\"")
                   .Append(JsonEscape(Environment.MachineName))
-                  .Append("\",\"folder\":\"").Append(JsonEscape(folder))
-                  .Append("\",\"path\":\"").Append(JsonEscape(cleanRel))
+                  .Append("\",\"folder\":\"")
+                  .Append(JsonEscape(DownloadsFolder()))
+                  .Append("\",\"path\":\"").Append(JsonEscape(cleanPath))
                   .Append("\",\"files\":[");
                 bool firstEntry = true;
-                // Folders first (so files the PC user keeps in a
-                // subfolder are reachable), then files, newest first.
-                try
+                bool truncated = false;
+                int entryCount = 0;
+                if (cleanPath.Length == 0)
                 {
-                    string[] dirs = Directory.GetDirectories(dirFull);
-                    Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
-                    foreach (string d in dirs)
+                    // Drive list.
+                    foreach (DriveInfo drive in DriveInfo.GetDrives())
                     {
                         try
                         {
-                            DirectoryInfo di = new DirectoryInfo(d);
-                            if ((di.Attributes & FileAttributes.Hidden) != 0 &&
-                                (di.Attributes & FileAttributes.System) != 0)
-                                continue;
+                            if (!drive.IsReady) continue;
+                            string letter = drive.Name.Substring(0, 2);
+                            string label = letter;
+                            try
+                            {
+                                if (!string.IsNullOrEmpty(drive.VolumeLabel))
+                                    label = letter + " (" + drive.VolumeLabel + ")";
+                            }
+                            catch { }
                             if (!firstEntry) sb.Append(",");
                             firstEntry = false;
-                            string childRel = cleanRel.Length == 0
-                                ? di.Name : cleanRel + "/" + di.Name;
+                            sb.Append("{\"name\":\"")
+                              .Append(JsonEscape(label))
+                              .Append("\",\"path\":\"")
+                              .Append(JsonEscape(letter + "/"))
+                              .Append("\",\"dir\":true,\"size\":0,\"modified\":0}");
+                        }
+                        catch { }
+                    }
+                }
+                else
+                {
+                    if (!Directory.Exists(dirFull))
+                    {
+                        SendJson(stream, 404, false, "ফোল্ডারটি পাওয়া যায়নি।");
+                        return;
+                    }
+                    // Folders first, then files, each by name. Entries
+                    // that cannot be read are skipped so one protected
+                    // item never breaks the whole list.
+                    string[] dirs = null;
+                    string[] files = null;
+                    try { dirs = Directory.GetDirectories(dirFull); }
+                    catch (UnauthorizedAccessException)
+                    {
+                        SendJson(stream, 403, false,
+                            "এই ফোল্ডার খোলার অনুমতি নেই।");
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Write("Folder list failed: " + ex.Message);
+                        SendJson(stream, 500, false,
+                            "ফোল্ডারটি খোলা যায়নি। আবার চেষ্টা করুন।");
+                        return;
+                    }
+                    try { files = Directory.GetFiles(dirFull); }
+                    catch { files = new string[0]; }
+                    Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                    Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                    foreach (string d in dirs)
+                    {
+                        if (entryCount >= MaxListEntries)
+                        { truncated = true; break; }
+                        try
+                        {
+                            DirectoryInfo di = new DirectoryInfo(d);
+                            if (!firstEntry) sb.Append(",");
+                            firstEntry = false;
+                            entryCount++;
                             sb.Append("{\"name\":\"")
                               .Append(JsonEscape(di.Name))
                               .Append("\",\"path\":\"")
-                              .Append(JsonEscape(childRel))
+                              .Append(JsonEscape(ChildPath(cleanPath, di.Name)))
                               .Append("\",\"dir\":true,\"size\":0,\"modified\":")
                               .Append(EpochMs(di.LastWriteTimeUtc))
                               .Append("}");
                         }
                         catch { }
                     }
-                }
-                catch (Exception ex)
-                {
-                    Log.Write("Folder list failed: " + ex.Message);
-                }
-                try
-                {
-                    string[] files = Directory.GetFiles(dirFull);
-                    Array.Sort(files, delegate(string a, string b)
-                    {
-                        try
-                        {
-                            return File.GetLastWriteTime(b).CompareTo(
-                                File.GetLastWriteTime(a));
-                        }
-                        catch { return 0; }
-                    });
                     foreach (string f in files)
                     {
+                        if (entryCount >= MaxListEntries)
+                        { truncated = true; break; }
                         try
                         {
                             FileInfo fi = new FileInfo(f);
@@ -1130,12 +1109,11 @@ namespace LabControl
                                 continue;
                             if (!firstEntry) sb.Append(",");
                             firstEntry = false;
-                            string childRel = cleanRel.Length == 0
-                                ? fi.Name : cleanRel + "/" + fi.Name;
+                            entryCount++;
                             sb.Append("{\"name\":\"")
                               .Append(JsonEscape(fi.Name))
                               .Append("\",\"path\":\"")
-                              .Append(JsonEscape(childRel))
+                              .Append(JsonEscape(ChildPath(cleanPath, fi.Name)))
                               .Append("\",\"dir\":false,\"size\":")
                               .Append(fi.Length)
                               .Append(",\"modified\":")
@@ -1145,11 +1123,8 @@ namespace LabControl
                         catch { }
                     }
                 }
-                catch (Exception ex)
-                {
-                    Log.Write("File list failed: " + ex.Message);
-                }
-                sb.Append("]}");
+                sb.Append("],\"truncated\":")
+                  .Append(truncated ? "true" : "false").Append("}");
                 Send(stream, 200, "application/json; charset=utf-8", sb.ToString());
                 return;
             }
@@ -1166,12 +1141,12 @@ namespace LabControl
                     SendJson(stream, 400, false, "ফাইলের নাম ঠিক নয়।");
                     return;
                 }
-                string dirFull, cleanRel;
-                if (!SafeRelativePath(QueryValue(query, "dir"), folder,
-                        out dirFull, out cleanRel) ||
-                    !Directory.Exists(dirFull))
+                string dirFull = DownloadsFolder();
+                try { Directory.CreateDirectory(dirFull); }
+                catch
                 {
-                    SendJson(stream, 404, false, "ফোল্ডারটি পাওয়া যায়নি।");
+                    SendJson(stream, 500, false,
+                        "Downloads ফোল্ডারে ফাইল রাখা যায়নি।");
                     return;
                 }
                 bool chunked = IsChunked(headers);
@@ -1206,7 +1181,7 @@ namespace LabControl
                         : Math.Max(0, contentLength - leftover.Length);
                 }
                 Log.Write("File upload started from " + remote + ": " +
-                    (cleanRel.Length == 0 ? name : cleanRel + "/" + name) +
+                    name + " to " + dirFull +
                     (chunked ? " (chunked)" :
                         " (" + contentLength + " bytes)"));
                 // Short temp name: name + suffix could exceed the
@@ -1314,43 +1289,15 @@ namespace LabControl
                 return;
             }
 
-            // download / delete: "name" is a relative path inside the
-            // shared folder (subfolders included).
+            // /files/download: "name" is an absolute browse path.
             string relPath = ExtractJsonString(body, "name");
-            string full, cleanPath;
-            if (!SafeRelativePath(relPath, folder, out full, out cleanPath) ||
-                cleanPath.Length == 0)
+            string full, dlClean;
+            if (!SafeBrowsePath(relPath, out full, out dlClean) ||
+                dlClean.Length == 0)
             {
                 SendJson(stream, 400, false, "ফাইলের নাম ঠিক নয়।");
                 return;
             }
-
-            if (path == "/files/delete")
-            {
-                try
-                {
-                    if (!File.Exists(full))
-                    {
-                        SendJson(stream, 404, false, "ফাইলটি পাওয়া যায়নি।");
-                        return;
-                    }
-                    try { File.SetAttributes(full, FileAttributes.Normal); }
-                    catch { }
-                    File.Delete(full);
-                    Log.Write("File deleted from " + remote + ": " + cleanPath);
-                    SendJson(stream, 200, true, "ফাইল মোছা হয়েছে: " +
-                        Path.GetFileName(full));
-                }
-                catch (Exception ex)
-                {
-                    Log.Write("File delete failed: " + ex);
-                    SendJson(stream, 500, false,
-                        "ফাইল মোছা যায়নি। আবার চেষ্টা করুন।");
-                }
-                return;
-            }
-
-            // /files/download
             if (!File.Exists(full))
             {
                 SendJson(stream, 404, false, "ফাইলটি পাওয়া যায়নি।");
@@ -1377,13 +1324,19 @@ namespace LabControl
                         stream.Write(buf, 0, n);
                 }
                 stream.Flush();
-                Log.Write("File sent to " + remote + ": " + cleanPath +
+                Log.Write("File sent to " + remote + ": " + dlClean +
                     " (" + fi.Length + " bytes)");
             }
             catch (Exception ex)
             {
                 Log.Write("File download failed: " + ex.Message);
             }
+        }
+
+        private static string ChildPath(string parent, string name)
+        {
+            return parent.EndsWith("/") ? parent + name
+                : parent + "/" + name;
         }
 
         private static long EpochMs(DateTime utc)
@@ -1395,8 +1348,7 @@ namespace LabControl
         private static bool IsFilePath(string p)
         {
             return p == "/files/list" || p == "/files/upload" ||
-                   p == "/files/download" || p == "/files/delete" ||
-                   p == "/files/setfolder";
+                   p == "/files/download";
         }
 
         private static int IndexOfHeaderEnd(byte[] data)
@@ -2109,6 +2061,10 @@ namespace LabControl
         [DllImport("kernel32.dll")]
         public static extern uint WTSGetActiveConsoleSessionId();
 
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        public static extern bool WTSQueryUserToken(uint sessionId,
+            out IntPtr token);
+
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool LockWorkStation();
 
@@ -2537,13 +2493,6 @@ namespace LabControl
 
             Config cfg = new Config();
             cfg.Path = configPath;
-            try
-            {
-                if (File.Exists(configPath))
-                    cfg.FilesFolderPath =
-                        Config.Load(configPath).FilesFolderPath;
-            }
-            catch { }
             cfg.Port = 8765;
             cfg.TokenHash = Crypto.Sha256Hex(token);
             cfg.PasswordEnc = Crypto.EncryptPassword(password);
@@ -2639,53 +2588,44 @@ namespace LabControl
             string sanitized = AgentServer.SanitizeFileName(longName);
             if (sanitized.Length != 180 || !sanitized.EndsWith(".txt"))
                 failures.Add("sanitize long name");
-            string fullPath, cleanRel;
-            if (!AgentServer.SafeRelativePath("sub/file.txt",
-                    out fullPath, out cleanRel) || cleanRel != "sub/file.txt")
-                failures.Add("relative path ok");
-            if (AgentServer.SafeRelativePath("../secret.txt",
-                    out fullPath, out cleanRel))
-                failures.Add("relative path traversal");
-            if (AgentServer.SafeRelativePath("sub/../../secret.txt",
-                    out fullPath, out cleanRel))
-                failures.Add("relative path deep traversal");
-
+            string fullPath, cleanPath;
+            if (!AgentServer.SafeBrowsePath("D:/ClassFiles/file.txt",
+                    out fullPath, out cleanPath) ||
+                cleanPath != "D:/ClassFiles/file.txt")
+                failures.Add("browse path ok");
+            if (!AgentServer.SafeBrowsePath("",
+                    out fullPath, out cleanPath) || cleanPath.Length != 0)
+                failures.Add("browse path drives");
+            if (!AgentServer.SafeBrowsePath("c:/",
+                    out fullPath, out cleanPath) || cleanPath != "C:/")
+                failures.Add("browse path drive root");
+            if (AgentServer.SafeBrowsePath("C:/../secret.txt",
+                    out fullPath, out cleanPath))
+                failures.Add("browse path traversal");
+            if (AgentServer.SafeBrowsePath("C:/a/../../secret.txt",
+                    out fullPath, out cleanPath))
+                failures.Add("browse path deep traversal");
+            if (AgentServer.SafeBrowsePath("relative/file.txt",
+                    out fullPath, out cleanPath))
+                failures.Add("browse path relative reject");
+            if (AgentServer.SafeBrowsePath("\\\\server\\share",
+                    out fullPath, out cleanPath))
+                failures.Add("browse path unc reject");
+            if (AgentServer.SafeBrowsePath("C:/bad:name.txt",
+                    out fullPath, out cleanPath))
+                failures.Add("browse path invalid char");
             if (AgentServer.SafeFileName(" leading.txt") != " leading.txt")
                 failures.Add("safe name leading space");
             if (AgentServer.SafeFileName(new string('a', 200) + ".txt").Length != 204)
                 failures.Add("safe name long existing");
-            if (!AgentServer.SafeRelativePath("//", out fullPath, out cleanRel))
-                failures.Add("relative path root slashes");
             if (AgentServer.ExtractJsonString(
                     "{\"path\":null,\"name\":\"a\\nb\"}", "path") != "")
                 failures.Add("json null value");
             if (AgentServer.ExtractJsonString(
                     "{\"name\":\"a\\nb\"}", "name") != "a\nb")
                 failures.Add("json escape newline");
-            Config fc = Config.Parse(
-                "port=8765\ntokenhash=" + hash +
-                "\npasswordenc=QUJD\nfilesfolder=D:\\ClassFiles\n",
-                "config.txt");
-            if (fc.FilesFolderPath != "D:\\ClassFiles")
-                failures.Add("config filesfolder parse");
-            string cleanFolder, folderError;
-            if (!AgentServer.ValidateFilesFolderPath("D:\\ClassFiles",
-                    out cleanFolder, out folderError) ||
-                cleanFolder != "D:\\ClassFiles")
-                failures.Add("files folder ok");
-            if (!AgentServer.ValidateFilesFolderPath("",
-                    out cleanFolder, out folderError) ||
-                cleanFolder.Length != 0)
-                failures.Add("files folder default");
-            if (AgentServer.ValidateFilesFolderPath("ClassFiles",
-                    out cleanFolder, out folderError))
-                failures.Add("files folder relative reject");
-            if (AgentServer.ValidateFilesFolderPath("C:\\",
-                    out cleanFolder, out folderError))
-                failures.Add("files folder root reject");
-            if (AgentServer.ValidateFilesFolderPath("C:\\Windows\\Temp",
-                    out cleanFolder, out folderError))
-                failures.Add("files folder windows reject");
+            if (string.IsNullOrEmpty(AgentServer.DownloadsFolder()))
+                failures.Add("downloads folder resolves");
             if (failures.Count == 0)
             {
                 Console.WriteLine("SELFTEST OK");

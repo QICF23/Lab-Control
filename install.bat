@@ -24,9 +24,6 @@ if not exist "%CSC%" (
 
 if not exist "%DIR%" mkdir "%DIR%"
 
-rem Shared folder for phone <-> PC file sharing (app Files button).
-if not exist "C:\Users\Public\LabControlFiles" mkdir "C:\Users\Public\LabControlFiles"
-
 rem Install or update: stop the current service, compile the new
 rem agent to a temporary exe, self-test it, then replace the old
 rem exe. The existing config (token + password) is kept.
