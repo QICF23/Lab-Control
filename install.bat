@@ -42,6 +42,11 @@ if not errorlevel 1 (
   )
 )
 taskkill /F /IM LabControlAgent.exe >nul 2>&1
+taskkill /F /IM "LabControlAgent*.exe" >nul 2>&1
+rem A leftover test/console agent (possibly under another exe name) can
+rem keep holding port 8765 and answering the phone while the real
+rem service cannot start. Find and close whoever holds the port.
+call :freeport
 timeout /t 1 /nobreak >nul
 
 echo Compiling LabControlAgent.exe ...
@@ -132,16 +137,21 @@ sc description LabControl "Local-network control agent for the training lab (Lab
 sc failure LabControl reset= 86400 actions= restart/5000/restart/5000/restart/5000 >nul
 sc failureflag LabControl 1 >nul 2>&1
 
+rem Let the agent write startup failures to the Windows Event Log.
+powershell -NoProfile -Command "if (-not [System.Diagnostics.EventLog]::SourceExists('LabControlAgent')) { New-EventLog -LogName Application -Source LabControlAgent }" >nul 2>&1
+
 echo Starting Lab Control service...
+call :freeport
 sc start LabControl >nul 2>&1
-set "RUNNING="
-for /L %%i in (1,1,15) do (
-  sc query LabControl | findstr /C:"RUNNING" >nul 2>&1
-  if not errorlevel 1 set "RUNNING=1"
-  if defined RUNNING goto :checkport
-  timeout /t 1 /nobreak >nul
+call :waitrunning
+if not defined RUNNING (
+  echo Service did not start on the first try.
+  echo Checking port 8765 for a leftover process and retrying once...
+  call :freeport
+  timeout /t 2 /nobreak >nul
+  sc start LabControl >nul 2>&1
+  call :waitrunning
 )
-:checkport
 if defined RUNNING (
   echo Service is RUNNING and will start automatically with Windows.
   netstat -an | findstr /C:":8765" | findstr /C:"LISTENING" >nul 2>&1
@@ -154,10 +164,9 @@ if defined RUNNING (
 ) else (
   echo ERROR: the Lab Control service did not start.
   sc query LabControl
-  echo Last lines of the agent log:
-  powershell -NoProfile -Command "Get-Content '%DIR%\agent.log' -Tail 10 -ErrorAction SilentlyContinue"
+  call :showfailure
   echo Restart the PC and run install.bat again as administrator.
-  echo If it still fails, send a photo of this window.
+  echo If it still fails, send a photo of this whole window.
   pause
   exit /b 1
 )
@@ -194,3 +203,55 @@ echo enter the token, then tap Discover to add this PC.
 echo.
 pause
 endlocal
+exit /b 0
+
+rem ---------------------------------------------------------------
+rem :freeport - close any process listening on TCP 8765. A leftover
+rem console/test agent holding the port makes the service fail to
+rem start (port already in use) while lock/unlock still seem to work
+rem through the leftover process. The holder is named on screen
+rem before it is closed. System (PID 4) is never touched.
+:freeport
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$conns = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue;" ^
+  "foreach ($ownerPid in ($conns | Select-Object -ExpandProperty OwningProcess -Unique)) {" ^
+  "  if ($ownerPid -le 4) { continue }" ^
+  "  $proc = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue;" ^
+  "  if (-not $proc) { continue }" ^
+  "  $path = ''; try { $path = $proc.Path } catch {}" ^
+  "  Write-Host ('Port 8765 is held by ' + $proc.ProcessName + ' (PID ' + $ownerPid + ') ' + $path + ' - closing it so the service can start...');" ^
+  "  Stop-Process -Id $ownerPid -Force -ErrorAction SilentlyContinue }"
+exit /b 0
+
+rem :waitrunning - wait up to 15 seconds for the service to report
+rem RUNNING. Sets RUNNING=1 on success, leaves it undefined otherwise.
+:waitrunning
+set "RUNNING="
+for /L %%i in (1,1,15) do (
+  if not defined RUNNING (
+    sc query LabControl | findstr /C:"RUNNING" >nul 2>&1
+    if not errorlevel 1 set "RUNNING=1"
+    if not defined RUNNING timeout /t 1 /nobreak >nul
+  )
+)
+exit /b 0
+
+rem :showfailure - diagnostics when the service will not start: who
+rem holds port 8765, the agent log tail, and recent Event Log errors.
+rem Kept outside any if-block because the PowerShell lines contain
+rem parentheses, which break cmd block parsing.
+:showfailure
+echo --- Who is holding port 8765 now? ---
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$conns = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue;" ^
+  "if (-not $conns) { Write-Host 'Nobody is listening on port 8765.' }" ^
+  "foreach ($c in $conns) { $ownerPid = $c.OwningProcess;" ^
+  "  $proc = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue;" ^
+  "  $path = ''; try { $path = $proc.Path } catch {}" ^
+  "  Write-Host ('Port 8765 held by ' + $proc.ProcessName + ' (PID ' + $ownerPid + ') ' + $path) }"
+echo --- Last lines of the agent log ---
+powershell -NoProfile -Command "if (Test-Path '%DIR%\agent.log') { Get-Content '%DIR%\agent.log' -Tail 15 } else { Write-Host 'No agent.log file was created.' }"
+echo --- Windows Event Log, last 10 minutes ---
+powershell -NoProfile -Command "Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='LabControlAgent'; StartTime=(Get-Date).AddMinutes(-10)} -MaxEvents 3 -ErrorAction SilentlyContinue | Format-List TimeCreated, Id, Message"
+powershell -NoProfile -Command "Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Service Control Manager'; StartTime=(Get-Date).AddMinutes(-10)} -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, Id, Message"
+exit /b 0

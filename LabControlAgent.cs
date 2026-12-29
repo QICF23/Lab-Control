@@ -68,6 +68,37 @@ namespace LabControl
             return c;
         }
 
+        // Returns a plain reason when the config is unusable, else null.
+        // A broken config must never make the service vanish silently:
+        // the caller logs this reason before giving up.
+        public string Validate()
+        {
+            if (Port < 1 || Port > 65535)
+                return "config port is invalid: " + Port;
+            if (string.IsNullOrEmpty(TokenHash))
+                return "config has no tokenhash (run setup-again.bat)";
+            if (TokenHash.Length != 64)
+                return "config tokenhash is damaged (length " +
+                    TokenHash.Length + ", expected 64; run setup-again.bat)";
+            foreach (char ch in TokenHash)
+            {
+                bool hex = (ch >= '0' && ch <= '9') ||
+                    (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+                if (!hex)
+                    return "config tokenhash is damaged (not hex; " +
+                        "run setup-again.bat)";
+            }
+            if (string.IsNullOrEmpty(PasswordEnc))
+                return "config has no passwordenc (run setup-again.bat)";
+            try { Convert.FromBase64String(PasswordEnc); }
+            catch
+            {
+                return "config passwordenc is damaged (not base64; " +
+                    "run setup-again.bat)";
+            }
+            return null;
+        }
+
         public void Save()
         {
             StringBuilder sb = new StringBuilder();
@@ -89,15 +120,49 @@ namespace LabControl
             string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + message;
             lock (Gate)
             {
+                bool written = false;
                 try
                 {
                     string dir = AppDomain.CurrentDomain.BaseDirectory;
                     File.AppendAllText(System.IO.Path.Combine(dir, "agent.log"),
                         line + Environment.NewLine, Encoding.UTF8);
+                    written = true;
                 }
                 catch { }
+                if (!written)
+                {
+                    // The exe folder may be unwritable in odd states; the
+                    // log must still land somewhere install.bat can show.
+                    try
+                    {
+                        string dir = System.IO.Path.Combine(
+                            Environment.GetFolderPath(
+                                Environment.SpecialFolder.CommonApplicationData),
+                            "LabControl");
+                        Directory.CreateDirectory(dir);
+                        File.AppendAllText(
+                            System.IO.Path.Combine(dir, "agent.log"),
+                            line + Environment.NewLine, Encoding.UTF8);
+                    }
+                    catch { }
+                }
                 if (ToConsole) { try { Console.WriteLine(line); } catch { } }
             }
+        }
+
+        // Startup failures also go to the Windows Event Log, so even if
+        // agent.log cannot be written the reason is never lost.
+        public static void Fatal(string message)
+        {
+            Write("FATAL: " + message);
+            try
+            {
+                if (!EventLog.SourceExists("LabControlAgent"))
+                    EventLog.CreateEventSource("LabControlAgent", "Application");
+                EventLog.WriteEntry("LabControlAgent", message,
+                    EventLogEntryType.Error);
+            }
+            catch { }
         }
     }
 
@@ -165,14 +230,36 @@ namespace LabControl
 
         protected override void OnStart(string[] args)
         {
-            Config cfg = Config.Load(configPath);
-            server = new AgentServer(cfg);
-            server.Start();
-            Log.Write("Service started on port " + cfg.Port);
+            Log.Write("Service starting. Config: " + configPath);
+            try
+            {
+                if (!File.Exists(configPath))
+                    throw new InvalidOperationException(
+                        "config file not found: " + configPath +
+                        " (run install.bat or setup-again.bat)");
+                Config cfg = Config.Load(configPath);
+                string problem = cfg.Validate();
+                if (problem != null)
+                    throw new InvalidOperationException(problem);
+                Log.Write("Config OK. Port " + cfg.Port +
+                    ", token and password present.");
+                server = new AgentServer(cfg);
+                server.Start();
+                Log.Write("Service started, listening on port " + cfg.Port);
+            }
+            catch (Exception ex)
+            {
+                // Never die quietly: log the exact reason, then let the
+                // service manager record the failure (recovery restart
+                // and the Event Log entry both depend on it).
+                Log.Fatal("Service could not start: " + ex.Message);
+                throw;
+            }
         }
 
         protected override void OnStop()
         {
+            Log.Write("Service stopping.");
             if (server != null) server.Stop();
             Log.Write("Service stopped");
         }
@@ -192,8 +279,22 @@ namespace LabControl
 
         public void Start()
         {
+            Log.Write("Opening TCP port " + cfg.Port + " ...");
             listener = new TcpListener(IPAddress.Any, cfg.Port);
-            listener.Start();
+            try { listener.Start(); }
+            catch (SocketException ex)
+            {
+                // AddressAlreadyInUse: another process (for example a
+                // leftover test agent) holds our port and is answering
+                // the phone while this service cannot start.
+                if (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
+                    throw new InvalidOperationException(
+                        "port " + cfg.Port + " is already in use by " +
+                        "another process. Close that process (or restart " +
+                        "the PC) and start the service again.", ex);
+                throw;
+            }
+            Log.Write("Port " + cfg.Port + " is open.");
             running = true;
             thread = new Thread(AcceptLoop);
             thread.IsBackground = true;
@@ -2233,19 +2334,35 @@ namespace LabControl
             if (mode == "--console")
             {
                 Log.ToConsole = true;
-                Config cfg = Config.Load(configPath);
-                AgentServer server = new AgentServer(cfg);
-                server.Start();
-                Console.WriteLine("Lab Control console mode on port " + cfg.Port +
-                    ". Press Enter to stop.");
-                Console.ReadLine();
-                server.Stop();
-                return 0;
+                Log.Write("Console mode starting. Config: " + configPath);
+                try
+                {
+                    Config cfg = Config.Load(configPath);
+                    string problem = cfg.Validate();
+                    if (problem != null)
+                        throw new InvalidOperationException(problem);
+                    AgentServer server = new AgentServer(cfg);
+                    server.Start();
+                    Console.WriteLine("Lab Control console mode on port " +
+                        cfg.Port + ". Press Enter to stop.");
+                    Console.ReadLine();
+                    server.Stop();
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    Log.Fatal("Console mode could not start: " + ex.Message);
+                    Console.WriteLine("ERROR: " + ex.Message);
+                    return 1;
+                }
             }
 
             // Service mode. When double-clicked by a user this will fail;
             // that is expected - use install.bat / --console instead.
+            Log.Write("Agent process starting in service mode. Config: " +
+                configPath);
             ServiceBase.Run(new AgentService(configPath));
+            Log.Write("Agent process exiting (service mode).");
             return 0;
         }
 
@@ -2348,6 +2465,20 @@ namespace LabControl
                 "config.txt");
             if (c.Port != 8765 || c.TokenHash != hash || c.PasswordEnc != "QUJD")
                 failures.Add("config parse");
+            if (c.Validate() != null) failures.Add("config validate ok");
+            Config badCfg = Config.Parse("port=8765\n", "config.txt");
+            if (badCfg.Validate() == null) failures.Add("config validate empty");
+            badCfg = Config.Parse(
+                "port=99999\ntokenhash=" + hash + "\npasswordenc=QUJD\n",
+                "config.txt");
+            if (badCfg.Validate() == null) failures.Add("config validate port");
+            badCfg = Config.Parse(
+                "port=8765\ntokenhash=xyz\npasswordenc=QUJD\n", "config.txt");
+            if (badCfg.Validate() == null) failures.Add("config validate hash");
+            badCfg = Config.Parse(
+                "port=8765\ntokenhash=" + hash + "\npasswordenc=!!!\n",
+                "config.txt");
+            if (badCfg.Validate() == null) failures.Add("config validate pw");
 
             // JSON escaping
             if (AgentServer.JsonEscape("a\"b\\c") != "a\\\"b\\\\c")
