@@ -120,11 +120,15 @@ public class MainActivity extends Activity {
     // Agent version this app release expects on the PCs. Bump together
     // with the app version whenever the agent changes; PCs reporting
     // an older agent get a "PC update needed" button on their card.
-    static final String EXPECTED_AGENT_VERSION = "5.27";
+    static final String EXPECTED_AGENT_VERSION = "5.28";
+    // Pinned to this app release's expected agent version, so a newer
+    // agent published later never reaches an older app by mistake.
     static final String AGENT_SOURCE_URL =
-            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/LabControlAgent.cs";
+            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/"
+            + EXPECTED_AGENT_VERSION + "/LabControlAgent.cs";
     static final String AGENT_SIGNATURE_URL =
-            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/LabControlAgent.cs.sig";
+            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/"
+            + EXPECTED_AGENT_VERSION + "/LabControlAgent.cs.sig";
     List<Pc> pendingUploadTargets; // PCs chosen for the next file send
     Runnable pendingUploadDone;  // refresh the file list after an upload
 
@@ -2022,6 +2026,25 @@ public class MainActivity extends Activity {
             c.addView(upd, lpTop(-1, -2, 0, 10));
         }
 
+        // PC agent newer than this app: never offer a downgrade.
+        // Basic commands keep working; new features may need a
+        // newer app, so say so plainly.
+        if (pc.status == 1 && !busy && compareVersions(pc.agentVersion,
+                EXPECTED_AGENT_VERSION) > 0) {
+            LinearLayout newer = new LinearLayout(this);
+            newer.setOrientation(LinearLayout.HORIZONTAL);
+            newer.setGravity(Gravity.CENTER_VERTICAL);
+            newer.setPadding(dp(10), dp(8), dp(10), dp(8));
+            newer.setBackground(bordered(WARN_SOFT, 12));
+            newer.addView(text(t(
+                    "পিসির এজেন্ট অ্যাপের চেয়ে নতুন (এজেন্ট "
+                            + pc.agentVersion + ")। নতুন ফিচারের জন্য অ্যাপ আপডেট করুন; লক, আনলকসহ মৌলিক কাজ আগের মতোই চলবে।",
+                    "This PC's agent is newer than the app (agent "
+                            + pc.agentVersion + "). Update the app for new features; lock, unlock and other basic actions keep working."),
+                    12, WARN, true), lp(0, -2, 1));
+            c.addView(newer, lpTop(-1, -2, 0, 10));
+        }
+
         // primary: lock / unlock
         LinearLayout primary = new LinearLayout(this);
         primary.setOrientation(LinearLayout.HORIZONTAL);
@@ -3241,8 +3264,19 @@ public class MainActivity extends Activity {
             return;
         }
         final List<Pc> online = new ArrayList<Pc>();
-        for (Pc pc : targets) if (pc.status == 1 && pc.job == null)
-            online.add(pc);
+        int newerCount = 0;
+        for (Pc pc : targets) if (pc.status == 1 && pc.job == null) {
+            // Never send an older agent to a PC that already runs a
+            // newer one; equal-version reinstall stays allowed.
+            if (compareVersions(pc.agentVersion,
+                    EXPECTED_AGENT_VERSION) > 0) newerCount++;
+            else online.add(pc);
+        }
+        if (online.isEmpty() && newerCount > 0) {
+            toast(t("নির্বাচিত পিসির এজেন্ট অ্যাপের চেয়ে নতুন। নতুন ফিচারের জন্য অ্যাপ আপডেট করুন।",
+                    "The selected PCs already run a newer agent. Update the app for new features."));
+            return;
+        }
         if (online.isEmpty()) {
             toast(t("নির্বাচিত পিসিগুলো অনলাইন নেই। পিসি চালু করে আবার চেষ্টা করুন।",
                     "The selected PCs are not online. Turn them on and try again."));
@@ -3281,7 +3315,8 @@ public class MainActivity extends Activity {
                             Charset.forName("UTF-8")).trim();
                     String v = sourceAgentVersion(new String(source,
                             Charset.forName("UTF-8")));
-                    if (!v.isEmpty()) targetVersion = v;
+                    if (!EXPECTED_AGENT_VERSION.equals(v))
+                        throw new Exception("version mismatch");
                     if (source.length == 0 || signature.isEmpty())
                         throw new Exception("empty");
                 } catch (Exception e) {

@@ -275,7 +275,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.27";
+        internal const string AgentVersion = "5.28";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -3054,11 +3054,11 @@ namespace LabControl
                 failures.Add("update signature wrong signature");
             if (AgentServer.VerifyUpdateSignature(sigData, "not base64!"))
                 failures.Add("update signature garbage");
-            if (AgentServer.CompareVersions("5.27", "5.26") <= 0)
+            if (AgentServer.CompareVersions("5.28", "5.27") <= 0)
                 failures.Add("version compare newer");
-            if (AgentServer.CompareVersions("5.26", "5.27") >= 0)
+            if (AgentServer.CompareVersions("5.27", "5.28") >= 0)
                 failures.Add("version compare older");
-            if (AgentServer.CompareVersions("5.27", "5.27") != 0)
+            if (AgentServer.CompareVersions("5.28", "5.28") != 0)
                 failures.Add("version compare equal");
             if (AgentServer.CompareVersions("5.10", "5.9") <= 0)
                 failures.Add("version compare numeric");
