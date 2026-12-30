@@ -120,7 +120,14 @@ public class MainActivity extends Activity {
     // Agent version this app release expects on the PCs. Bump together
     // with the app version whenever the agent changes; PCs reporting
     // an older agent get a "PC update needed" button on their card.
-    static final String EXPECTED_AGENT_VERSION = "5.30";
+    static final String EXPECTED_AGENT_VERSION = "5.31";
+    // Agents before 5.30 carry the broken swap script (timeout.exe
+    // waits that never wait inside a service), so sending them an
+    // app update can leave the PC not answering. Never update those
+    // from the app; they need install.bat once, after which every
+    // update comes from the app safely.
+    static final String MIN_SAFE_UPDATER_VERSION = "5.30";
+    static boolean agentUpdateRunning = false;
     // Pinned to this app release's expected agent version, so a newer
     // agent published later never reaches an older app by mistake.
     static final String AGENT_SOURCE_URL =
@@ -1814,6 +1821,8 @@ public class MainActivity extends Activity {
 
         if (phoneIp() == null) listLayout.addView(wifiBanner());              // (10)
         if (!current.isEmpty()) listLayout.addView(filterBar());               // (5)
+        View updBanner = updateBanner(current);
+        if (updBanner != null) listLayout.addView(updBanner);
         if (selectMode) listLayout.addView(selectBar());                      // (4)
 
         if (current.isEmpty()) {
@@ -1843,6 +1852,61 @@ public class MainActivity extends Activity {
             return;
         }
         for (Pc pc : visible) listLayout.addView(selectMode ? compactCard(pc) : pcCard(pc));
+    }
+
+    boolean safeToUpdateFromApp(Pc pc) {
+        return !pc.agentVersion.isEmpty()
+                && compareVersions(pc.agentVersion,
+                        MIN_SAFE_UPDATER_VERSION) >= 0;
+    }
+
+    // One banner above the PC list when updates are available,
+    // with a count badge and a single update-all button. Cards no
+    // longer carry an "up to date" message.
+    View updateBanner(List<Pc> current) {
+        final List<Pc> need = new ArrayList<Pc>();
+        int unsafe = 0;
+        for (Pc pc : current) if (needsAgentUpdate(pc)) {
+            need.add(pc);
+            if (!safeToUpdateFromApp(pc)) unsafe++;
+        }
+        if (need.isEmpty()) return null;
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.HORIZONTAL);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        banner.setPadding(dp(12), dp(10), dp(12), dp(10));
+        banner.setBackground(bordered(WARN_SOFT, 14));
+        LinearLayout.LayoutParams bp = lpTop(-1, -2, 0, 0);
+        bp.bottomMargin = dp(10);
+        banner.setLayoutParams(bp);
+        TextView badge = text(String.valueOf(need.size()), 13,
+                Color.WHITE, true);
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(dp(8), dp(2), dp(8), dp(2));
+        badge.setBackground(rounded(WARN, 12));
+        banner.addView(badge, lp(-2, -2, 0));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tp = lp(0, -2, 1);
+        tp.leftMargin = dp(10);
+        banner.addView(texts, tp);
+        texts.addView(text(need.size()
+                + t("টি পিসিতে আপডেট আছে", " PC(s) have an update"),
+                14, INK, true));
+        if (unsafe > 0) texts.addView(text(unsafe + t(
+                "টি পিসির এজেন্ট অনেক পুরনো, সেগুলোতে একবার install.bat চালাতে হবে।",
+                " PC(s) run a very old agent and need install.bat once."),
+                12, WARN, false), lpTop(-1, -2, 0, 3));
+        Button all = baseButton(t("সব আপডেট করুন", "Update all"),
+                Color.WHITE, ACCENT, false);
+        all.setTypeface(Typeface.DEFAULT_BOLD);
+        all.setTextSize(13);
+        all.setPadding(dp(14), dp(8), dp(14), dp(8));
+        all.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { updatePcs(need); }
+        });
+        banner.addView(all, lp(-2, SMALL, 0));
+        return banner;
     }
 
     TextView lockPill(boolean locked) {
@@ -2007,9 +2071,14 @@ public class MainActivity extends Activity {
             upd.setBackground(bordered(WARN_SOFT, 12));
             String cur = pc.agentVersion.isEmpty()
                     ? t("পুরনো", "old") : pc.agentVersion;
-            upd.addView(text(t("পিসি আপডেট দরকার (এজেন্ট ", "PC update needed (agent ")
-                    + cur + " → " + EXPECTED_AGENT_VERSION + ")",
+            boolean safe = safeToUpdateFromApp(pc);
+            upd.addView(text(safe
+                    ? t("পিসি আপডেট দরকার (এজেন্ট ", "PC update needed (agent ")
+                        + cur + " → " + EXPECTED_AGENT_VERSION + ")"
+                    : t("এজেন্ট অনেক পুরনো (" + cur + ")। একবার install.bat চালান, এরপর আপডেট অ্যাপ থেকেই যাবে।",
+                        "Agent is very old (" + cur + "). Run install.bat once; after that, updates come from the app."),
                     12, WARN, true), lp(0, -2, 1));
+            if (safe) {
             Button updBtn = baseButton(t("আপডেট পাঠান", "Send update"),
                     Color.WHITE, ACCENT, false);
             updBtn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2023,24 +2092,8 @@ public class MainActivity extends Activity {
                 }
             });
             upd.addView(updBtn, lp(-2, SMALL, 0));
+            }
             c.addView(upd, lpTop(-1, -2, 0, 10));
-        }
-
-        // PC agent matches this app: say so plainly, so it is clear
-        // no update is needed (previously nothing was shown at all).
-        if (pc.status == 1 && !busy && !pc.agentVersion.isEmpty()
-                && compareVersions(pc.agentVersion,
-                        EXPECTED_AGENT_VERSION) == 0) {
-            LinearLayout upToDate = new LinearLayout(this);
-            upToDate.setOrientation(LinearLayout.HORIZONTAL);
-            upToDate.setGravity(Gravity.CENTER_VERTICAL);
-            upToDate.setPadding(dp(10), dp(8), dp(10), dp(8));
-            upToDate.setBackground(bordered(OK_SOFT, 12));
-            upToDate.addView(text(t("এজেন্ট ", "Agent ")
-                    + pc.agentVersion
-                    + t(" • হালনাগাদ আছে", " \u2022 Up to date"),
-                    12, OK, true), lp(0, -2, 1));
-            c.addView(upToDate, lpTop(-1, -2, 0, 10));
         }
 
         // PC agent newer than this app: never offer a downgrade.
@@ -3016,6 +3069,7 @@ public class MainActivity extends Activity {
         box.setPadding(dp(20), dp(6), dp(20), dp(18));
         dlg.show();
         openDialogs.add(dlg);
+        agentUpdateRunning = true;
         pool.execute(new Runnable() {
             public void run() {
                 // Copy once to cache so the exact size is known and the
@@ -3093,6 +3147,7 @@ public class MainActivity extends Activity {
                 final int oks = okCount;
                 ui.post(new Runnable() {
                     public void run() {
+                        agentUpdateRunning = false;
                         dlg.dismiss();
                         if (err != null) {
                             toast(err);
@@ -3286,18 +3341,33 @@ public class MainActivity extends Activity {
     }
 
     void updatePcs(final List<Pc> targets) {
+        if (agentUpdateRunning) {
+            toast(t("আপডেট ইতিমধ্যে চলছে। শেষ হওয়া পর্যন্ত অপেক্ষা করুন।",
+                    "An update is already running. Please wait for it to finish."));
+            return;
+        }
         if (token().isEmpty()) {
             toast(t("আগে গোপন টোকেন দিন", "Enter the secret token first"));
             return;
         }
         final List<Pc> online = new ArrayList<Pc>();
         int newerCount = 0;
+        int unsafeCount = 0;
         for (Pc pc : targets) if (pc.status == 1 && pc.job == null) {
             // Never send an older agent to a PC that already runs a
             // newer one; equal-version reinstall stays allowed.
             if (compareVersions(pc.agentVersion,
                     EXPECTED_AGENT_VERSION) > 0) newerCount++;
+            // Agents before 5.30 have the broken swap script;
+            // updating them from the app can leave the PC silent.
+            else if (!safeToUpdateFromApp(pc)
+                    && needsAgentUpdate(pc)) unsafeCount++;
             else online.add(pc);
+        }
+        if (online.isEmpty() && unsafeCount > 0) {
+            toast(t("এই পিসিগুলোর এজেন্ট অনেক পুরনো। একবার install.bat চালান, এরপর আপডেট অ্যাপ থেকেই যাবে।",
+                    "These PCs run a very old agent. Run install.bat once; after that, updates come from the app."));
+            return;
         }
         if (online.isEmpty() && newerCount > 0) {
             toast(t("নির্বাচিত পিসির এজেন্ট অ্যাপের চেয়ে নতুন। নতুন ফিচারের জন্য অ্যাপ আপডেট করুন।",
@@ -3394,6 +3464,16 @@ public class MainActivity extends Activity {
                                 targetVersion);
                         lines.add(pc.name + ": " + (ok
                                 ? t("সফল", "Success") : result));
+                        // Strictly one PC at a time, each confirmed
+                        // answering before the next. Stop at the
+                        // first failure so one bad PC cannot take
+                        // the rest down with it.
+                        if (!ok) {
+                            if (i + 1 < online.size()) lines.add(t(
+                                    "বাকি পিসিতে আপডেট পাঠানো হয়নি।",
+                                    "The remaining PCs were not updated."));
+                            break;
+                        }
                     }
                 }
                 final String err = downloadError;
@@ -3410,9 +3490,13 @@ public class MainActivity extends Activity {
                                             "PC updated: ") + tv
                                     : lines.get(0));
                         } else {
-                            toast(oks + "/" + online.size()
-                                    + t("টি পিসি আপডেট হয়েছে",
+                            StringBuilder sb = new StringBuilder();
+                            sb.append(oks).append("/").append(online.size())
+                                    .append(t("টি পিসি আপডেট হয়েছে",
                                             " PCs updated"));
+                            for (String ln : lines)
+                                sb.append("\n").append(ln);
+                            toast(sb.toString());
                         }
                         refreshAll();
                     }
@@ -4718,22 +4802,6 @@ public class MainActivity extends Activity {
         row2.addView(deleteBtn, lp(0, ROW, 1));
         // Normal 14sp text; the shorter "Group name" label fits on
         // one line without shrinking.
-        LinearLayout row3 = new LinearLayout(this);
-        row3.setOrientation(LinearLayout.HORIZONTAL);
-        bar.addView(row3, lpTop(-1, -2, 0, 8));
-        Button updBtn = neutralButton(
-                t("নির্বাচিত পিসিতে আপডেট পাঠান", "Send update to selected PCs"),
-                R.drawable.ic_download);
-        updBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                if (selected.isEmpty()) {
-                    toast(t("কোনো পিসি নির্বাচন করা হয়নি", "No PC selected"));
-                    return;
-                }
-                updatePcs(new ArrayList<Pc>(selected));
-            }
-        });
-        row3.addView(updBtn, lp(0, ROW, 1));
         fitButtonRow(new Button[]{fileBtn, groupBtn, deleteBtn},
                 new String[]{t("ফাইল পাঠান", "Send file"),
                         t("গ্রুপের নাম", "Group name"),

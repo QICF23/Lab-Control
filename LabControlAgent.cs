@@ -275,7 +275,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.30";
+        internal const string AgentVersion = "5.31";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -1310,12 +1310,20 @@ namespace LabControl
                 string scriptPath = Path.Combine(dir, "apply-update.cmd");
                 File.WriteAllText(scriptPath, UpdateScript(dir, cfg.Port),
                     Encoding.ASCII);
-                ProcessStartInfo psi = new ProcessStartInfo(
-                    "cmd.exe", "/c \"" + scriptPath + "\"");
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.WorkingDirectory = dir;
-                Process.Start(psi);
+                // Launch the swap script fully detached from this
+                // service (one-time scheduled task as SYSTEM), so
+                // stopping the service can never take the script
+                // down with it mid-swap. Fall back to a direct
+                // start if Task Scheduler is unavailable.
+                if (!LaunchDetached(scriptPath, dir))
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo(
+                        "cmd.exe", "/c \"" + scriptPath + "\"");
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.WorkingDirectory = dir;
+                    Process.Start(psi);
+                }
                 return true;
             }
             catch (Exception ex)
@@ -1323,6 +1331,23 @@ namespace LabControl
                 detail = ex.Message;
                 return false;
             }
+        }
+
+        private static bool LaunchDetached(string scriptPath, string dir)
+        {
+            try
+            {
+                string output;
+                int code = RunProcess("schtasks.exe",
+                    "/create /tn LabControlAgentUpdate /tr \"cmd.exe /c \\""
+                    + scriptPath + "\\"\" /sc once /st 23:59"
+                    + " /ru SYSTEM /rl HIGHEST /f", 30000, out output);
+                if (code != 0) return false;
+                code = RunProcess("schtasks.exe",
+                    "/run /tn LabControlAgentUpdate", 30000, out output);
+                return code == 0;
+            }
+            catch { return false; }
         }
 
         private static string FindCompiler()
@@ -1398,7 +1423,10 @@ namespace LabControl
                 "set \"DIR=" + d + "\"",
                 "set \"LOG=%DIR%\\update.log\"",
                 "set \"PORT=" + port + "\"",
+                "schtasks /delete /tn LabControlAgentUpdate /f >nul 2>&1",
                 "call :log \"Applying agent update...\"",
+                "sc failure LabControl reset= 86400 actions= restart/5000/restart/10000/restart/30000 >>\"%LOG%\" 2>&1",
+                "sc failureflag LabControl 1 >>\"%LOG%\" 2>&1",
                 "rem Give the HTTP response time to reach the phone.",
                 "ping -n 4 127.0.0.1 >nul",
                 "if not exist \"%DIR%\\LabControlAgent.new.exe\" goto abortnonew",
