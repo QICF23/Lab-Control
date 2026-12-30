@@ -275,7 +275,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.31";
+        internal const string AgentVersion = "5.32";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -1339,8 +1339,8 @@ namespace LabControl
             {
                 string output;
                 int code = RunProcess("schtasks.exe",
-                    "/create /tn LabControlAgentUpdate /tr \"cmd.exe /c \\""
-                    + scriptPath + "\\"\" /sc once /st 23:59"
+                    "/create /tn LabControlAgentUpdate /tr \"cmd.exe /c "
+                    + scriptPath + "\" /sc once /st 23:59"
                     + " /ru SYSTEM /rl HIGHEST /f", 30000, out output);
                 if (code != 0) return false;
                 code = RunProcess("schtasks.exe",
@@ -1931,18 +1931,38 @@ namespace LabControl
             Send(stream, code, "application/json; charset=utf-8", json);
         }
 
-        // Heuristic: the Windows lock screen runs as its own process (LogonUI.exe)
-        // only while a session is locked. Checked fresh on every call since it
-        // changes often; GetProcessesByName is cheap.
+        // Lock state via the proven signal, checked inside the console
+        // session by a short-lived helper (--lockstate): unlocked means
+        // the input desktop is Default and the foreground window is not
+        // the lock picture. Process existence must NOT be used here:
+        // LogonUI/LockApp stay resident after unlock, which made the app
+        // report "locked" on an unlocked PC. Cached briefly so status
+        // polls do not spawn a helper every time.
+        private static readonly object _lockStateGate = new object();
+        private static bool _cachedLocked = false;
+        private static DateTime _cachedLockedAt = DateTime.MinValue;
+
         private static bool IsWorkstationLocked()
         {
-            try
-            {
-                return Process.GetProcessesByName("LogonUI").Length > 0;
-            }
-            catch
-            {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT)
                 return false;
+            lock (_lockStateGate)
+            {
+                if ((DateTime.UtcNow - _cachedLockedAt).TotalMilliseconds < 2000)
+                    return _cachedLocked;
+                try
+                {
+                    string detail;
+                    uint code;
+                    bool ran = Unlocker.RunInUserSession("--lockstate",
+                        out detail, out code);
+                    // Helper exit: 0 = unlocked, 10 = locked.
+                    if (ran || code == 10) _cachedLocked = (code == 10);
+                    else if (code == 0) _cachedLocked = false;
+                }
+                catch { }
+                _cachedLockedAt = DateTime.UtcNow;
+                return _cachedLocked;
             }
         }
 
@@ -2227,7 +2247,15 @@ namespace LabControl
         // (Default desktop), as SYSTEM. Used for lock and sleep.
         public static bool RunInUserSession(string args, out string detail)
         {
+            uint ignored;
+            return RunInUserSession(args, out detail, out ignored);
+        }
+
+        public static bool RunInUserSession(string args, out string detail,
+            out uint exitCode)
+        {
             detail = "";
+            exitCode = 1;
             uint sessionId = Native.WTSGetActiveConsoleSessionId();
             if (sessionId == 0xFFFFFFFF)
             {
@@ -2289,9 +2317,9 @@ namespace LabControl
                 }
 
                 Native.WaitForSingleObject(pi.hProcess, 8000);
-                uint exitCode = 1;
                 Native.GetExitCodeProcess(pi.hProcess, out exitCode);
-                Log.Write("User-session helper " + args + " exit code " + exitCode);
+                if (args != "--lockstate")
+                    Log.Write("User-session helper " + args + " exit code " + exitCode);
                 if (exitCode != 0)
                 {
                     detail = "কাজটি সম্পন্ন হয়নি (কোড " + exitCode + ")";
@@ -2431,6 +2459,22 @@ namespace LabControl
         }
 
         // Runs as SYSTEM in the console session on the Winlogon desktop.
+        // --lockstate: runs in the console session. Exit 0 = unlocked,
+        // 10 = locked, using the same proven signal as the unlock helper.
+        public static int LockStateMain()
+        {
+            try
+            {
+                int sessionId = Process.GetCurrentProcess().SessionId;
+                IntPtr hDefault = Native.OpenDesktop("Default", 0, false,
+                    Native.GENERIC_ALL);
+                bool unlocked = LooksUnlocked(sessionId, hDefault, false);
+                if (hDefault != IntPtr.Zero) Native.CloseDesktop(hDefault);
+                return unlocked ? 0 : 10;
+            }
+            catch { return 10; }
+        }
+
         public static int HelperMain(string configPath)
         {
             IntPtr hWinlogon = IntPtr.Zero;
@@ -2969,6 +3013,7 @@ namespace LabControl
             if (mode == "--selftest") return SelfTest();
             if (mode == "--setup") return Setup(configPath);
             if (mode == "--helper") return Unlocker.HelperMain(configPath);
+            if (mode == "--lockstate") return Unlocker.LockStateMain();
             if (mode == "--lockws") return Native.LockNow();
             if (mode == "--sleep") return Native.SleepNow();
 

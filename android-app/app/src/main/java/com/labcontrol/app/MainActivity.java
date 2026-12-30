@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
     // Agent version this app release expects on the PCs. Bump together
     // with the app version whenever the agent changes; PCs reporting
     // an older agent get a "PC update needed" button on their card.
-    static final String EXPECTED_AGENT_VERSION = "5.31";
+    static final String EXPECTED_AGENT_VERSION = "5.32";
     // Agents before 5.30 carry the broken swap script (timeout.exe
     // waits that never wait inside a service), so sending them an
     // app update can leave the PC not answering. Never update those
