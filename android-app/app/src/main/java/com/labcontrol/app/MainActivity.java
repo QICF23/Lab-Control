@@ -117,6 +117,14 @@ public class MainActivity extends Activity {
     static final int PORT = 8765;
     static final int REQ_PICK_FILE = 7001;
     static final long MAX_FILE_BYTES = 200L * 1024 * 1024;
+    // Agent version this app release expects on the PCs. Bump together
+    // with the app version whenever the agent changes; PCs reporting
+    // an older agent get a "PC update needed" button on their card.
+    static final String EXPECTED_AGENT_VERSION = "5.27";
+    static final String AGENT_SOURCE_URL =
+            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/LabControlAgent.cs";
+    static final String AGENT_SIGNATURE_URL =
+            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/LabControlAgent.cs.sig";
     List<Pc> pendingUploadTargets; // PCs chosen for the next file send
     Runnable pendingUploadDone;  // refresh the file list after an upload
 
@@ -132,13 +140,14 @@ public class MainActivity extends Activity {
         int status = 0; // 0 unknown, 1 on, 2 off, 4 wrong token (3 is shown while a job runs)
         long lastSeen = 0;
         Boolean locked = null; // null = unknown (off, or an older agent that doesn't report it)
+        String agentVersion = ""; // last agent version the PC reported
         volatile Job job;  // non-null while an action is running on this PC
         Pc(String name, String ip, String mac) { this.name = name; this.ip = ip; this.mac = mac; }
     }
 
     static class Result {
         boolean reachable, ok, authFail;
-        String message = "", pcName = "", mac = "";
+        String message = "", pcName = "", mac = "", agentVersion = "";
         Boolean locked = null;
     }
 
@@ -1984,6 +1993,35 @@ public class MainActivity extends Activity {
                     lpTop(-1, -2, 0, 8));
         }
 
+        // PC agent older than this app expects: offer the one-tap
+        // signed update instead of asking for install.bat again.
+        if (needsAgentUpdate(pc) && !busy) {
+            LinearLayout upd = new LinearLayout(this);
+            upd.setOrientation(LinearLayout.HORIZONTAL);
+            upd.setGravity(Gravity.CENTER_VERTICAL);
+            upd.setPadding(dp(10), dp(8), dp(10), dp(8));
+            upd.setBackground(bordered(WARN_SOFT, 12));
+            String cur = pc.agentVersion.isEmpty()
+                    ? t("পুরনো", "old") : pc.agentVersion;
+            upd.addView(text(t("পিসি আপডেট দরকার (এজেন্ট ", "PC update needed (agent ")
+                    + cur + " → " + EXPECTED_AGENT_VERSION + ")",
+                    12, WARN, true), lp(0, -2, 1));
+            Button updBtn = baseButton(t("আপডেট পাঠান", "Send update"),
+                    Color.WHITE, ACCENT, false);
+            updBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            updBtn.setTextSize(12);
+            updBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+            updBtn.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    List<Pc> one = new ArrayList<Pc>();
+                    one.add(pc);
+                    updatePcs(one);
+                }
+            });
+            upd.addView(updBtn, lp(-2, SMALL, 0));
+            c.addView(upd, lpTop(-1, -2, 0, 10));
+        }
+
         // primary: lock / unlock
         LinearLayout primary = new LinearLayout(this);
         primary.setOrientation(LinearLayout.HORIZONTAL);
@@ -2121,6 +2159,7 @@ public class MainActivity extends Activity {
         if (action.equals("test")) return t("টেস্ট", "Test");
         if (action.equals("file_send")) return t("ফাইল পাঠানো", "File sent");
         if (action.equals("file_get")) return t("ফাইল আনা", "File received");
+        if (action.equals("agent_update")) return t("পিসি আপডেট", "PC update");
         return t("অবস্থা যাচাই", "Check status");
     }
 
@@ -2135,6 +2174,7 @@ public class MainActivity extends Activity {
             {"সময়সূচি: চালু ও আনলক", "Schedule: turn on & unlock"},
             {"সব চালু ও আনলক", "Turn on & unlock all"},
             {"ফাইল পাঠানো", "File sent"}, {"ফাইল আনা", "File received"},
+            {"পিসি আপডেট", "PC update"},
         };
         for (String[] p : pairs)
             if (stored.equals(p[0]) || stored.equals(p[1])) return t(p[0], p[1]);
@@ -2148,6 +2188,14 @@ public class MainActivity extends Activity {
         String[][] exact = {
             {"টোকেন ভুল। মোবাইলে সঠিক টোকেন দিন।",
              "Wrong token. Enter the correct token on the phone."},
+            {"আপডেটের স্বাক্ষর মেলেনি, তাই বসানো হয়নি।",
+             "The update signature did not verify, so it was not installed."},
+            {"আপডেট বসানো যায়নি। আগের সংস্করণই চলছে।",
+             "Could not install the update. The previous version is still running."},
+            {"পুরনো সংস্করণে ফিরে যাওয়া যাবে না।",
+             "Going back to an older version is not allowed."},
+            {"আপডেট ইতিমধ্যে চলছে। কিছুক্ষণ অপেক্ষা করুন।",
+             "An update is already running. Please wait a moment."},
             {"shutdown.exe চালানো যায়নি", "Could not run shutdown.exe"},
             {"কোনো সক্রিয় লগইন সেশন নেই", "No active logon session"},
             {"winlogon পাওয়া যায়নি", "winlogon not found"},
@@ -2324,6 +2372,7 @@ public class MainActivity extends Activity {
             pc.status = r.authFail ? 4 : 1;
             pc.lastSeen = System.currentTimeMillis();
             pc.locked = r.locked;
+            if (!r.agentVersion.isEmpty()) pc.agentVersion = r.agentVersion;
             if (!r.mac.isEmpty() && !r.mac.equals(pc.mac)) pc.mac = r.mac;
             if (!r.pcName.isEmpty() && pc.name.equals(pc.ip)) pc.name = r.pcName;
             pc.msg = r.message;
@@ -2380,6 +2429,7 @@ public class MainActivity extends Activity {
             r.ok = o.optBoolean("ok", false);
             r.message = translateAgentMessage(o.optString("message", ""));
             r.pcName = o.optString("pc", "");
+            r.agentVersion = o.optString("agent", "");
             String mac = normalizeMac(o.optString("mac", ""));
             r.mac = mac == null ? "" : mac;
             r.locked = o.has("locked") ? (Boolean) o.optBoolean("locked", false) : null;
@@ -3113,6 +3163,286 @@ public class MainActivity extends Activity {
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+
+    // ---------- signed PC agent update ----------
+    // The app downloads the new agent source and its RSA signature
+    // from the project repository and posts both to each PC. The PC
+    // verifies the signature against the public key built into the
+    // agent before compiling or installing anything, keeps the old
+    // agent as a backup, restarts its service into the new version,
+    // and rolls back by itself if the new agent does not come up.
+    // The update code runs on the PC, never on the phone; the app
+    // only carries the signed package across the local network.
+
+    static int compareVersions(String a, String b) {
+        String[] pa = (a == null ? "" : a).split("\\.");
+        String[] pb = (b == null ? "" : b).split("\\.");
+        int n = Math.max(pa.length, pb.length);
+        for (int i = 0; i < n; i++) {
+            int va = 0, vb = 0;
+            try { if (i < pa.length) va = Integer.parseInt(pa[i]); }
+            catch (Exception ignored) {}
+            try { if (i < pb.length) vb = Integer.parseInt(pb[i]); }
+            catch (Exception ignored) {}
+            if (va != vb) return va < vb ? -1 : 1;
+        }
+        return 0;
+    }
+
+    boolean needsAgentUpdate(Pc pc) {
+        return pc.status == 1
+                && compareVersions(pc.agentVersion,
+                        EXPECTED_AGENT_VERSION) < 0;
+    }
+
+    byte[] downloadBytes(String url, long maxBytes) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection)
+                new URL(url).openConnection();
+        try {
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            int code = conn.getResponseCode();
+            if (code != 200) throw new Exception("http " + code);
+            InputStream in = conn.getInputStream();
+            java.io.ByteArrayOutputStream out =
+                    new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                if (out.size() > maxBytes)
+                    throw new Exception("too large");
+            }
+            in.close();
+            return out.toByteArray();
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    // Version claimed inside the downloaded agent source, so the app
+    // knows what to wait for after sending it.
+    static String sourceAgentVersion(String source) {
+        String needle = "AgentVersion = \"";
+        int i = source.indexOf(needle);
+        if (i < 0) return "";
+        i += needle.length();
+        int j = source.indexOf('"', i);
+        if (j <= i || j - i > 20) return "";
+        return source.substring(i, j);
+    }
+
+    void updatePcs(final List<Pc> targets) {
+        if (token().isEmpty()) {
+            toast(t("আগে গোপন টোকেন দিন", "Enter the secret token first"));
+            return;
+        }
+        final List<Pc> online = new ArrayList<Pc>();
+        for (Pc pc : targets) if (pc.status == 1 && pc.job == null)
+            online.add(pc);
+        if (online.isEmpty()) {
+            toast(t("নির্বাচিত পিসিগুলো অনলাইন নেই। পিসি চালু করে আবার চেষ্টা করুন।",
+                    "The selected PCs are not online. Turn them on and try again."));
+            return;
+        }
+        LinearLayout box = dialogBox();
+        final TextView status = text(
+                t("আপডেট ফাইল নামানো হচ্ছে...", "Downloading the update..."),
+                14, INK, false);
+        box.addView(status);
+        final ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(0);
+        box.addView(bar, lpTop(-1, -2, 0, 10));
+        final AlertDialog dlg = new TrackedBuilder(this)
+                .setTitle(t("পিসি আপডেট", "PC update"))
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        box.setPadding(dp(20), dp(6), dp(20), dp(18));
+        dlg.show();
+        openDialogs.add(dlg);
+        pool.execute(new Runnable() {
+            public void run() {
+                byte[] source = null;
+                String signature = "";
+                String targetVersion = EXPECTED_AGENT_VERSION;
+                String downloadError = null;
+                try {
+                    String bust = "?t=" + System.currentTimeMillis();
+                    source = downloadBytes(AGENT_SOURCE_URL + bust,
+                            2L * 1024 * 1024);
+                    signature = new String(downloadBytes(
+                            AGENT_SIGNATURE_URL + bust, 8192),
+                            Charset.forName("UTF-8")).trim();
+                    String v = sourceAgentVersion(new String(source,
+                            Charset.forName("UTF-8")));
+                    if (!v.isEmpty()) targetVersion = v;
+                    if (source.length == 0 || signature.isEmpty())
+                        throw new Exception("empty");
+                } catch (Exception e) {
+                    downloadError = t(
+                            "আপডেট ফাইল নামানো যায়নি। ফোনে ইন্টারনেট আছে কি না দেখুন।",
+                            "Could not download the update. Check the phone has internet.");
+                }
+                int okCount = 0;
+                final List<String> lines = new ArrayList<String>();
+                if (downloadError == null) {
+                    for (int i = 0; i < online.size(); i++) {
+                        final Pc pc = online.get(i);
+                        final int idx = i;
+                        final String tv = targetVersion;
+                        ui.post(new Runnable() {
+                            public void run() {
+                                status.setText(pc.name
+                                        + t("-এ আপডেট পাঠানো হচ্ছে (",
+                                                " — sending update (")
+                                        + (idx + 1) + "/" + online.size()
+                                        + ") → " + tv);
+                                bar.setProgress(0);
+                            }
+                        });
+                        String result = updateOne(pc, source, signature,
+                                targetVersion, new ProgressCb() {
+                            public void onProgress(final long done,
+                                    final long total) {
+                                ui.post(new Runnable() {
+                                    public void run() {
+                                        if (total > 0) bar.setProgress(
+                                                (int) (done * 100 / total));
+                                    }
+                                });
+                            }
+                        }, status);
+                        boolean ok = result == null;
+                        if (ok) okCount++;
+                        logAction(pc.name, "agent_update", ok,
+                                targetVersion);
+                        lines.add(pc.name + ": " + (ok
+                                ? t("সফল", "Success") : result));
+                    }
+                }
+                final String err = downloadError;
+                final int oks = okCount;
+                final String tv = targetVersion;
+                ui.post(new Runnable() {
+                    public void run() {
+                        dlg.dismiss();
+                        if (err != null) {
+                            toast(err);
+                        } else if (online.size() == 1) {
+                            toast(oks == 1
+                                    ? t("পিসি আপডেট হয়ে গেছে: ",
+                                            "PC updated: ") + tv
+                                    : lines.get(0));
+                        } else {
+                            toast(oks + "/" + online.size()
+                                    + t("টি পিসি আপডেট হয়েছে",
+                                            " PCs updated"));
+                        }
+                        refreshAll();
+                    }
+                });
+            }
+        });
+    }
+
+    // Sends the signed package to one PC, then polls its status
+    // until it answers with the new agent version. Returns null on
+    // success, otherwise a readable failure message.
+    String updateOne(Pc pc, byte[] source, String signature,
+            String targetVersion, ProgressCb cb,
+            final TextView status) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL("http://" + pc.ip + ":"
+                    + PORT + "/agent/update").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(180000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type",
+                    "application/octet-stream");
+            conn.setRequestProperty("X-LabControl-Token", token());
+            conn.setRequestProperty("X-LabControl-Signature", signature);
+            conn.setRequestProperty("X-LabControl-Version",
+                    targetVersion);
+            conn.setRequestProperty("Connection", "close");
+            conn.setFixedLengthStreamingMode(source.length);
+            OutputStream os = conn.getOutputStream();
+            int done = 0;
+            while (done < source.length) {
+                int n = Math.min(65536, source.length - done);
+                os.write(source, done, n);
+                done += n;
+                if (cb != null) cb.onProgress(done, source.length);
+            }
+            os.close();
+            int code = conn.getResponseCode();
+            InputStream is = code >= 400 ? conn.getErrorStream()
+                    : conn.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            if (is != null) {
+                BufferedReader br = new BufferedReader(
+                        new InputStreamReader(is,
+                                Charset.forName("UTF-8")));
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
+            }
+            JSONObject o;
+            try {
+                o = new JSONObject(sb.toString());
+            } catch (Exception parseError) {
+                // An agent from before signed updates existed does
+                // not know this path and answers plain-text 404.
+                return t("এই পিসির এজেন্ট অনেক পুরনো। শেষবারের মতো পিসিতে নতুন install.bat চালান, এরপর থেকে আপডেট অ্যাপ থেকেই যাবে।",
+                        "This PC's agent is too old. Run the new install.bat on the PC one last time; after that, updates will come from the app.");
+            }
+            if (!o.optBoolean("ok", false)) {
+                String m = translateAgentMessage(
+                        o.optString("message", ""));
+                return m.isEmpty()
+                        ? t("আপডেট বসানো যায়নি (কোড ",
+                                "Could not install the update (code ")
+                                + code + ")"
+                        : m;
+            }
+        } catch (Exception e) {
+            return t("আপডেট পাঠানো যায়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন।",
+                    "Could not send the update. Check the PC is on and on the same Wi-Fi.");
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        // Accepted: the PC restarts its agent into the new version.
+        // Wait until it answers with that version.
+        final String pcName = pc.name;
+        ui.post(new Runnable() {
+            public void run() {
+                status.setText(pcName + t(
+                        " আপডেট বসাচ্ছে, অপেক্ষা করুন...",
+                        " is installing the update, please wait..."));
+            }
+        });
+        long until = System.currentTimeMillis() + 90000;
+        while (System.currentTimeMillis() < until) {
+            try { Thread.sleep(3000); } catch (Exception ignored) {}
+            Result r = httpPost(pc.ip, "/status", 3000);
+            if (r.reachable && !r.authFail
+                    && compareVersions(r.agentVersion,
+                            targetVersion) >= 0) {
+                pc.agentVersion = r.agentVersion;
+                pc.status = 1;
+                pc.lastSeen = System.currentTimeMillis();
+                return null;
+            }
+        }
+        return t("পিসি নতুন সংস্করণে সাড়া দেয়নি। পিসি চালু আছে কি না দেখুন; আগের সংস্করণ নিজে ফিরে আসার কথা।",
+                "The PC did not answer with the new version. Check it is on; the previous version should have restored itself.");
     }
 
     // ---------- Wake-on-LAN ----------
@@ -4296,6 +4626,22 @@ public class MainActivity extends Activity {
         row2.addView(deleteBtn, lp(0, ROW, 1));
         // Normal 14sp text; the shorter "Group name" label fits on
         // one line without shrinking.
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
+        bar.addView(row3, lpTop(-1, -2, 0, 8));
+        Button updBtn = neutralButton(
+                t("নির্বাচিত পিসিতে আপডেট পাঠান", "Send update to selected PCs"),
+                R.drawable.ic_download);
+        updBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (selected.isEmpty()) {
+                    toast(t("কোনো পিসি নির্বাচন করা হয়নি", "No PC selected"));
+                    return;
+                }
+                updatePcs(new ArrayList<Pc>(selected));
+            }
+        });
+        row3.addView(updBtn, lp(0, ROW, 1));
         fitButtonRow(new Button[]{fileBtn, groupBtn, deleteBtn},
                 new String[]{t("ফাইল পাঠান", "Send file"),
                         t("গ্রুপের নাম", "Group name"),

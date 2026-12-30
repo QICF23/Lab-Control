@@ -22,6 +22,10 @@ Each PC stores its own sign-in PIN/password encrypted on that PC. The phone and 
 3. Enter the token in the app, tap "find PCs on the network" to discover and save the PCs (name, IP, MAC).
 4. Use the quick actions to power on and unlock all PCs, or control each PC individually.
 
+## PC agent updates from the app
+
+When a PC's agent is older than the app expects, the PC's card shows "PC update needed" with a **Send update** button. The app downloads the new agent source and its RSA signature from this repository and posts both to the PC over the local network. The PC verifies the signature against the public key built into the agent before compiling or installing anything, keeps the old agent as a backup, restarts its service into the new version, and rolls back by itself if the new agent does not come up. Token and PIN/password are kept. The update code runs on the PC, never on the phone. Installing this version once with `install.bat` enables updates from the app from then on.
+
 Wake-on-LAN power-on additionally needs a LAN cable, BIOS Wake on LAN enabled, and Windows wake settings — details in [README-Bangla.md](README-Bangla.md), the full Bengali guide.
 
 ## Building the app

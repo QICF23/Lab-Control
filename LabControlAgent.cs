@@ -16,6 +16,12 @@
 //   --helper [config]  internal: type password on Winlogon desktop
 //   --lockws / --sleep internal: lock or sleep inside the user session
 //   --selftest         offline logic tests, prints SELFTEST OK
+//
+// Agent updates arrive from the phone app (POST /agent/update) as
+// signed source code. The RSA signature is verified against the
+// public key built into this file before anything is compiled or
+// installed, so holding the shared token alone is never enough to
+// run new code on the PC.
 
 using System;
 using System.Collections.Generic;
@@ -269,7 +275,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.26";
+        internal const string AgentVersion = "5.27";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -365,10 +371,12 @@ namespace LabControl
                     // the real error.
                     // With Expect: 100-continue the upload body has not
                     // been sent yet; unread is set when we send the 100.
-                    if (path == "/files/upload" && !wantsContinue)
+                    if ((path == "/files/upload" || path == "/agent/update")
+                            && !wantsContinue)
                         unreadBodyBytes = IsChunked(headers) ? -1
                             : Math.Max(0, contentLength - leftover.Length);
-                    if (wantsContinue && path != "/files/upload")
+                    if (wantsContinue && path != "/files/upload"
+                            && path != "/agent/update")
                     {
                         byte[] cont = Encoding.ASCII.GetBytes(
                             "HTTP/1.1 100 Continue\r\n\r\n");
@@ -376,7 +384,7 @@ namespace LabControl
                         stream.Flush();
                     }
                     body = "";
-                    if (path != "/files/upload")
+                    if (path != "/files/upload" && path != "/agent/update")
                     {
                         if (contentLength < 0) contentLength = 0;
                         if (IsChunked(headers))
@@ -474,6 +482,13 @@ namespace LabControl
                         HandleFileRequest(stream, client, path, query, headers,
                             leftover, contentLength, body, remote,
                             wantsContinue);
+                        return;
+                    }
+
+                    if (method == "POST" && path == "/agent/update")
+                    {
+                        HandleAgentUpdate(stream, client, headers,
+                            leftover, contentLength, remote, wantsContinue);
                         return;
                     }
 
@@ -974,6 +989,401 @@ namespace LabControl
                 }
             }
             return "";
+        }
+
+
+        // ---------- signed agent update ----------
+        // The phone app downloads the new agent source and its RSA
+        // signature, then posts both here. Nothing is compiled or
+        // installed unless the signature verifies against this public
+        // key (the private key never leaves the developer) and the
+        // shared token matches. The update itself is applied by a
+        // small script this agent writes: it stops the service,
+        // keeps the old exe as a backup, puts the new exe in place,
+        // starts the service again, and restores the backup if the
+        // new agent does not come up listening. Config, token and
+        // password files are never touched.
+        private const string UpdatePublicModulus =
+            "2sNWGOlRJyR28pUrcwBYcNQEVLtvdhgwKFZ53plGfIZYMNh9fg3/gkM5lK+yZ95rP+IaIhm9ED1X458bfOM9b8myd3FzuG4avvkBNywN87/lG+ekiget4ojqxxdE8oZubiaH7AJO/gXBtnJpXn4h2VSz/N/ZPGa9YT4fa+tcQJtsJAv9bgIyeJhKsnP2Gj1JWOXjFKAeBSXfBLM3uIEJCz/XCqXMA7tK+xo8b+m4uWId6eB8FrGnEdBXYcqqXmMO3rLN2cMNFeDAFnYWOAtNSUYzL0FeEc3Pn/yEAgfkK6GHCCZw4Z3UrhB5rvsMS/ZZpAWsKITEmUmOHsgPf+hDlQ==";
+        private const string UpdatePublicExponent = "AQAB";
+        private const long MaxUpdateBytes = 2L * 1024 * 1024;
+        private static readonly object UpdateGate = new object();
+
+        internal static bool VerifyUpdateSignature(byte[] data,
+            string signatureBase64)
+        {
+            try
+            {
+                if (data == null || data.Length == 0 ||
+                    string.IsNullOrEmpty(signatureBase64)) return false;
+                byte[] signature = Convert.FromBase64String(
+                    signatureBase64.Trim());
+                using (RSACryptoServiceProvider rsa =
+                    new RSACryptoServiceProvider())
+                {
+                    RSAParameters par = new RSAParameters();
+                    par.Modulus = Convert.FromBase64String(
+                        UpdatePublicModulus);
+                    par.Exponent = Convert.FromBase64String(
+                        UpdatePublicExponent);
+                    rsa.ImportParameters(par);
+                    return rsa.VerifyData(data,
+                        CryptoConfig.MapNameToOID("SHA256"), signature);
+                }
+            }
+            catch { return false; }
+        }
+
+        // Compares dotted versions: negative when a < b, 0 when equal.
+        internal static int CompareVersions(string a, string b)
+        {
+            string[] pa = (a ?? "").Split('.');
+            string[] pb = (b ?? "").Split('.');
+            int n = Math.Max(pa.Length, pb.Length);
+            for (int i = 0; i < n; i++)
+            {
+                int va = 0, vb = 0;
+                if (i < pa.Length) int.TryParse(pa[i], out va);
+                if (i < pb.Length) int.TryParse(pb[i], out vb);
+                if (va != vb) return va < vb ? -1 : 1;
+            }
+            return 0;
+        }
+
+        // The version the posted source claims to be, from its own
+        // AgentVersion constant; "" when it does not look like agent
+        // source at all.
+        internal static string SourceAgentVersion(string source)
+        {
+            if (string.IsNullOrEmpty(source) ||
+                source.IndexOf("namespace LabControl") < 0) return "";
+            string needle = "AgentVersion = \"";
+            int i = source.IndexOf(needle);
+            if (i < 0) return "";
+            i += needle.Length;
+            int j = source.IndexOf('"', i);
+            if (j <= i || j - i > 20) return "";
+            string v = source.Substring(i, j - i);
+            foreach (char ch in v)
+                if (!char.IsDigit(ch) && ch != '.') return "";
+            return v;
+        }
+
+        private void HandleAgentUpdate(NetworkStream stream,
+            TcpClient client, Dictionary<string, string> headers,
+            byte[] leftover, long contentLength, string remote,
+            bool wantsContinue)
+        {
+            string token;
+            if (!headers.TryGetValue("x-labcontrol-token", out token))
+                token = "";
+            if (!Crypto.TokenMatches(token, cfg.TokenHash))
+            {
+                Log.Write("Rejected /agent/update from " + remote +
+                    " (wrong token)");
+                Thread.Sleep(1000);
+                SendJson(stream, 401, false,
+                    "টোকেন ভুল। মোবাইলে সঠিক টোকেন দিন।");
+                return;
+            }
+            string signature, claimedVersion;
+            if (!headers.TryGetValue("x-labcontrol-signature",
+                    out signature)) signature = "";
+            if (!headers.TryGetValue("x-labcontrol-version",
+                    out claimedVersion)) claimedVersion = "";
+            bool chunked = IsChunked(headers);
+            if ((!chunked && (contentLength <= 0 ||
+                    contentLength > MaxUpdateBytes)) ||
+                signature.Length == 0 || claimedVersion.Length == 0)
+            {
+                SendJson(stream, 400, false,
+                    "আপডেটের অনুরোধ ঠিক নয়। আবার চেষ্টা করুন।");
+                return;
+            }
+            if (!Monitor.TryEnter(UpdateGate))
+            {
+                SendJson(stream, 409, false,
+                    "আপডেট ইতিমধ্যে চলছে। কিছুক্ষণ অপেক্ষা করুন।");
+                return;
+            }
+            try
+            {
+                client.ReceiveTimeout = 120000;
+                client.SendTimeout = 120000;
+                if (wantsContinue)
+                {
+                    byte[] cont = Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 100 Continue\r\n\r\n");
+                    stream.Write(cont, 0, cont.Length);
+                    stream.Flush();
+                    unreadBodyBytes = chunked ? -1
+                        : Math.Max(0, contentLength - leftover.Length);
+                }
+                byte[] data = ReadRawBody(stream, leftover,
+                    contentLength, chunked, MaxUpdateBytes);
+                unreadBodyBytes = 0;
+                if (data == null || data.Length == 0)
+                {
+                    SendJson(stream, 400, false,
+                        "আপডেট ফাইল পুরোপুরি পৌঁছায়নি, আবার চেষ্টা করুন।");
+                    return;
+                }
+                string source = Encoding.UTF8.GetString(data);
+                string sourceVersion = SourceAgentVersion(source);
+                if (sourceVersion.Length == 0 ||
+                    sourceVersion != claimedVersion)
+                {
+                    Log.Write("Agent update rejected from " + remote +
+                        ": version mismatch (claimed " + claimedVersion +
+                        ", source " + sourceVersion + ")");
+                    SendJson(stream, 400, false,
+                        "আপডেট ফাইলটি ঠিক নয়। আবার চেষ্টা করুন।");
+                    return;
+                }
+                if (CompareVersions(sourceVersion, AgentVersion) < 0)
+                {
+                    Log.Write("Agent update rejected from " + remote +
+                        ": downgrade " + AgentVersion + " -> " +
+                        sourceVersion);
+                    SendJson(stream, 400, false,
+                        "পুরনো সংস্করণে ফিরে যাওয়া যাবে না।");
+                    return;
+                }
+                if (!VerifyUpdateSignature(data, signature))
+                {
+                    Log.Write("Agent update rejected from " + remote +
+                        ": signature verification failed");
+                    SendJson(stream, 403, false,
+                        "আপডেটের স্বাক্ষর মেলেনি, তাই বসানো হয়নি।");
+                    return;
+                }
+                Log.Write("Agent update " + AgentVersion + " -> " +
+                    sourceVersion + " received from " + remote +
+                    ", signature OK. Compiling...");
+                string detail;
+                if (!PrepareUpdate(source, out detail))
+                {
+                    Log.Write("Agent update failed: " + detail);
+                    SendJson(stream, 500, false,
+                        "আপডেট বসানো যায়নি। আগের সংস্করণই চলছে।");
+                    return;
+                }
+                Log.Write("Agent update prepared; service will restart " +
+                    "into " + sourceVersion + ".");
+                SendJson(stream, 200, true,
+                    "আপডেট বসানো হচ্ছে, পিসি আবার সাড়া দেবে।");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Agent update error: " + ex.Message);
+                try
+                {
+                    SendJson(stream, 500, false,
+                        "আপডেট বসানো যায়নি। আগের সংস্করণই চলছে।");
+                }
+                catch { }
+            }
+            finally { Monitor.Exit(UpdateGate); }
+        }
+
+        private byte[] ReadRawBody(NetworkStream stream, byte[] leftover,
+            long contentLength, bool chunked, long maxBytes)
+        {
+            MemoryStream ms = new MemoryStream();
+            byte[] buf = new byte[65536];
+            if (chunked)
+            {
+                ChunkReader reader = new ChunkReader(stream, leftover);
+                while (true)
+                {
+                    string line = reader.ReadLine();
+                    if (line == null) return null;
+                    int semi = line.IndexOf(';');
+                    if (semi >= 0) line = line.Substring(0, semi);
+                    long size;
+                    if (!long.TryParse(line.Trim(),
+                            System.Globalization.NumberStyles.HexNumber,
+                            null, out size) || size < 0) return null;
+                    if (size == 0)
+                    {
+                        string trailer;
+                        do { trailer = reader.ReadLine(); }
+                        while (!string.IsNullOrEmpty(trailer));
+                        break;
+                    }
+                    if (ms.Length + size > maxBytes) return null;
+                    long remaining = size;
+                    while (remaining > 0)
+                    {
+                        int want = (int)Math.Min(buf.Length, remaining);
+                        if (!reader.ReadExact(buf, want)) return null;
+                        ms.Write(buf, 0, want);
+                        remaining -= want;
+                    }
+                    if (reader.ReadLine() == null) return null;
+                }
+                return ms.ToArray();
+            }
+            if (leftover.Length > 0)
+            {
+                int take = (int)Math.Min(leftover.Length, contentLength);
+                ms.Write(leftover, 0, take);
+            }
+            while (ms.Length < contentLength)
+            {
+                int n = stream.Read(buf, 0, (int)Math.Min(
+                    buf.Length, contentLength - ms.Length));
+                if (n <= 0) break;
+                ms.Write(buf, 0, n);
+            }
+            return ms.Length == contentLength ? ms.ToArray() : null;
+        }
+
+        // Compiles the verified source next to the running exe,
+        // self-tests the result, then hands over to a detached script
+        // that swaps the exe and restarts the service with rollback.
+        // Returns false (old agent untouched) on any failure before
+        // the handover.
+        private bool PrepareUpdate(string source, out string detail)
+        {
+            detail = "";
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            string srcPath = Path.Combine(dir, "LabControlAgent.update.cs");
+            string newExe = Path.Combine(dir, "LabControlAgent.new.exe");
+            try
+            {
+                File.WriteAllText(srcPath, source, new UTF8Encoding(false));
+                string csc = FindCompiler();
+                if (csc == null)
+                {
+                    detail = ".NET Framework compiler not found";
+                    return false;
+                }
+                string output;
+                int code = RunProcess(csc,
+                    "/nologo /target:exe /out:\"" + newExe + "\"" +
+                    " /r:System.ServiceProcess.dll" +
+                    " /r:System.Security.dll \"" + srcPath + "\"",
+                    120000, out output);
+                if (code != 0 || !File.Exists(newExe))
+                {
+                    detail = "compile failed: " + output;
+                    return false;
+                }
+                code = RunProcess(newExe, "--selftest", 60000, out output);
+                if (code != 0 ||
+                    output.IndexOf("SELFTEST OK") < 0)
+                {
+                    detail = "new agent self-test failed: " + output;
+                    try { File.Delete(newExe); } catch { }
+                    return false;
+                }
+                string scriptPath = Path.Combine(dir, "apply-update.cmd");
+                File.WriteAllText(scriptPath, UpdateScript(dir, cfg.Port),
+                    Encoding.ASCII);
+                ProcessStartInfo psi = new ProcessStartInfo(
+                    "cmd.exe", "/c \"" + scriptPath + "\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WorkingDirectory = dir;
+                Process.Start(psi);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                detail = ex.Message;
+                return false;
+            }
+        }
+
+        private static string FindCompiler()
+        {
+            string win = Environment.GetFolderPath(
+                Environment.SpecialFolder.Windows);
+            string[] candidates = {
+                Path.Combine(win,
+                    "Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe"),
+                Path.Combine(win,
+                    "Microsoft.NET\\Framework\\v4.0.30319\\csc.exe")
+            };
+            foreach (string c in candidates)
+                if (File.Exists(c)) return c;
+            return null;
+        }
+
+        private static int RunProcess(string exe, string args,
+            int timeoutMs, out string output)
+        {
+            output = "";
+            ProcessStartInfo psi = new ProcessStartInfo(exe, args);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            using (Process p = Process.Start(psi))
+            {
+                string stdout = p.StandardOutput.ReadToEnd();
+                string stderr = p.StandardError.ReadToEnd();
+                if (!p.WaitForExit(timeoutMs))
+                {
+                    try { p.Kill(); } catch { }
+                    output = stdout + stderr + " (timed out)";
+                    return -1;
+                }
+                output = (stdout + stderr).Trim();
+                return p.ExitCode;
+            }
+        }
+
+        // The swap script. It runs detached as SYSTEM after this
+        // process has answered the phone. Every step is logged to
+        // update.log. If the new agent does not end up listening,
+        // the backup exe is restored and started, so the PC is never
+        // left without a working agent. A power cut mid-swap leaves
+        // either the old or the new exe in place (same-volume rename)
+        // and the auto-start service brings it up on boot.
+        private static string UpdateScript(string dir, int port)
+        {
+            string d = dir.TrimEnd('\\');
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("@echo off");
+            sb.AppendLine("set \"DIR=" + d + "\"");
+            sb.AppendLine("set \"LOG=%DIR%\\update.log\"");
+            sb.AppendLine("timeout /t 3 /nobreak >nul");
+            sb.AppendLine("echo [%DATE% %TIME%] Applying agent update... >> \"%LOG%\"");
+            sb.AppendLine("sc stop LabControl >nul 2>&1");
+            sb.AppendLine("for /L %%i in (1,1,20) do (");
+            sb.AppendLine("  sc query LabControl | findstr /C:\"STOPPED\" >nul 2>&1");
+            sb.AppendLine("  if not errorlevel 1 goto stopped");
+            sb.AppendLine("  timeout /t 1 /nobreak >nul");
+            sb.AppendLine(")");
+            sb.AppendLine(":stopped");
+            sb.AppendLine("taskkill /F /IM LabControlAgent.exe >nul 2>&1");
+            sb.AppendLine("timeout /t 1 /nobreak >nul");
+            sb.AppendLine("copy /Y \"%DIR%\\LabControlAgent.exe\" \"%DIR%\\LabControlAgent.bak.exe\" >nul 2>&1");
+            sb.AppendLine("move /Y \"%DIR%\\LabControlAgent.new.exe\" \"%DIR%\\LabControlAgent.exe\" >nul 2>&1");
+            sb.AppendLine("if errorlevel 1 goto rollback");
+            sb.AppendLine("sc start LabControl >nul 2>&1");
+            sb.AppendLine("for /L %%i in (1,1,30) do (");
+            sb.AppendLine("  netstat -an | findstr /C:\":" + port + "\" | findstr /C:\"LISTENING\" >nul 2>&1");
+            sb.AppendLine("  if not errorlevel 1 goto done");
+            sb.AppendLine("  timeout /t 1 /nobreak >nul");
+            sb.AppendLine(")");
+            sb.AppendLine("echo [%DATE% %TIME%] New agent did not come up, rolling back. >> \"%LOG%\"");
+            sb.AppendLine(":rollback");
+            sb.AppendLine("sc stop LabControl >nul 2>&1");
+            sb.AppendLine("timeout /t 2 /nobreak >nul");
+            sb.AppendLine("taskkill /F /IM LabControlAgent.exe >nul 2>&1");
+            sb.AppendLine("timeout /t 1 /nobreak >nul");
+            sb.AppendLine("move /Y \"%DIR%\\LabControlAgent.bak.exe\" \"%DIR%\\LabControlAgent.exe\" >nul 2>&1");
+            sb.AppendLine("sc start LabControl >nul 2>&1");
+            sb.AppendLine("echo [%DATE% %TIME%] Rolled back to the previous agent. >> \"%LOG%\"");
+            sb.AppendLine("exit /b 1");
+            sb.AppendLine(":done");
+            sb.AppendLine("echo [%DATE% %TIME%] Agent update applied and listening. >> \"%LOG%\"");
+            sb.AppendLine("del \"%DIR%\\LabControlAgent.update.cs\" >nul 2>&1");
+            sb.AppendLine("exit /b 0");
+            return sb.ToString();
         }
 
         private void HandleFileRequest(NetworkStream stream, TcpClient client,
@@ -2626,6 +3036,38 @@ namespace LabControl
                 failures.Add("json escape newline");
             if (string.IsNullOrEmpty(AgentServer.DownloadsFolder()))
                 failures.Add("downloads folder resolves");
+
+            // Signed-update checks: the known-good signature must
+            // verify, a tampered payload or signature must not.
+            byte[] sigData = Encoding.UTF8.GetBytes(
+                "LabControl update signature test");
+            string goodSig =
+                "RdOqmHyB78iLIldo0Qk7JcFJGwk0GaspHigNAbP6ra74VXcZfatFVOYLo0mGv/jA6bRKSiof7B+cmTt9cgIApLi1rOY9qgkUVev53hYk/syyi1z7o6JrD2fZMkFqOMJt3urMWOGofBAqOBDWVH13VvAdUkBSACLWwFYP4bgbQD6uKLqpcs646Ac11P7xV7rl7vRfFpUFd9/Qj5o1Vn/7eRenGSr20+v20qH3ASagI2wUcSSPrQ5UL9I7SbTa9idtZFSfQtpAADf7Lf6fvdV8dT2HXWkftM49tnI/f8lKudrKBbzXUgCpn2948aXwPQVDtexosXjTIRSkTsaKKZeWBA==";
+            if (!AgentServer.VerifyUpdateSignature(sigData, goodSig))
+                failures.Add("update signature ok");
+            byte[] tampered = Encoding.UTF8.GetBytes(
+                "LabControl update signature test!");
+            if (AgentServer.VerifyUpdateSignature(tampered, goodSig))
+                failures.Add("update signature tampered data");
+            if (AgentServer.VerifyUpdateSignature(sigData,
+                    Convert.ToBase64String(new byte[256])))
+                failures.Add("update signature wrong signature");
+            if (AgentServer.VerifyUpdateSignature(sigData, "not base64!"))
+                failures.Add("update signature garbage");
+            if (AgentServer.CompareVersions("5.27", "5.26") <= 0)
+                failures.Add("version compare newer");
+            if (AgentServer.CompareVersions("5.26", "5.27") >= 0)
+                failures.Add("version compare older");
+            if (AgentServer.CompareVersions("5.27", "5.27") != 0)
+                failures.Add("version compare equal");
+            if (AgentServer.CompareVersions("5.10", "5.9") <= 0)
+                failures.Add("version compare numeric");
+            if (AgentServer.SourceAgentVersion(
+                    "namespace LabControl { class X { " +
+                    "const string AgentVersion = \"9.9\"; } }") != "9.9")
+                failures.Add("source version parse");
+            if (AgentServer.SourceAgentVersion("hello") != "")
+                failures.Add("source version reject");
             if (failures.Count == 0)
             {
                 Console.WriteLine("SELFTEST OK");
