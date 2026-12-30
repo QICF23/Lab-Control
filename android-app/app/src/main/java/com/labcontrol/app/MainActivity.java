@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
     // Agent version this app release expects on the PCs. Bump together
     // with the app version whenever the agent changes; PCs reporting
     // an older agent get a "PC update needed" button on their card.
-    static final String EXPECTED_AGENT_VERSION = "5.29";
+    static final String EXPECTED_AGENT_VERSION = "5.30";
     // Pinned to this app release's expected agent version, so a newer
     // agent published later never reaches an older app by mistake.
     static final String AGENT_SOURCE_URL =
@@ -2026,6 +2026,23 @@ public class MainActivity extends Activity {
             c.addView(upd, lpTop(-1, -2, 0, 10));
         }
 
+        // PC agent matches this app: say so plainly, so it is clear
+        // no update is needed (previously nothing was shown at all).
+        if (pc.status == 1 && !busy && !pc.agentVersion.isEmpty()
+                && compareVersions(pc.agentVersion,
+                        EXPECTED_AGENT_VERSION) == 0) {
+            LinearLayout upToDate = new LinearLayout(this);
+            upToDate.setOrientation(LinearLayout.HORIZONTAL);
+            upToDate.setGravity(Gravity.CENTER_VERTICAL);
+            upToDate.setPadding(dp(10), dp(8), dp(10), dp(8));
+            upToDate.setBackground(bordered(OK_SOFT, 12));
+            upToDate.addView(text(t("এজেন্ট ", "Agent ")
+                    + pc.agentVersion
+                    + t(" • হালনাগাদ আছে", " \u2022 Up to date"),
+                    12, OK, true), lp(0, -2, 1));
+            c.addView(upToDate, lpTop(-1, -2, 0, 10));
+        }
+
         // PC agent newer than this app: never offer a downgrade.
         // Basic commands keep working; new features may need a
         // newer app, so say so plainly.
@@ -3492,19 +3509,30 @@ public class MainActivity extends Activity {
                         " is installing the update, please wait..."));
             }
         });
-        long until = System.currentTimeMillis() + 90000;
+        // The PC verifies, swaps, waits for the new agent to listen,
+        // and rolls back with retries if needed; that can take a
+        // while, so wait generously before judging.
+        long until = System.currentTimeMillis() + 150000;
+        String answeredVersion = "";
         while (System.currentTimeMillis() < until) {
             try { Thread.sleep(3000); } catch (Exception ignored) {}
             Result r = httpPost(pc.ip, "/status", 3000);
             if (r.reachable && !r.authFail
-                    && compareVersions(r.agentVersion,
-                            targetVersion) >= 0) {
+                    && !r.agentVersion.isEmpty()) {
+                answeredVersion = r.agentVersion;
                 pc.agentVersion = r.agentVersion;
                 pc.status = 1;
                 pc.lastSeen = System.currentTimeMillis();
-                return null;
+                if (compareVersions(r.agentVersion,
+                        targetVersion) >= 0) return null;
             }
         }
+        if (!answeredVersion.isEmpty())
+            return t("আপডেট বসেনি, তবে আগের এজেন্ট (",
+                    "The update did not install, but the previous agent (")
+                    + answeredVersion
+                    + t(") ঠিকমতো চলছে। পিসি ব্যবহার করা যাবে।",
+                            ") is running fine. The PC is usable.");
         return t("পিসি নতুন সংস্করণে সাড়া দেয়নি। পিসি চালু আছে কি না দেখুন; আগের সংস্করণ নিজে ফিরে আসার কথা।",
                 "The PC did not answer with the new version. Check it is on; the previous version should have restored itself.");
     }

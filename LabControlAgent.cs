@@ -275,7 +275,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.29";
+        internal const string AgentVersion = "5.30";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -1292,6 +1292,21 @@ namespace LabControl
                     try { File.Delete(newExe); } catch { }
                     return false;
                 }
+                if (new FileInfo(newExe).Length == 0)
+                {
+                    detail = "compiled agent is empty";
+                    try { File.Delete(newExe); } catch { }
+                    return false;
+                }
+                try
+                {
+                    File.AppendAllText(Path.Combine(dir, "update.log"),
+                        "[" + DateTime.Now.ToString(
+                            "yyyy-MM-dd HH:mm:ss") +
+                        "] Update verified and compiled, handing over " +
+                        "to the swap script." + Environment.NewLine);
+                }
+                catch { }
                 string scriptPath = Path.Combine(dir, "apply-update.cmd");
                 File.WriteAllText(scriptPath, UpdateScript(dir, cfg.Port),
                     Encoding.ASCII);
@@ -1351,52 +1366,128 @@ namespace LabControl
 
         // The swap script. It runs detached as SYSTEM after this
         // process has answered the phone. Every step is logged to
-        // update.log. If the new agent does not end up listening,
-        // the backup exe is restored and started, so the PC is never
-        // left without a working agent. A power cut mid-swap leaves
-        // either the old or the new exe in place (same-volume rename)
-        // and the auto-start service brings it up on boot.
+        // update.log.
+        //
+        // IMPORTANT: never use timeout.exe for the waits here. The
+        // script is launched from the service, which has no console
+        // and no usable stdin, so timeout.exe exits immediately
+        // ("Input redirection is not supported") and every wait
+        // becomes a no-op. That made the old script check for
+        // LISTENING only milliseconds after "sc start", conclude
+        // the new agent had failed, and roll back while the new
+        // service was still starting - the stop/taskkill/restore
+        // race could leave the service stopped with no agent
+        // answering (reported 2026-12-30). ping is the reliable
+        // sleep in this context.
+        //
+        // Safety order: back up the running exe first (copying a
+        // running exe is fine), verify the backup and the new exe
+        // exist before stopping anything, swap, start, and wait a
+        // real 40 seconds for the port. On any failure the backup
+        // is copied back (kept, not moved, so it survives for
+        // another attempt) and the service is started again, with
+        // retries, so the PC is never left without an agent. A
+        // power cut mid-swap leaves either the old or the new exe
+        // in place (same-volume rename) and the auto-start service
+        // brings it up on boot.
         private static string UpdateScript(string dir, int port)
         {
             string d = dir.TrimEnd('\\');
+            string[] lines = {
+                "@echo off",
+                "set \"DIR=" + d + "\"",
+                "set \"LOG=%DIR%\\update.log\"",
+                "set \"PORT=" + port + "\"",
+                "call :log \"Applying agent update...\"",
+                "rem Give the HTTP response time to reach the phone.",
+                "ping -n 4 127.0.0.1 >nul",
+                "if not exist \"%DIR%\\LabControlAgent.new.exe\" goto abortnonew",
+                "for %%F in (\"%DIR%\\LabControlAgent.new.exe\") do set \"NEWSIZE=%%~zF\"",
+                "if \"%NEWSIZE%\"==\"0\" goto abortnonew",
+                "for %%F in (\"%DIR%\\LabControlAgent.exe\") do set \"OLDSIZE=%%~zF\"",
+                "copy /Y \"%DIR%\\LabControlAgent.exe\" \"%DIR%\\LabControlAgent.bak.exe\" >>\"%LOG%\" 2>&1",
+                "if errorlevel 1 goto abortbackup",
+                "if not exist \"%DIR%\\LabControlAgent.bak.exe\" goto abortbackup",
+                "for %%F in (\"%DIR%\\LabControlAgent.bak.exe\") do set \"BAKSIZE=%%~zF\"",
+                "if not \"%BAKSIZE%\"==\"%OLDSIZE%\" goto abortbackup",
+                "call :log \"Backup of the current agent saved.\"",
+                "sc stop LabControl >>\"%LOG%\" 2>&1",
+                "call :waitstopped 20",
+                "taskkill /F /IM LabControlAgent.exe >>\"%LOG%\" 2>&1",
+                "ping -n 2 127.0.0.1 >nul",
+                "move /Y \"%DIR%\\LabControlAgent.new.exe\" \"%DIR%\\LabControlAgent.exe\" >>\"%LOG%\" 2>&1",
+                "if errorlevel 1 goto rollback",
+                "call :log \"New agent in place, starting service...\"",
+                "sc start LabControl >>\"%LOG%\" 2>&1",
+                "call :waitlistening 40",
+                "if defined LISTENING goto done",
+                "call :log \"New agent did not come up, rolling back.\"",
+                ":rollback",
+                "sc stop LabControl >>\"%LOG%\" 2>&1",
+                "call :waitstopped 20",
+                "taskkill /F /IM LabControlAgent.exe >>\"%LOG%\" 2>&1",
+                "ping -n 2 127.0.0.1 >nul",
+                "copy /Y \"%DIR%\\LabControlAgent.bak.exe\" \"%DIR%\\LabControlAgent.exe\" >>\"%LOG%\" 2>&1",
+                "if errorlevel 1 call :log \"WARNING: restoring the backup exe failed.\"",
+                "sc start LabControl >>\"%LOG%\" 2>&1",
+                "call :waitlistening 40",
+                "if defined LISTENING goto rolledback",
+                "call :log \"Agent still not listening, retrying service start...\"",
+                "for /L %%i in (1,1,5) do (",
+                "  sc start LabControl >>\"%LOG%\" 2>&1",
+                "  ping -n 4 127.0.0.1 >nul",
+                "  call :checklistening",
+                "  if defined LISTENING goto recovered",
+                ")",
+                "call :log \"ERROR: agent is not listening after update and rollback.\"",
+                "sc query LabControl >>\"%LOG%\" 2>&1",
+                "exit /b 1",
+                ":recovered",
+                "call :log \"Agent is listening again after retries.\"",
+                "exit /b 1",
+                ":rolledback",
+                "call :log \"Rolled back to the previous agent, listening.\"",
+                "exit /b 1",
+                ":abortnonew",
+                "call :log \"ERROR: new agent file missing, update aborted, current agent untouched.\"",
+                "sc start LabControl >>\"%LOG%\" 2>&1",
+                "exit /b 1",
+                ":abortbackup",
+                "call :log \"ERROR: could not back up the current agent, update aborted, current agent untouched.\"",
+                "sc start LabControl >>\"%LOG%\" 2>&1",
+                "exit /b 1",
+                ":done",
+                "call :log \"Agent update applied and listening.\"",
+                "del \"%DIR%\\LabControlAgent.update.cs\" >nul 2>&1",
+                "exit /b 0",
+                ":waitstopped",
+                "for /L %%i in (1,1,%~1) do (",
+                "  sc query LabControl | findstr /C:\"STOPPED\" >nul 2>&1",
+                "  if not errorlevel 1 exit /b 0",
+                "  ping -n 2 127.0.0.1 >nul",
+                ")",
+                "exit /b 0",
+                ":checklistening",
+                "set \"LISTENING=\"",
+                "netstat -an | findstr /C:\":%PORT% \" | findstr /C:\"LISTENING\" >nul 2>&1",
+                "if not errorlevel 1 set \"LISTENING=1\"",
+                "exit /b 0",
+                ":waitlistening",
+                "set \"LISTENING=\"",
+                "for /L %%i in (1,1,%~1) do (",
+                "  if not defined LISTENING (",
+                "    call :checklistening",
+                "    if not defined LISTENING ping -n 2 127.0.0.1 >nul",
+                "  )",
+                ")",
+                "if not defined LISTENING call :checklistening",
+                "exit /b 0",
+                ":log",
+                "echo [%DATE% %TIME%] %~1 >> \"%LOG%\"",
+                "exit /b 0"
+            };
             StringBuilder sb = new StringBuilder();
-            sb.AppendLine("@echo off");
-            sb.AppendLine("set \"DIR=" + d + "\"");
-            sb.AppendLine("set \"LOG=%DIR%\\update.log\"");
-            sb.AppendLine("timeout /t 3 /nobreak >nul");
-            sb.AppendLine("echo [%DATE% %TIME%] Applying agent update... >> \"%LOG%\"");
-            sb.AppendLine("sc stop LabControl >nul 2>&1");
-            sb.AppendLine("for /L %%i in (1,1,20) do (");
-            sb.AppendLine("  sc query LabControl | findstr /C:\"STOPPED\" >nul 2>&1");
-            sb.AppendLine("  if not errorlevel 1 goto stopped");
-            sb.AppendLine("  timeout /t 1 /nobreak >nul");
-            sb.AppendLine(")");
-            sb.AppendLine(":stopped");
-            sb.AppendLine("taskkill /F /IM LabControlAgent.exe >nul 2>&1");
-            sb.AppendLine("timeout /t 1 /nobreak >nul");
-            sb.AppendLine("copy /Y \"%DIR%\\LabControlAgent.exe\" \"%DIR%\\LabControlAgent.bak.exe\" >nul 2>&1");
-            sb.AppendLine("move /Y \"%DIR%\\LabControlAgent.new.exe\" \"%DIR%\\LabControlAgent.exe\" >nul 2>&1");
-            sb.AppendLine("if errorlevel 1 goto rollback");
-            sb.AppendLine("sc start LabControl >nul 2>&1");
-            sb.AppendLine("for /L %%i in (1,1,30) do (");
-            sb.AppendLine("  netstat -an | findstr /C:\":" + port + "\" | findstr /C:\"LISTENING\" >nul 2>&1");
-            sb.AppendLine("  if not errorlevel 1 goto done");
-            sb.AppendLine("  timeout /t 1 /nobreak >nul");
-            sb.AppendLine(")");
-            sb.AppendLine("echo [%DATE% %TIME%] New agent did not come up, rolling back. >> \"%LOG%\"");
-            sb.AppendLine(":rollback");
-            sb.AppendLine("sc stop LabControl >nul 2>&1");
-            sb.AppendLine("timeout /t 2 /nobreak >nul");
-            sb.AppendLine("taskkill /F /IM LabControlAgent.exe >nul 2>&1");
-            sb.AppendLine("timeout /t 1 /nobreak >nul");
-            sb.AppendLine("move /Y \"%DIR%\\LabControlAgent.bak.exe\" \"%DIR%\\LabControlAgent.exe\" >nul 2>&1");
-            sb.AppendLine("sc start LabControl >nul 2>&1");
-            sb.AppendLine("echo [%DATE% %TIME%] Rolled back to the previous agent. >> \"%LOG%\"");
-            sb.AppendLine("exit /b 1");
-            sb.AppendLine(":done");
-            sb.AppendLine("echo [%DATE% %TIME%] Agent update applied and listening. >> \"%LOG%\"");
-            sb.AppendLine("del \"%DIR%\\LabControlAgent.update.cs\" >nul 2>&1");
-            sb.AppendLine("exit /b 0");
+            foreach (string line in lines) sb.AppendLine(line);
             return sb.ToString();
         }
 
@@ -2268,10 +2359,10 @@ namespace LabControl
         private static void WaitForCredentialStable(int sessionId,
             IntPtr hWinlogon, IntPtr hDefault)
         {
-            const int pollMs = 200;
-            const int stableChecksNeeded = 4;   // ~800 ms of stable LogonUI
-            const int minSettleMs = 1600;       // since prompt first seen
-            const int maxWaitMs = 7000;
+            const int pollMs = 100;
+            const int stableChecksNeeded = 3;   // ~300 ms of stable LogonUI
+            const int minSettleMs = 900;        // since prompt first seen
+            const int maxWaitMs = 5000;
             int waited = 0;
             int stable = 0;
             int sinceFirstSeen = -1;
@@ -2348,7 +2439,11 @@ namespace LabControl
                     if (hDefault != IntPtr.Zero)
                         Native.SetThreadDesktop(hDefault);
                     Native.ClickAtPercent(50, 50);
-                    Thread.Sleep(1200);
+                    // Poll instead of a fixed sleep: the prompt usually
+                    // appears within a few hundred ms of the click.
+                    for (int w = 0; w < 12 && !CredentialReady(sessionId);
+                         w++)
+                        Thread.Sleep(100);
                     if (hWinlogon != IntPtr.Zero)
                         Native.SetThreadDesktop(hWinlogon);
                     LogState("After dismiss click " + (dismiss + 1), sessionId);
@@ -2404,30 +2499,30 @@ namespace LabControl
                     // while the prompt was still moving into place, the
                     // second one focuses the settled box.
                     Native.ClickAtPercent(50, 54);
-                    Thread.Sleep(350);
+                    Thread.Sleep(180);
                     Native.ClickAtPercent(50, 54);
-                    Thread.Sleep(350);
+                    Thread.Sleep(180);
                     // Clear anything already in the box (leftover from an
                     // earlier partial attempt would corrupt the password).
                     Native.SendSelectAllAndClear();
-                    Thread.Sleep(150);
+                    Thread.Sleep(80);
 
                     Native.SendText(password);
                     // Short pause only: the whole password should sit in
                     // the box for as little time as possible.
-                    Thread.Sleep(150);
+                    Thread.Sleep(80);
                     Native.SendVirtualKey(0x0D); // Enter
                     Log.Write("Attempt " + attempt + ": typed " +
                         password.Length + " chars + Enter");
 
                     // Confirm: LogonUI exits and the desktop returns to
                     // Default when the unlock succeeds.
-                    for (int i = 0; i < 20; i++)
+                    for (int i = 0; i < 33; i++)
                     {
-                        Thread.Sleep(250);
+                        Thread.Sleep(150);
                         if (LooksUnlocked(sessionId, hDefault, true))
                         {
-                            Thread.Sleep(500);
+                            Thread.Sleep(250);
                             if (LooksUnlocked(sessionId, hDefault, true))
                             {
                                 LogState("Unlock confirmed", sessionId);
@@ -2756,13 +2851,13 @@ namespace LabControl
                 inputs[1].U.ki.wScan = ch;
                 inputs[1].U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
                 SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
-                // 20 ms between characters: type fast so the password is
+                // 10 ms between characters: type fast so the password is
                 // in the box for as short a time as possible (nobody in
                 // front of the PC gets a chance to click the reveal-eye
                 // button). The lost-first-characters bug was NOT typing speed - it was
                 // typing before the box was ready, which
                 // WaitForCredentialStable now prevents.
-                Thread.Sleep(20);
+                Thread.Sleep(10);
             }
         }
 
@@ -2791,7 +2886,7 @@ namespace LabControl
             inputs[3].U.ki.wVk = 0x11;
             inputs[3].U.ki.dwFlags = KEYEVENTF_KEYUP;
             SendInput(4, inputs, Marshal.SizeOf(typeof(INPUT)));
-            Thread.Sleep(120);
+            Thread.Sleep(60);
             SendVirtualKey(0x08); // Backspace
         }
 
