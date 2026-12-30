@@ -805,6 +805,20 @@ namespace LabControl
                     try
                     {
                         string sid = new WindowsIdentity(token).User.Value;
+                        string profilePath = null;
+                        using (RegistryKey profile = Registry.LocalMachine.OpenSubKey(
+                            @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\" +
+                            @"ProfileList\" + sid))
+                        {
+                            if (profile != null)
+                            {
+                                string image = profile.GetValue(
+                                    "ProfileImagePath") as string;
+                                if (!string.IsNullOrEmpty(image))
+                                    profilePath = Environment
+                                        .ExpandEnvironmentVariables(image);
+                            }
+                        }
                         using (RegistryKey shell = Registry.Users.OpenSubKey(
                             sid + @"\Software\Microsoft\Windows\" +
                             @"CurrentVersion\Explorer\User Shell Folders"))
@@ -816,25 +830,25 @@ namespace LabControl
                                     as string;
                                 if (!string.IsNullOrEmpty(known))
                                 {
+                                    // Expand %USERPROFILE% against the
+                                    // console user's profile, not this
+                                    // service's (LocalSystem) profile:
+                                    // the plain expansion sent files to
+                                    // the system profile's Downloads,
+                                    // where the user never sees them.
+                                    if (profilePath != null)
+                                        known = known.Replace(
+                                            "%USERPROFILE%", profilePath);
                                     known = Environment.ExpandEnvironmentVariables(known);
-                                    if (Path.IsPathRooted(known)) return known;
+                                    if (Path.IsPathRooted(known) &&
+                                        known.IndexOf("systemprofile",
+                                            StringComparison.OrdinalIgnoreCase) < 0)
+                                        return known;
                                 }
                             }
                         }
-                        using (RegistryKey profile = Registry.LocalMachine.OpenSubKey(
-                            @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\" +
-                            @"ProfileList\" + sid))
-                        {
-                            if (profile != null)
-                            {
-                                string image = profile.GetValue(
-                                    "ProfileImagePath") as string;
-                                if (!string.IsNullOrEmpty(image))
-                                    return Path.Combine(
-                                        Environment.ExpandEnvironmentVariables(image),
-                                        "Downloads");
-                            }
-                        }
+                        if (profilePath != null)
+                            return Path.Combine(profilePath, "Downloads");
                     }
                     finally { Native.CloseHandle(token); }
                 }
@@ -1683,9 +1697,9 @@ namespace LabControl
                     }
                     unreadBodyBytes = 0;
                     File.Move(tmp, dest);
-                    Log.Write("File received from " + remote + ": " + name +
+                    Log.Write("File received from " + remote + ": " + dest +
                         " (" + written + " bytes)");
-                    SendJson(stream, 200, true, "ফাইল পৌঁছেছে: " + name);
+                    SendJson(stream, 200, true, "ফাইল পৌঁছেছে: " + name, dest);
                 }
                 catch (Exception ex)
                 {
@@ -1780,12 +1794,21 @@ namespace LabControl
 
         private static void SendJson(NetworkStream stream, int code, bool ok, string message)
         {
+            SendJson(stream, code, ok, message, null);
+        }
+
+        private static void SendJson(NetworkStream stream, int code, bool ok,
+            string message, string savedPath)
+        {
             string json = "{\"ok\":" + (ok ? "true" : "false") +
                           ",\"agent\":\"" + AgentVersion + "\"" +
                           ",\"locked\":" + (IsWorkstationLocked() ? "true" : "false") +
                           ",\"pc\":\"" + JsonEscape(Environment.MachineName) +
                           "\",\"mac\":\"" + JsonEscape(PrimaryMac()) +
-                          "\",\"message\":\"" + JsonEscape(message) + "\"}";
+                          "\",\"message\":\"" + JsonEscape(message) + "\"" +
+                          (savedPath == null ? "" :
+                              ",\"path\":\"" + JsonEscape(savedPath) + "\"") +
+                          "}";
             Send(stream, code, "application/json; charset=utf-8", json);
         }
 

@@ -3058,11 +3058,17 @@ public class MainActivity extends Activity {
                                         });
                                     }
                                 });
-                        boolean ok = result == null;
+                        boolean ok = result == null
+                                || result.startsWith("OK:");
                         if (ok) okCount++;
                         logAction(pc.name, "file_send", ok, name);
                         lines.add(pc.name + ": " + (ok
-                                ? t("সফল", "Success") : result));
+                                ? t("সফল", "Success")
+                                        + (result != null
+                                                && result.length() > 3
+                                                ? "\n" + result.substring(3)
+                                                : "")
+                                : result));
                     }
                 }
                 try { tmp.delete(); } catch (Exception ignored) {}
@@ -3075,7 +3081,8 @@ public class MainActivity extends Activity {
                             toast(err);
                         } else if (targets.size() == 1) {
                             toast(oks == 1
-                                    ? t("ফাইল পাঠানো হয়েছে: ", "File sent: ") + name
+                                    ? t("ফাইল পাঠানো হয়েছে: ", "File sent: ")
+                                            + name + "\n" + lines.get(0)
                                     : lines.get(0));
                         } else {
                             toast(oks + "/" + targets.size()
@@ -3166,7 +3173,10 @@ public class MainActivity extends Activity {
                         + code + t(")। পিসিতে নতুন install.bat চালানো হয়েছে কি না দেখুন।",
                         "). Check the new install.bat has been run on the PC.");
             }
-            if (o.optBoolean("ok", false)) return null;
+            if (o.optBoolean("ok", false)) {
+                String saved = o.optString("path", "");
+                return saved.isEmpty() ? null : "OK:" + saved;
+            }
             String m = translateAgentMessage(o.optString("message", ""));
             return m.isEmpty()
                     ? t("পাঠানো যায়নি (কোড ", "Could not send (code ") + code + ")"
