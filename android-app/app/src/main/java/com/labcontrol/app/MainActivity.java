@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
     // Agent version this app release expects on the PCs. Bump together
     // with the app version whenever the agent changes; PCs reporting
     // an older agent get a "PC update needed" button on their card.
-    static final String EXPECTED_AGENT_VERSION = "5.33";
+    static final String EXPECTED_AGENT_VERSION = "5.34";
     // Agents before 5.30 carry the broken swap script (timeout.exe
     // waits that never wait inside a service), so sending them an
     // app update can leave the PC not answering. Never update those
@@ -152,6 +152,7 @@ public class MainActivity extends Activity {
         long lastSeen = 0;
         Boolean locked = null; // null = unknown (off, or an older agent that doesn't report it)
         String agentVersion = ""; // last agent version the PC reported
+        boolean agentNoVersion = false; // answered, but reported no version: very old agent
         volatile Job job;  // non-null while an action is running on this PC
         Pc(String name, String ip, String mac) { this.name = name; this.ip = ip; this.mac = mac; }
     }
@@ -159,6 +160,7 @@ public class MainActivity extends Activity {
     static class Result {
         boolean reachable, ok, authFail;
         String message = "", pcName = "", mac = "", agentVersion = "";
+        boolean agentVersionPresent = false;
         Boolean locked = null;
     }
 
@@ -202,6 +204,7 @@ public class MainActivity extends Activity {
     }
     LinearLayout listLayout;
     TextView statsView;
+    TextView menuBadge; // red update count on the hamburger button
     ImageButton refreshBtn; // kept only so the (unused) spin helpers below still compile
     ImageButton themeBtn;
     ObjectAnimator refreshAnim;
@@ -541,7 +544,19 @@ public class MainActivity extends Activity {
         menuBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { showMenu(menuBtn); }
         });
-        bar.addView(menuBtn, lp(TOUCH, TOUCH, 0));
+        android.widget.FrameLayout menuWrap = new android.widget.FrameLayout(this);
+        menuWrap.addView(menuBtn, new android.widget.FrameLayout.LayoutParams(TOUCH, TOUCH));
+        menuBadge = text("", 10, Color.WHITE, true);
+        menuBadge.setGravity(Gravity.CENTER);
+        menuBadge.setPadding(dp(4), 0, dp(4), 0);
+        menuBadge.setBackground(rounded(0xFFE53935, 9));
+        menuBadge.setVisibility(View.GONE);
+        android.widget.FrameLayout.LayoutParams mbp =
+                new android.widget.FrameLayout.LayoutParams(-2, dp(16));
+        mbp.gravity = Gravity.TOP | Gravity.RIGHT;
+        mbp.topMargin = dp(2);
+        menuWrap.addView(menuBadge, mbp);
+        bar.addView(menuWrap, lp(TOUCH, TOUCH, 0));
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams tbp = lp(0, -2, 1);
@@ -1108,7 +1123,7 @@ public class MainActivity extends Activity {
                 t("ভাষা / Language", "ভাষা / Language")};
         int[] icons = {R.drawable.ic_plus, R.drawable.ic_key, R.drawable.ic_clock,
                 R.drawable.ic_history, R.drawable.ic_guide, R.drawable.ic_download,
-                R.drawable.ic_lock, R.drawable.ic_download, R.drawable.ic_language};
+                R.drawable.ic_lock, R.drawable.ic_update, R.drawable.ic_language};
         for (int i = 0; i < labels.length; i++) {
             final int id = i + 1;
             LinearLayout row = new LinearLayout(this);
@@ -1123,6 +1138,18 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams llp = lp(-2, -2, 0);
             llp.leftMargin = dp(12);
             row.addView(label, llp);
+            if (id == 8) {
+                int upd = updateAvailableCount();
+                if (upd > 0) {
+                    TextView badge = text(String.valueOf(upd), 11, Color.WHITE, true);
+                    badge.setGravity(Gravity.CENTER);
+                    badge.setPadding(dp(7), dp(1), dp(7), dp(1));
+                    badge.setBackground(rounded(0xFFE53935, 10));
+                    LinearLayout.LayoutParams bpp = lp(-2, -2, 0);
+                    bpp.leftMargin = dp(10);
+                    row.addView(badge, bpp);
+                }
+            }
             row.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
                     // menu stays open; the chosen item opens above it
@@ -1784,6 +1811,7 @@ public class MainActivity extends Activity {
                 p.net = o.optString("net");
                 p.lastSeen = o.optLong("seen", 0);
                 p.agentVersion = o.optString("agent", "");
+                p.agentNoVersion = o.optBoolean("agentOld", false);
                 pcs.add(p);
             }
         } catch (Exception ignored) {}
@@ -1797,6 +1825,7 @@ public class MainActivity extends Activity {
                 o.put("name", p.name); o.put("ip", p.ip); o.put("mac", p.mac);
                 o.put("group", p.group); o.put("seen", p.lastSeen); o.put("net", p.net);
                 o.put("agent", p.agentVersion);
+                o.put("agentOld", p.agentNoVersion);
                 arr.put(o);
             }
             prefs.edit().putString("pcs", arr.toString()).apply();
@@ -1815,6 +1844,7 @@ public class MainActivity extends Activity {
         if (listLayout == null || statsView == null || !mainBuilt) return;
         refreshBulkLabels();
         refreshSelectAllBox();
+        updateMenuBadge();
         List<Pc> current = currentPcs();
         int on = 0;
         for (Pc p : current) if (p.status == 1) on++;
@@ -1914,7 +1944,7 @@ public class MainActivity extends Activity {
         all.setPadding(dp(14), dp(8), dp(14), dp(8));
         all.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                if (ready.isEmpty()) refreshAll();
+                if (ready.isEmpty()) checkUpdatesAndReport(null);
                 else updatePcs(ready);
             }
         });
@@ -2441,11 +2471,16 @@ public class MainActivity extends Activity {
                 }).start();
     }
 
-    void refreshAll() {
+    void refreshAll() { refreshAll(null); }
+
+    // Auto-checks every PC on this Wi-Fi (status + agent version).
+    // Runs on app open, on resume, every 30 seconds, and on manual
+    // refresh, so an old agent surfaces its update state by itself.
+    void refreshAll(final Runnable done) {
         List<Pc> targets = currentPcs();
         if (targets.isEmpty() || token().isEmpty()) {
             singleRefreshSpin();
-            for (final Pc pc : targets) refreshOne(pc);
+            if (done != null) ui.post(done);
             return;
         }
         refreshPending.set(targets.size());
@@ -2453,10 +2488,73 @@ public class MainActivity extends Activity {
         for (final Pc pc : targets) {
             refreshOne(pc, new Runnable() {
                 public void run() {
-                    if (refreshPending.decrementAndGet() <= 0) stopRefreshSpin();
+                    if (refreshPending.decrementAndGet() <= 0) {
+                        stopRefreshSpin();
+                        render();
+                        if (done != null) done.run();
+                    }
                 }
             });
         }
+    }
+
+    // One-line result of an update check, for toast + dialog.
+    String updateCheckSummary() {
+        List<Pc> current = currentPcs();
+        if (token().isEmpty())
+            return t("টোকেন দেওয়া নেই, তাই যাচাই করা যায়নি। আগে টোকেন দিন।",
+                    "No token is set, so the check could not run. Enter the token first.");
+        if (current.isEmpty())
+            return t("এই Wi-Fi-তে কোনো পিসি যুক্ত নেই।",
+                    "No PCs are added on this Wi-Fi.");
+        int need = 0, ready = 0, offline = 0, wrongToken = 0, unknown = 0;
+        for (Pc pc : current) {
+            if (pc.status == 4) wrongToken++;
+            else if (pc.status != 1) offline++;
+            else if (needsAgentUpdate(pc)) {
+                need++;
+                if (safeToUpdateFromApp(pc)) ready++;
+            } else if (pc.agentVersion.isEmpty()) unknown++;
+        }
+        StringBuilder sb = new StringBuilder();
+        if (need > 0) {
+            sb.append(need).append(t("টি পিসিতে আপডেট আছে", " PC(s) have an update"));
+            if (ready > 0) sb.append(t(" (", " (")).append(ready)
+                    .append(t("টিতে অ্যাপ থেকে পাঠানো যাবে)", " can be updated from the app)"));
+            if (need > ready) sb.append(t(", বাকিগুলোতে একবার install.bat লাগবে",
+                    ", the rest need install.bat once"));
+            sb.append("।");
+        } else if (offline == 0 && wrongToken == 0 && unknown == 0) {
+            sb.append(t("সব পিসি হালনাগাদ আছে (এজেন্ট ",
+                    "All PCs are up to date (agent "))
+              .append(EXPECTED_AGENT_VERSION).append(")।");
+        }
+        if (offline > 0) {
+            if (sb.length() > 0) sb.append(" ");
+            sb.append(offline).append(t("টি পিসি সাড়া দেয়নি (বন্ধ বা নেটওয়ার্কে নেই)।",
+                    " PC(s) did not respond (off or not on the network)."));
+        }
+        if (wrongToken > 0) {
+            if (sb.length() > 0) sb.append(" ");
+            sb.append(wrongToken).append(t("টি পিসিতে টোকেন মেলেনি।",
+                    " PC(s) rejected the token."));
+        }
+        if (unknown > 0 && need == 0) {
+            if (sb.length() > 0) sb.append(" ");
+            sb.append(t("কিছু পিসির সংস্করণ জানা যায়নি, পিসি চালু করে আবার যাচাই করুন।",
+                    "Some PC versions could not be read; turn them on and check again."));
+        }
+        return sb.toString();
+    }
+
+    void checkUpdatesAndReport(final Runnable after) {
+        toast(t("পিসিগুলো যাচাই করা হচ্ছে...", "Checking the PCs..."));
+        refreshAll(new Runnable() {
+            public void run() {
+                toast(updateCheckSummary());
+                if (after != null) after.run();
+            }
+        });
     }
 
     void refreshOne(final Pc pc) { refreshOne(pc, null); }
@@ -2483,7 +2581,16 @@ public class MainActivity extends Activity {
             pc.status = r.authFail ? 4 : 1;
             pc.lastSeen = System.currentTimeMillis();
             pc.locked = r.locked;
-            if (!r.agentVersion.isEmpty()) pc.agentVersion = r.agentVersion;
+            if (r.agentVersionPresent && !r.agentVersion.isEmpty()) {
+                pc.agentVersion = r.agentVersion;
+                pc.agentNoVersion = false;
+            } else {
+                // Answered but reported no agent version: a very old
+                // agent (before version reporting). Clear any stale
+                // saved version so the update state is not hidden.
+                pc.agentVersion = "";
+                pc.agentNoVersion = true;
+            }
             if (!r.mac.isEmpty() && !r.mac.equals(pc.mac)) pc.mac = r.mac;
             if (!r.pcName.isEmpty() && pc.name.equals(pc.ip)) pc.name = r.pcName;
             pc.msg = r.message;
@@ -2540,6 +2647,7 @@ public class MainActivity extends Activity {
             r.ok = o.optBoolean("ok", false);
             r.message = translateAgentMessage(o.optString("message", ""));
             r.pcName = o.optString("pc", "");
+            r.agentVersionPresent = o.has("agent");
             r.agentVersion = o.optString("agent", "");
             String mac = normalizeMac(o.optString("mac", ""));
             r.mac = mac == null ? "" : mac;
@@ -3317,9 +3425,23 @@ public class MainActivity extends Activity {
     boolean needsAgentUpdate(Pc pc) {
         // A known older version counts even while the PC is offline
         // or not yet refreshed, so the banner does not vanish.
+        if (pc.agentNoVersion) return true;
         return !pc.agentVersion.isEmpty()
                 && compareVersions(pc.agentVersion,
                         EXPECTED_AGENT_VERSION) < 0;
+    }
+
+    int updateAvailableCount() {
+        int n = 0;
+        for (Pc pc : pcs) if (needsAgentUpdate(pc)) n++;
+        return n;
+    }
+
+    void updateMenuBadge() {
+        if (menuBadge == null) return;
+        int n = updateAvailableCount();
+        menuBadge.setText(String.valueOf(n));
+        menuBadge.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
     }
 
     // PCs that can receive the update right now.
@@ -3373,81 +3495,121 @@ public class MainActivity extends Activity {
     // even when no banner is showing (all up to date, PCs offline,
     // or versions not known yet).
     void pcUpdateDialog() {
-        List<Pc> current = currentPcs();
         LinearLayout box = dialogBox();
-        int need = 0, unknown = 0, newer = 0;
-        for (Pc pc : current) {
-            if (needsAgentUpdate(pc)) need++;
-            else if (pc.agentVersion.isEmpty()) unknown++;
-            else if (compareVersions(pc.agentVersion,
-                    EXPECTED_AGENT_VERSION) > 0) newer++;
-        }
-        String summary;
-        if (current.isEmpty())
-            summary = t("এই Wi-Fi-তে কোনো পিসি যুক্ত নেই। পিসি যোগ করে যাচাই করুন।",
-                    "No PCs are added on this Wi-Fi. Add a PC, then check again.");
-        else if (need > 0)
-            summary = need + t("টি পিসিতে আপডেট আছে (এজেন্ট ",
-                    " PC(s) have an update (agent ")
-                    + EXPECTED_AGENT_VERSION + t(" দরকার)।", " needed).");
-        else if (unknown > 0)
-            summary = t("কিছু পিসির এজেন্ট সংস্করণ জানা নেই। পিসি চালু করে যাচাই করুন।",
-                    "Some PCs have an unknown agent version. Turn them on and check again.");
-        else if (newer > 0)
-            summary = t("পিসির এজেন্ট অ্যাপের চেয়ে নতুন। নতুন ফিচারের জন্য অ্যাপ আপডেট করুন।",
-                    "The PC agent is newer than the app. Update the app for new features.");
-        else
-            summary = t("সব পিসি হালনাগাদ আছে (এজেন্ট ",
-                    "All PCs are up to date (agent ")
-                    + EXPECTED_AGENT_VERSION + ")।";
-        box.addView(text(summary, 14, INK, true));
-        for (Pc pc : current) {
-            String state;
-            if (pc.agentVersion.isEmpty())
-                state = t("সংস্করণ জানা নেই", "version unknown");
-            else if (needsAgentUpdate(pc))
-                state = t("এজেন্ট ", "agent ") + pc.agentVersion
-                        + " → " + EXPECTED_AGENT_VERSION;
-            else
-                state = t("এজেন্ট ", "agent ") + pc.agentVersion
-                        + t(" • হালনাগাদ", " • up to date");
-            if (pc.status != 1)
-                state += t(" • অফলাইন", " • offline");
-            box.addView(text(pc.name + " — " + state, 13, MUTED, false),
-                    lpTop(-1, -2, 0, 8));
-        }
-        final List<Pc> ready = updatablePcs(current);
+        final TextView summary = text("", 14, INK, true);
+        summary.setLineSpacing(0, 1.3f);
+        box.addView(summary);
+        final LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(listBox);
+        final TextView result = text("", 13, ACCENT, true);
+        result.setLineSpacing(0, 1.3f);
+        result.setVisibility(View.GONE);
+        box.addView(result, lpTop(-1, -2, 0, 14));
         final AlertDialog dlg = new TrackedBuilder(this)
                 .setTitle(t("পিসি আপডেট", "PC update"))
                 .setView(box)
                 .create();
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button check = neutralButton(t("যাচাই করুন", "Check now"), 0);
+        final Button check = neutralButton(t("যাচাই করুন", "Check now"), R.drawable.ic_refresh);
+        final Button all = filledButton(t("সব আপডেট করুন", "Update all"), R.drawable.ic_update);
+        final Runnable[] fill = new Runnable[1];
+        fill[0] = new Runnable() {
+            public void run() {
+                List<Pc> current = currentPcs();
+                int need = 0, unknown = 0, newer = 0;
+                for (Pc pc : current) {
+                    if (needsAgentUpdate(pc)) need++;
+                    else if (pc.agentVersion.isEmpty()) unknown++;
+                    else if (compareVersions(pc.agentVersion,
+                            EXPECTED_AGENT_VERSION) > 0) newer++;
+                }
+                if (current.isEmpty())
+                    summary.setText(t("এই Wi-Fi-তে কোনো পিসি যুক্ত নেই। পিসি যোগ করে যাচাই করুন।",
+                            "No PCs are added on this Wi-Fi. Add a PC, then check again."));
+                else if (need > 0)
+                    summary.setText(need + t("টি পিসিতে আপডেট আছে (এজেন্ট ",
+                            " PC(s) have an update (agent ")
+                            + EXPECTED_AGENT_VERSION + t(" দরকার)।", " needed)."));
+                else if (unknown > 0)
+                    summary.setText(t("কিছু পিসির এজেন্ট সংস্করণ জানা নেই। পিসি চালু করে যাচাই করুন।",
+                            "Some PCs have an unknown agent version. Turn them on and check again."));
+                else if (newer > 0)
+                    summary.setText(t("পিসির এজেন্ট অ্যাপের চেয়ে নতুন। নতুন ফিচারের জন্য অ্যাপ আপডেট করুন।",
+                            "The PC agent is newer than the app. Update the app for new features."));
+                else
+                    summary.setText(t("সব পিসি হালনাগাদ আছে (এজেন্ট ",
+                            "All PCs are up to date (agent ")
+                            + EXPECTED_AGENT_VERSION + ")।");
+                listBox.removeAllViews();
+                for (Pc pc : current) {
+                    String state;
+                    if (pc.status == 4)
+                        state = t("টোকেন মেলেনি", "token rejected");
+                    else if (pc.agentNoVersion)
+                        state = t("এজেন্ট অনেক পুরনো (সংস্করণ জানায় না) → ",
+                                "very old agent (reports no version) → ")
+                                + EXPECTED_AGENT_VERSION
+                                + t(", একবার install.bat লাগবে", ", needs install.bat once");
+                    else if (pc.agentVersion.isEmpty())
+                        state = t("সংস্করণ জানা নেই", "version unknown");
+                    else if (needsAgentUpdate(pc))
+                        state = t("এজেন্ট ", "agent ") + pc.agentVersion
+                                + " → " + EXPECTED_AGENT_VERSION
+                                + (safeToUpdateFromApp(pc) ? ""
+                                    : t(", একবার install.bat লাগবে", ", needs install.bat once"));
+                    else
+                        state = t("এজেন্ট ", "agent ") + pc.agentVersion
+                                + t(" • হালনাগাদ", " • up to date");
+                    if (pc.status == 2)
+                        state += t(" • সাড়া দেয়নি", " • no response");
+                    else if (pc.status != 1 && pc.status != 4)
+                        state += t(" • অফলাইন", " • offline");
+                    listBox.addView(text(pc.name + " — " + state, 13, MUTED, false),
+                            lpTop(-1, -2, 0, 8));
+                }
+                all.setVisibility(updatablePcs(current).isEmpty()
+                        ? View.GONE : View.VISIBLE);
+            }
+        };
         check.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
+                check.setEnabled(false);
+                result.setVisibility(View.VISIBLE);
+                result.setText(t("যাচাই করা হচ্ছে...", "Checking..."));
+                checkUpdatesAndReport(new Runnable() {
+                    public void run() {
+                        check.setEnabled(true);
+                        fill[0].run();
+                        result.setVisibility(View.VISIBLE);
+                        result.setText(updateCheckSummary());
+                    }
+                });
+            }
+        });
+        all.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                List<Pc> ready = updatablePcs(currentPcs());
                 dlg.dismiss();
-                refreshAll();
-                toast(t("পিসিগুলো যাচাই করা হচ্ছে...",
-                        "Checking the PCs..."));
+                if (!ready.isEmpty()) updatePcs(ready);
             }
         });
         btnRow.addView(check, lp(0, ROW, 1));
-        if (!ready.isEmpty()) {
-            Button all = filledButton(t("সব আপডেট করুন", "Update all"), 0);
-            LinearLayout.LayoutParams ap = lp(0, ROW, 1);
-            ap.leftMargin = dp(8);
-            all.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) {
-                    dlg.dismiss();
-                    updatePcs(ready);
-                }
-            });
-            btnRow.addView(all, ap);
-        }
+        LinearLayout.LayoutParams ap = lp(0, ROW, 1);
+        ap.leftMargin = dp(8);
+        btnRow.addView(all, ap);
         box.addView(btnRow, lpTop(-1, -2, 0, 16));
+        // Breathing room below the buttons.
+        box.addView(gap(1), lp(-1, dp(14), 0));
+        fill[0].run();
         dlg.show();
         openDialogs.add(dlg);
+        // Auto-check as soon as the page opens, so the state shown
+        // is fresh without pressing anything.
+        refreshAll(new Runnable() {
+            public void run() { if (dlg.isShowing()) fill[0].run(); }
+        });
     }
 
     void updatePcs(final List<Pc> targets) {
