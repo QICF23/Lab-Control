@@ -117,10 +117,18 @@ public class MainActivity extends Activity {
     static final int PORT = 8765;
     static final int REQ_PICK_FILE = 7001;
     static final long MAX_FILE_BYTES = 200L * 1024 * 1024;
-    // Agent version this app release expects on the PCs. Bump together
-    // with the app version whenever the agent changes; PCs reporting
-    // an older agent get a "PC update needed" button on their card.
-    static final String EXPECTED_AGENT_VERSION = "5.34";
+    // Agent version bundled with this app release. The app also
+    // checks updates/latest.json in the project repository, so an
+    // agent-only release published there shows the update badge and
+    // can be sent to the PCs without an app update. The PC still
+    // verifies the RSA signature before installing anything.
+    static final String BUNDLED_AGENT_VERSION = "5.35";
+    static final String LATEST_AGENT_URL =
+            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
+    // Newest agent version seen in latest.json (persisted), "" if none.
+    volatile String latestAgentVersion = "";
+    volatile long latestAgentCheckedAt = 0;
+    volatile boolean latestAgentFetchRunning = false;
     // Agents before 5.30 carry the broken swap script (timeout.exe
     // waits that never wait inside a service), so sending them an
     // app update can leave the PC not answering. Never update those
@@ -128,14 +136,14 @@ public class MainActivity extends Activity {
     // update comes from the app safely.
     static final String MIN_SAFE_UPDATER_VERSION = "5.30";
     static boolean agentUpdateRunning = false;
-    // Pinned to this app release's expected agent version, so a newer
-    // agent published later never reaches an older app by mistake.
-    static final String AGENT_SOURCE_URL =
-            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/"
-            + EXPECTED_AGENT_VERSION + "/LabControlAgent.cs";
-    static final String AGENT_SIGNATURE_URL =
-            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/"
-            + EXPECTED_AGENT_VERSION + "/LabControlAgent.cs.sig";
+    static String agentSourceUrl(String version) {
+        return "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/"
+                + version + "/LabControlAgent.cs";
+    }
+    static String agentSignatureUrl(String version) {
+        return "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/"
+                + version + "/LabControlAgent.cs.sig";
+    }
     List<Pc> pendingUploadTargets; // PCs chosen for the next file send
     Runnable pendingUploadDone;  // refresh the file list after an upload
 
@@ -501,6 +509,8 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(BG);
         TOUCH = dp(40); ROW = dp(44); SMALL = dp(36);
         prefs = getSharedPreferences("labcontrol", MODE_PRIVATE);
+        latestAgentVersion = prefs.getString("latest_agent_version", "");
+        latestAgentCheckedAt = prefs.getLong("latest_agent_checked_at", 0);
         applySecureFlag();
         // Restore the UI state from the instance bundle first, then durable
         // preferences. This also survives process recreation by Android.
@@ -2104,65 +2114,6 @@ public class MainActivity extends Activity {
                     lpTop(-1, -2, 0, 8));
         }
 
-        // PC agent older than this app expects: offer the one-tap
-        // signed update instead of asking for install.bat again.
-        if (needsAgentUpdate(pc) && !busy) {
-            LinearLayout upd = new LinearLayout(this);
-            upd.setOrientation(LinearLayout.HORIZONTAL);
-            upd.setGravity(Gravity.CENTER_VERTICAL);
-            upd.setPadding(dp(10), dp(8), dp(10), dp(8));
-            upd.setBackground(bordered(WARN_SOFT, 12));
-            String cur = pc.agentVersion.isEmpty()
-                    ? t("পুরনো", "old") : pc.agentVersion;
-            boolean safe = safeToUpdateFromApp(pc) && pc.status == 1;
-            upd.addView(text(safe
-                    ? t("পিসি আপডেট দরকার (এজেন্ট ", "PC update needed (agent ")
-                        + cur + " → " + EXPECTED_AGENT_VERSION + ")"
-                    : safeToUpdateFromApp(pc)
-                    ? t("পিসি আপডেট দরকার (এজেন্ট " + cur + " → "
-                            + EXPECTED_AGENT_VERSION + ")। পিসি চালু হলে আপডেট পাঠানো যাবে।",
-                        "PC update needed (agent " + cur + " → "
-                            + EXPECTED_AGENT_VERSION + "). It can be sent when the PC is on.")
-                    : t("এজেন্ট অনেক পুরনো (" + cur + ")। একবার install.bat চালান, এরপর আপডেট অ্যাপ থেকেই যাবে।",
-                        "Agent is very old (" + cur + "). Run install.bat once; after that, updates come from the app."),
-                    12, WARN, true), lp(0, -2, 1));
-            if (safe) {
-            Button updBtn = baseButton(t("আপডেট পাঠান", "Send update"),
-                    Color.WHITE, ACCENT, false);
-            updBtn.setTypeface(Typeface.DEFAULT_BOLD);
-            updBtn.setTextSize(12);
-            updBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
-            updBtn.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) {
-                    List<Pc> one = new ArrayList<Pc>();
-                    one.add(pc);
-                    updatePcs(one);
-                }
-            });
-            upd.addView(updBtn, lp(-2, SMALL, 0));
-            }
-            c.addView(upd, lpTop(-1, -2, 0, 10));
-        }
-
-        // PC agent newer than this app: never offer a downgrade.
-        // Basic commands keep working; new features may need a
-        // newer app, so say so plainly.
-        if (pc.status == 1 && !busy && compareVersions(pc.agentVersion,
-                EXPECTED_AGENT_VERSION) > 0) {
-            LinearLayout newer = new LinearLayout(this);
-            newer.setOrientation(LinearLayout.HORIZONTAL);
-            newer.setGravity(Gravity.CENTER_VERTICAL);
-            newer.setPadding(dp(10), dp(8), dp(10), dp(8));
-            newer.setBackground(bordered(WARN_SOFT, 12));
-            newer.addView(text(t(
-                    "পিসির এজেন্ট অ্যাপের চেয়ে নতুন (এজেন্ট "
-                            + pc.agentVersion + ")। নতুন ফিচারের জন্য অ্যাপ আপডেট করুন; লক, আনলকসহ মৌলিক কাজ আগের মতোই চলবে।",
-                    "This PC's agent is newer than the app (agent "
-                            + pc.agentVersion + "). Update the app for new features; lock, unlock and other basic actions keep working."),
-                    12, WARN, true), lp(0, -2, 1));
-            c.addView(newer, lpTop(-1, -2, 0, 10));
-        }
-
         // primary: lock / unlock
         LinearLayout primary = new LinearLayout(this);
         primary.setOrientation(LinearLayout.HORIZONTAL);
@@ -2477,6 +2428,7 @@ public class MainActivity extends Activity {
     // Runs on app open, on resume, every 30 seconds, and on manual
     // refresh, so an old agent surfaces its update state by itself.
     void refreshAll(final Runnable done) {
+        fetchLatestAgentVersion(false, null);
         List<Pc> targets = currentPcs();
         if (targets.isEmpty() || token().isEmpty()) {
             singleRefreshSpin();
@@ -2527,7 +2479,7 @@ public class MainActivity extends Activity {
         } else if (offline == 0 && wrongToken == 0 && unknown == 0) {
             sb.append(t("সব পিসি হালনাগাদ আছে (এজেন্ট ",
                     "All PCs are up to date (agent "))
-              .append(EXPECTED_AGENT_VERSION).append(")।");
+              .append(targetAgentVersion()).append(")।");
         }
         if (offline > 0) {
             if (sb.length() > 0) sb.append(" ");
@@ -2549,12 +2501,19 @@ public class MainActivity extends Activity {
 
     void checkUpdatesAndReport(final Runnable after) {
         toast(t("পিসিগুলো যাচাই করা হচ্ছে...", "Checking the PCs..."));
-        refreshAll(new Runnable() {
+        final java.util.concurrent.atomic.AtomicInteger pending =
+                new java.util.concurrent.atomic.AtomicInteger(2);
+        final Runnable step = new Runnable() {
             public void run() {
-                toast(updateCheckSummary());
-                if (after != null) after.run();
+                if (pending.decrementAndGet() <= 0) {
+                    render();
+                    toast(updateCheckSummary());
+                    if (after != null) after.run();
+                }
             }
-        });
+        };
+        fetchLatestAgentVersion(true, step);
+        refreshAll(step);
     }
 
     void refreshOne(final Pc pc) { refreshOne(pc, null); }
@@ -3422,13 +3381,91 @@ public class MainActivity extends Activity {
         return 0;
     }
 
+    // Newest agent this app knows about: the bundled version, or a
+    // newer one published in updates/latest.json. Never lower than
+    // the bundled version, so a stale or rolled-back latest.json
+    // cannot cause a downgrade offer.
+    String targetAgentVersion() {
+        String latest = latestAgentVersion;
+        if (latest != null && !latest.isEmpty()
+                && compareVersions(latest, BUNDLED_AGENT_VERSION) > 0)
+            return latest;
+        return BUNDLED_AGENT_VERSION;
+    }
+
+    static boolean validAgentVersion(String v) {
+        if (v == null || !v.matches("[0-9]+\\.[0-9]+(\\.[0-9]+)?"))
+            return false;
+        for (String part : v.split("\\."))
+            if (part.length() > 3) return false;
+        return true;
+    }
+
+    // Reads updates/latest.json from the repository. Throttled to
+    // once per 10 minutes unless forced (Check now). Offline or a
+    // bad reply keeps the last known state; no false badge. The
+    // version claim alone installs nothing: the PC verifies the
+    // RSA signature of the downloaded agent before using it.
+    void fetchLatestAgentVersion(final boolean force,
+            final Runnable done) {
+        long now = System.currentTimeMillis();
+        if (!force && now - latestAgentCheckedAt < 10L * 60 * 1000) {
+            if (done != null) ui.post(done);
+            return;
+        }
+        if (latestAgentFetchRunning) {
+            if (done != null) ui.post(done);
+            return;
+        }
+        latestAgentFetchRunning = true;
+        pool.execute(new Runnable() {
+            public void run() {
+                try {
+                    byte[] data = downloadBytes(LATEST_AGENT_URL
+                            + "?t=" + System.currentTimeMillis(), 16384);
+                    JSONObject o = new JSONObject(
+                            new String(data, Charset.forName("UTF-8")));
+                    String v = o.optString("version", "").trim();
+                    String src = o.optString("source", "").trim();
+                    String sig = o.optString("signature", "").trim();
+                    boolean pathsOk =
+                            src.equals("updates/" + v + "/LabControlAgent.cs")
+                            && sig.equals("updates/" + v
+                                    + "/LabControlAgent.cs.sig");
+                    if (validAgentVersion(v) && pathsOk
+                            && compareVersions(v,
+                                    BUNDLED_AGENT_VERSION) >= 0) {
+                        latestAgentVersion = v;
+                        latestAgentCheckedAt =
+                                System.currentTimeMillis();
+                        if (prefs != null) prefs.edit()
+                                .putString("latest_agent_version", v)
+                                .putLong("latest_agent_checked_at",
+                                        latestAgentCheckedAt)
+                                .apply();
+                    }
+                } catch (Exception ignored) {
+                    // Offline: keep the last known version and badge.
+                } finally {
+                    latestAgentFetchRunning = false;
+                    ui.post(new Runnable() {
+                        public void run() {
+                            render();
+                            if (done != null) done.run();
+                        }
+                    });
+                }
+            }
+        });
+    }
+
     boolean needsAgentUpdate(Pc pc) {
         // A known older version counts even while the PC is offline
         // or not yet refreshed, so the banner does not vanish.
         if (pc.agentNoVersion) return true;
         return !pc.agentVersion.isEmpty()
                 && compareVersions(pc.agentVersion,
-                        EXPECTED_AGENT_VERSION) < 0;
+                        targetAgentVersion()) < 0;
     }
 
     int updateAvailableCount() {
@@ -3523,7 +3560,7 @@ public class MainActivity extends Activity {
                     if (needsAgentUpdate(pc)) need++;
                     else if (pc.agentVersion.isEmpty()) unknown++;
                     else if (compareVersions(pc.agentVersion,
-                            EXPECTED_AGENT_VERSION) > 0) newer++;
+                            targetAgentVersion()) > 0) newer++;
                 }
                 if (current.isEmpty())
                     summary.setText(t("এই Wi-Fi-তে কোনো পিসি যুক্ত নেই। পিসি যোগ করে যাচাই করুন।",
@@ -3531,17 +3568,17 @@ public class MainActivity extends Activity {
                 else if (need > 0)
                     summary.setText(need + t("টি পিসিতে আপডেট আছে (এজেন্ট ",
                             " PC(s) have an update (agent ")
-                            + EXPECTED_AGENT_VERSION + t(" দরকার)।", " needed)."));
+                            + targetAgentVersion() + t(" দরকার)।", " needed)."));
                 else if (unknown > 0)
                     summary.setText(t("কিছু পিসির এজেন্ট সংস্করণ জানা নেই। পিসি চালু করে যাচাই করুন।",
                             "Some PCs have an unknown agent version. Turn them on and check again."));
                 else if (newer > 0)
-                    summary.setText(t("পিসির এজেন্ট অ্যাপের চেয়ে নতুন। নতুন ফিচারের জন্য অ্যাপ আপডেট করুন।",
-                            "The PC agent is newer than the app. Update the app for new features."));
+                    summary.setText(t("পিসির এজেন্ট সর্বশেষ জানা সংস্করণের চেয়েও নতুন।",
+                            "The PC agent is newer than the latest known version."));
                 else
                     summary.setText(t("সব পিসি হালনাগাদ আছে (এজেন্ট ",
                             "All PCs are up to date (agent ")
-                            + EXPECTED_AGENT_VERSION + ")।");
+                            + targetAgentVersion() + ")।");
                 listBox.removeAllViews();
                 for (Pc pc : current) {
                     String state;
@@ -3550,13 +3587,13 @@ public class MainActivity extends Activity {
                     else if (pc.agentNoVersion)
                         state = t("এজেন্ট অনেক পুরনো (সংস্করণ জানায় না) → ",
                                 "very old agent (reports no version) → ")
-                                + EXPECTED_AGENT_VERSION
+                                + targetAgentVersion()
                                 + t(", একবার install.bat লাগবে", ", needs install.bat once");
                     else if (pc.agentVersion.isEmpty())
                         state = t("সংস্করণ জানা নেই", "version unknown");
                     else if (needsAgentUpdate(pc))
                         state = t("এজেন্ট ", "agent ") + pc.agentVersion
-                                + " → " + EXPECTED_AGENT_VERSION
+                                + " → " + targetAgentVersion()
                                 + (safeToUpdateFromApp(pc) ? ""
                                     : t(", একবার install.bat লাগবে", ", needs install.bat once"));
                     else
@@ -3629,7 +3666,7 @@ public class MainActivity extends Activity {
             // Never send an older agent to a PC that already runs a
             // newer one; equal-version reinstall stays allowed.
             if (compareVersions(pc.agentVersion,
-                    EXPECTED_AGENT_VERSION) > 0) newerCount++;
+                    targetAgentVersion()) > 0) newerCount++;
             // Agents before 5.30 have the broken swap script;
             // updating them from the app can leave the PC silent.
             else if (!safeToUpdateFromApp(pc)
@@ -3642,13 +3679,13 @@ public class MainActivity extends Activity {
             return;
         }
         if (online.isEmpty() && newerCount > 0) {
-            toast(t("নির্বাচিত পিসির এজেন্ট অ্যাপের চেয়ে নতুন। নতুন ফিচারের জন্য অ্যাপ আপডেট করুন।",
-                    "The selected PCs already run a newer agent. Update the app for new features."));
+            toast(t("পিসিগুলোতে ইতিমধ্যে সর্বশেষ জানা সংস্করণের চেয়ে নতুন এজেন্ট চলছে।",
+                    "The PCs already run a newer agent than the latest known version."));
             return;
         }
         if (online.isEmpty()) {
-            toast(t("নির্বাচিত পিসিগুলো অনলাইন নেই। পিসি চালু করে আবার চেষ্টা করুন।",
-                    "The selected PCs are not online. Turn them on and try again."));
+            toast(t("পিসিগুলো অনলাইন নেই। পিসি চালু করে আবার চেষ্টা করুন।",
+                    "The PCs are not online. Turn them on and try again."));
             return;
         }
         LinearLayout box = dialogBox();
@@ -3673,23 +3710,23 @@ public class MainActivity extends Activity {
             public void run() {
                 byte[] source = null;
                 String signature = "";
-                String targetVersion = EXPECTED_AGENT_VERSION;
+                String targetVersion = targetAgentVersion();
                 String downloadError = null;
                 try {
                     String bust = "?t=" + System.currentTimeMillis();
-                    source = downloadBytes(AGENT_SOURCE_URL + bust,
+                    source = downloadBytes(agentSourceUrl(targetVersion) + bust,
                             2L * 1024 * 1024);
                     // The .sig file is base64; strip every whitespace
                     // character, because a newline inside an HTTP
                     // header value makes HttpURLConnection throw and
                     // the update never leaves the phone.
                     signature = new String(downloadBytes(
-                            AGENT_SIGNATURE_URL + bust, 8192),
+                            agentSignatureUrl(targetVersion) + bust, 8192),
                             Charset.forName("UTF-8"))
                             .replaceAll("\\s+", "");
                     String v = sourceAgentVersion(new String(source,
                             Charset.forName("UTF-8")));
-                    if (!EXPECTED_AGENT_VERSION.equals(v))
+                    if (!targetVersion.equals(v))
                         throw new Exception("version mismatch");
                     if (source.length == 0 || signature.isEmpty())
                         throw new Exception("empty");

@@ -275,7 +275,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.34";
+        internal const string AgentVersion = "5.35";
 
         private readonly Config cfg;
         private TcpListener listener;
