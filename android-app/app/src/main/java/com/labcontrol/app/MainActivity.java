@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
     // Agent version this app release expects on the PCs. Bump together
     // with the app version whenever the agent changes; PCs reporting
     // an older agent get a "PC update needed" button on their card.
-    static final String EXPECTED_AGENT_VERSION = "5.28";
+    static final String EXPECTED_AGENT_VERSION = "5.29";
     // Pinned to this app release's expected agent version, so a newer
     // agent published later never reaches an older app by mistake.
     static final String AGENT_SOURCE_URL =
@@ -3310,9 +3310,14 @@ public class MainActivity extends Activity {
                     String bust = "?t=" + System.currentTimeMillis();
                     source = downloadBytes(AGENT_SOURCE_URL + bust,
                             2L * 1024 * 1024);
+                    // The .sig file is base64; strip every whitespace
+                    // character, because a newline inside an HTTP
+                    // header value makes HttpURLConnection throw and
+                    // the update never leaves the phone.
                     signature = new String(downloadBytes(
                             AGENT_SIGNATURE_URL + bust, 8192),
-                            Charset.forName("UTF-8")).trim();
+                            Charset.forName("UTF-8"))
+                            .replaceAll("\\s+", "");
                     String v = sourceAgentVersion(new String(source,
                             Charset.forName("UTF-8")));
                     if (!EXPECTED_AGENT_VERSION.equals(v))
@@ -3320,9 +3325,12 @@ public class MainActivity extends Activity {
                     if (source.length == 0 || signature.isEmpty())
                         throw new Exception("empty");
                 } catch (Exception e) {
+                    String why = e.getMessage() == null ? ""
+                            : " (" + e.getMessage() + ")";
                     downloadError = t(
                             "আপডেট ফাইল নামানো যায়নি। ফোনে ইন্টারনেট আছে কি না দেখুন।",
-                            "Could not download the update. Check the phone has internet.");
+                            "Could not download the update. Check the phone has internet.")
+                            + why;
                 }
                 int okCount = 0;
                 final List<String> lines = new ArrayList<String>();
@@ -3448,8 +3456,19 @@ public class MainActivity extends Activity {
                         : m;
             }
         } catch (Exception e) {
-            return t("আপডেট পাঠানো যায়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন।",
-                    "Could not send the update. Check the PC is on and on the same Wi-Fi.");
+            String why = e.getClass().getSimpleName()
+                    + (e.getMessage() == null ? ""
+                            : ": " + e.getMessage());
+            if (e instanceof java.net.SocketTimeoutException)
+                return t("পিসি সময়মতো সাড়া দেয়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন।",
+                        "The PC did not answer in time. Check it is on and on the same Wi-Fi.")
+                        + " (" + why + ")";
+            if (e instanceof java.net.ConnectException)
+                return t("পিসির সঙ্গে সংযোগ হয়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন।",
+                        "Could not connect to the PC. Check it is on and on the same Wi-Fi.")
+                        + " (" + why + ")";
+            return t("আপডেট পাঠানো যায়নি: ",
+                    "Could not send the update: ") + why;
         } finally {
             if (conn != null) conn.disconnect();
         }
