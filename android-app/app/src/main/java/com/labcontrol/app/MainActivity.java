@@ -120,7 +120,7 @@ public class MainActivity extends Activity {
     // Agent version this app release expects on the PCs. Bump together
     // with the app version whenever the agent changes; PCs reporting
     // an older agent get a "PC update needed" button on their card.
-    static final String EXPECTED_AGENT_VERSION = "5.32";
+    static final String EXPECTED_AGENT_VERSION = "5.33";
     // Agents before 5.30 carry the broken swap script (timeout.exe
     // waits that never wait inside a service), so sending them an
     // app update can leave the PC not answering. Never update those
@@ -1104,11 +1104,11 @@ public class MainActivity extends Activity {
         panel.addView(hairline, hp);
         String[] labels = {t("ম্যানুয়ালি পিসি যোগ করুন", "Add a PC manually"), t("টোকেন সেটিংস", "Token settings"), t("সময়সূচি", "Schedule"),
                 t("কার্যের ইতিহাস", "Action history"), t("সেটআপ নির্দেশিকা", "Setup guide"), t("পিসি সেটআপ ফাইল", "PC setup file"),
-                t("অ্যাপ লক", "App lock"),
+                t("অ্যাপ লক", "App lock"), t("পিসি আপডেট", "PC update"),
                 t("ভাষা / Language", "ভাষা / Language")};
         int[] icons = {R.drawable.ic_plus, R.drawable.ic_key, R.drawable.ic_clock,
                 R.drawable.ic_history, R.drawable.ic_guide, R.drawable.ic_download,
-                R.drawable.ic_lock, R.drawable.ic_language};
+                R.drawable.ic_lock, R.drawable.ic_download, R.drawable.ic_language};
         for (int i = 0; i < labels.length; i++) {
             final int id = i + 1;
             LinearLayout row = new LinearLayout(this);
@@ -1133,6 +1133,7 @@ public class MainActivity extends Activity {
                     else if (id == 5) setupGuideDialog();
                     else if (id == 6) pcSetupDialog();
                     else if (id == 7) appLockDialog();
+                    else if (id == 8) pcUpdateDialog();
                     else languageDialog();
                 }
             });
@@ -1782,6 +1783,7 @@ public class MainActivity extends Activity {
                 p.group = o.optString("group");
                 p.net = o.optString("net");
                 p.lastSeen = o.optLong("seen", 0);
+                p.agentVersion = o.optString("agent", "");
                 pcs.add(p);
             }
         } catch (Exception ignored) {}
@@ -1794,6 +1796,7 @@ public class MainActivity extends Activity {
                 JSONObject o = new JSONObject();
                 o.put("name", p.name); o.put("ip", p.ip); o.put("mac", p.mac);
                 o.put("group", p.group); o.put("seen", p.lastSeen); o.put("net", p.net);
+                o.put("agent", p.agentVersion);
                 arr.put(o);
             }
             prefs.edit().putString("pcs", arr.toString()).apply();
@@ -1897,13 +1900,23 @@ public class MainActivity extends Activity {
                 "টি পিসির এজেন্ট অনেক পুরনো, সেগুলোতে একবার install.bat চালাতে হবে।",
                 " PC(s) run a very old agent and need install.bat once."),
                 12, WARN, false), lpTop(-1, -2, 0, 3));
-        Button all = baseButton(t("সব আপডেট করুন", "Update all"),
+        final List<Pc> ready = updatablePcs(current);
+        if (ready.isEmpty()) texts.addView(text(t(
+                "আপডেট পাঠাতে পিসি চালু করে একই Wi-Fi-তে রাখুন।",
+                "Turn the PC on and keep it on this Wi-Fi to send the update."),
+                12, WARN, false), lpTop(-1, -2, 0, 3));
+        Button all = baseButton(ready.isEmpty()
+                ? t("যাচাই করুন", "Check now")
+                : t("সব আপডেট করুন", "Update all"),
                 Color.WHITE, ACCENT, false);
         all.setTypeface(Typeface.DEFAULT_BOLD);
         all.setTextSize(13);
         all.setPadding(dp(14), dp(8), dp(14), dp(8));
         all.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { updatePcs(need); }
+            public void onClick(View v) {
+                if (ready.isEmpty()) refreshAll();
+                else updatePcs(ready);
+            }
         });
         banner.addView(all, lp(-2, SMALL, 0));
         return banner;
@@ -2071,10 +2084,15 @@ public class MainActivity extends Activity {
             upd.setBackground(bordered(WARN_SOFT, 12));
             String cur = pc.agentVersion.isEmpty()
                     ? t("পুরনো", "old") : pc.agentVersion;
-            boolean safe = safeToUpdateFromApp(pc);
+            boolean safe = safeToUpdateFromApp(pc) && pc.status == 1;
             upd.addView(text(safe
                     ? t("পিসি আপডেট দরকার (এজেন্ট ", "PC update needed (agent ")
                         + cur + " → " + EXPECTED_AGENT_VERSION + ")"
+                    : safeToUpdateFromApp(pc)
+                    ? t("পিসি আপডেট দরকার (এজেন্ট " + cur + " → "
+                            + EXPECTED_AGENT_VERSION + ")। পিসি চালু হলে আপডেট পাঠানো যাবে।",
+                        "PC update needed (agent " + cur + " → "
+                            + EXPECTED_AGENT_VERSION + "). It can be sent when the PC is on.")
                     : t("এজেন্ট অনেক পুরনো (" + cur + ")। একবার install.bat চালান, এরপর আপডেট অ্যাপ থেকেই যাবে।",
                         "Agent is very old (" + cur + "). Run install.bat once; after that, updates come from the app."),
                     12, WARN, true), lp(0, -2, 1));
@@ -3297,9 +3315,20 @@ public class MainActivity extends Activity {
     }
 
     boolean needsAgentUpdate(Pc pc) {
-        return pc.status == 1
+        // A known older version counts even while the PC is offline
+        // or not yet refreshed, so the banner does not vanish.
+        return !pc.agentVersion.isEmpty()
                 && compareVersions(pc.agentVersion,
                         EXPECTED_AGENT_VERSION) < 0;
+    }
+
+    // PCs that can receive the update right now.
+    java.util.List<Pc> updatablePcs(java.util.List<Pc> current) {
+        java.util.List<Pc> out = new ArrayList<Pc>();
+        for (Pc pc : current)
+            if (needsAgentUpdate(pc) && pc.status == 1
+                    && safeToUpdateFromApp(pc)) out.add(pc);
+        return out;
     }
 
     byte[] downloadBytes(String url, long maxBytes) throws Exception {
@@ -3338,6 +3367,87 @@ public class MainActivity extends Activity {
         int j = source.indexOf('"', i);
         if (j <= i || j - i > 20) return "";
         return source.substring(i, j);
+    }
+
+    // Always reachable from the menu, so the update state is visible
+    // even when no banner is showing (all up to date, PCs offline,
+    // or versions not known yet).
+    void pcUpdateDialog() {
+        List<Pc> current = currentPcs();
+        LinearLayout box = dialogBox();
+        int need = 0, unknown = 0, newer = 0;
+        for (Pc pc : current) {
+            if (needsAgentUpdate(pc)) need++;
+            else if (pc.agentVersion.isEmpty()) unknown++;
+            else if (compareVersions(pc.agentVersion,
+                    EXPECTED_AGENT_VERSION) > 0) newer++;
+        }
+        String summary;
+        if (current.isEmpty())
+            summary = t("এই Wi-Fi-তে কোনো পিসি যুক্ত নেই। পিসি যোগ করে যাচাই করুন।",
+                    "No PCs are added on this Wi-Fi. Add a PC, then check again.");
+        else if (need > 0)
+            summary = need + t("টি পিসিতে আপডেট আছে (এজেন্ট ",
+                    " PC(s) have an update (agent ")
+                    + EXPECTED_AGENT_VERSION + t(" দরকার)।", " needed).");
+        else if (unknown > 0)
+            summary = t("কিছু পিসির এজেন্ট সংস্করণ জানা নেই। পিসি চালু করে যাচাই করুন।",
+                    "Some PCs have an unknown agent version. Turn them on and check again.");
+        else if (newer > 0)
+            summary = t("পিসির এজেন্ট অ্যাপের চেয়ে নতুন। নতুন ফিচারের জন্য অ্যাপ আপডেট করুন।",
+                    "The PC agent is newer than the app. Update the app for new features.");
+        else
+            summary = t("সব পিসি হালনাগাদ আছে (এজেন্ট ",
+                    "All PCs are up to date (agent ")
+                    + EXPECTED_AGENT_VERSION + ")।";
+        box.addView(text(summary, 14, INK, true));
+        for (Pc pc : current) {
+            String state;
+            if (pc.agentVersion.isEmpty())
+                state = t("সংস্করণ জানা নেই", "version unknown");
+            else if (needsAgentUpdate(pc))
+                state = t("এজেন্ট ", "agent ") + pc.agentVersion
+                        + " → " + EXPECTED_AGENT_VERSION;
+            else
+                state = t("এজেন্ট ", "agent ") + pc.agentVersion
+                        + t(" • হালনাগাদ", " • up to date");
+            if (pc.status != 1)
+                state += t(" • অফলাইন", " • offline");
+            box.addView(text(pc.name + " — " + state, 13, MUTED, false),
+                    lpTop(-1, -2, 0, 8));
+        }
+        final List<Pc> ready = updatablePcs(current);
+        final AlertDialog dlg = new TrackedBuilder(this)
+                .setTitle(t("পিসি আপডেট", "PC update"))
+                .setView(box)
+                .create();
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button check = neutralButton(t("যাচাই করুন", "Check now"), 0);
+        check.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                dlg.dismiss();
+                refreshAll();
+                toast(t("পিসিগুলো যাচাই করা হচ্ছে...",
+                        "Checking the PCs..."));
+            }
+        });
+        btnRow.addView(check, lp(0, ROW, 1));
+        if (!ready.isEmpty()) {
+            Button all = filledButton(t("সব আপডেট করুন", "Update all"), 0);
+            LinearLayout.LayoutParams ap = lp(0, ROW, 1);
+            ap.leftMargin = dp(8);
+            all.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    dlg.dismiss();
+                    updatePcs(ready);
+                }
+            });
+            btnRow.addView(all, ap);
+        }
+        box.addView(btnRow, lpTop(-1, -2, 0, 16));
+        dlg.show();
+        openDialogs.add(dlg);
     }
 
     void updatePcs(final List<Pc> targets) {
