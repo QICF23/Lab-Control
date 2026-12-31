@@ -122,7 +122,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "5.38";
+    static final String BUNDLED_AGENT_VERSION = "5.39";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -3409,8 +3409,12 @@ public class MainActivity extends Activity {
     }
 
     int updateAvailableCount() {
+        // Only PCs on the current Wi-Fi, matching pcUpdateDialog() and
+        // updateCheckSummary(). Counting every saved PC left the badge
+        // showing for old PCs on other networks even when every PC here
+        // was already up to date.
         int n = 0;
-        for (Pc pc : pcs) if (needsAgentUpdate(pc)) n++;
+        for (Pc pc : currentPcs()) if (needsAgentUpdate(pc)) n++;
         return n;
     }
 
