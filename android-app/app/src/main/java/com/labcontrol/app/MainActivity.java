@@ -122,7 +122,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "5.37";
+    static final String BUNDLED_AGENT_VERSION = "5.38";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -1865,8 +1865,6 @@ public class MainActivity extends Activity {
 
         if (phoneIp() == null) listLayout.addView(wifiBanner());              // (10)
         if (!current.isEmpty()) listLayout.addView(filterBar());               // (5)
-        View updBanner = updateBanner(current);
-        if (updBanner != null) listLayout.addView(updBanner);
         if (selectMode) listLayout.addView(selectBar());                      // (4)
 
         if (current.isEmpty()) {
@@ -1902,65 +1900,6 @@ public class MainActivity extends Activity {
         return !pc.agentVersion.isEmpty()
                 && compareVersions(pc.agentVersion,
                         MIN_SAFE_UPDATER_VERSION) >= 0;
-    }
-
-    // One banner above the PC list when updates are available,
-    // with a count badge and a single update-all button. Cards no
-    // longer carry an "up to date" message.
-    View updateBanner(List<Pc> current) {
-        final List<Pc> need = new ArrayList<Pc>();
-        int unsafe = 0;
-        for (Pc pc : current) if (needsAgentUpdate(pc)) {
-            need.add(pc);
-            if (!safeToUpdateFromApp(pc)) unsafe++;
-        }
-        if (need.isEmpty()) return null;
-        LinearLayout banner = new LinearLayout(this);
-        banner.setOrientation(LinearLayout.HORIZONTAL);
-        banner.setGravity(Gravity.CENTER_VERTICAL);
-        banner.setPadding(dp(12), dp(10), dp(12), dp(10));
-        banner.setBackground(bordered(WARN_SOFT, 14));
-        LinearLayout.LayoutParams bp = lpTop(-1, -2, 0, 0);
-        bp.bottomMargin = dp(10);
-        banner.setLayoutParams(bp);
-        TextView badge = text(String.valueOf(need.size()), 13,
-                Color.WHITE, true);
-        badge.setGravity(Gravity.CENTER);
-        badge.setPadding(dp(8), dp(2), dp(8), dp(2));
-        badge.setBackground(rounded(WARN, 12));
-        banner.addView(badge, lp(-2, -2, 0));
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams tp = lp(0, -2, 1);
-        tp.leftMargin = dp(10);
-        banner.addView(texts, tp);
-        texts.addView(text(need.size()
-                + t("টি পিসিতে আপডেট আছে", " PC(s) have an update"),
-                14, INK, true));
-        if (unsafe > 0) texts.addView(text(unsafe + t(
-                "টি পিসির এজেন্ট অনেক পুরনো, সেগুলোতে একবার LabControlSetup.exe চালাতে হবে।",
-                " PC(s) run a very old agent and need LabControlSetup.exe once."),
-                12, WARN, false), lpTop(-1, -2, 0, 3));
-        final List<Pc> ready = updatablePcs(current);
-        if (ready.isEmpty()) texts.addView(text(t(
-                "আপডেট পাঠাতে পিসি চালু করে একই Wi-Fi-তে রাখুন।",
-                "Turn the PC on and keep it on this Wi-Fi to send the update."),
-                12, WARN, false), lpTop(-1, -2, 0, 3));
-        Button all = baseButton(ready.isEmpty()
-                ? t("যাচাই করুন", "Check now")
-                : t("সব আপডেট করুন", "Update all"),
-                Color.WHITE, ACCENT, false);
-        all.setTypeface(Typeface.DEFAULT_BOLD);
-        all.setTextSize(13);
-        all.setPadding(dp(14), dp(8), dp(14), dp(8));
-        all.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                if (ready.isEmpty()) checkUpdatesAndReport(null);
-                else updatePcs(ready);
-            }
-        });
-        banner.addView(all, lp(-2, SMALL, 0));
-        return banner;
     }
 
     TextView lockPill(boolean locked) {
@@ -3462,7 +3401,7 @@ public class MainActivity extends Activity {
 
     boolean needsAgentUpdate(Pc pc) {
         // A known older version counts even while the PC is offline
-        // or not yet refreshed, so the banner does not vanish.
+        // or not yet refreshed, so the update state does not vanish.
         if (pc.agentNoVersion) return true;
         return !pc.agentVersion.isEmpty()
                 && compareVersions(pc.agentVersion,
@@ -3530,7 +3469,7 @@ public class MainActivity extends Activity {
     }
 
     // Always reachable from the menu, so the update state is visible
-    // even when no banner is showing (all up to date, PCs offline,
+    // even when no update is showing (all up to date, PCs offline,
     // or versions not known yet).
     void pcUpdateDialog() {
         LinearLayout box = dialogBox();

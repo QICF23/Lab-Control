@@ -275,7 +275,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.37";
+        internal const string AgentVersion = "5.38";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -306,6 +306,9 @@ namespace LabControl
             thread = new Thread(AcceptLoop);
             thread.IsBackground = true;
             thread.Start();
+            Thread sync = new Thread(InstallerSyncLoop);
+            sync.IsBackground = true;
+            sync.Start();
         }
 
         public void Stop()
@@ -1062,6 +1065,168 @@ namespace LabControl
                 if (va != vb) return va < vb ? -1 : 1;
             }
             return 0;
+        }
+
+
+        // ---------- stored installer stays current ----------
+        // A copy of LabControlSetup.exe is kept next to the agent
+        // (C:\ProgramData\LabControl\LabControlSetup.exe, inside the
+        // SYSTEM + Administrators only folder) so repair or token
+        // changes never need a fresh download. After every app-sent
+        // update the new agent checks that copy: if it is older than
+        // this agent, the latest installer is downloaded from the
+        // project repository, its RSA signature is verified against
+        // the same public key as agent updates, and only then does
+        // it replace the stored copy. Any failure leaves the old
+        // stored installer untouched.
+        private const string UpdateBaseUrl =
+            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/";
+
+        private string StoredInstallerPath()
+        {
+            string dir = Path.GetDirectoryName(
+                Path.GetFullPath(cfg.Path));
+            return Path.Combine(dir, "LabControlSetup.exe");
+        }
+
+        private static string FileVersionOf(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return "";
+                string v = FileVersionInfo.GetVersionInfo(path)
+                    .FileVersion;
+                if (string.IsNullOrEmpty(v)) return "";
+                string[] parts = v.Split('.');
+                if (parts.Length >= 2) return parts[0] + "." + parts[1];
+                return v;
+            }
+            catch { return ""; }
+        }
+
+        private void InstallerSyncLoop()
+        {
+            Thread.Sleep(15000);
+            while (running)
+            {
+                bool done = false;
+                try { done = SyncStoredInstaller(); }
+                catch (Exception ex)
+                {
+                    Log.Write("Stored installer sync failed: " +
+                        ex.Message);
+                }
+                // Up to date: re-check rarely. Behind or offline:
+                // retry sooner so an app-sent update is followed by
+                // a current stored installer without a restart.
+                int waitMs = done ? 6 * 60 * 60 * 1000 : 30 * 60 * 1000;
+                for (int waited = 0; waited < waitMs && running;
+                     waited += 5000)
+                    Thread.Sleep(5000);
+            }
+        }
+
+        private static byte[] DownloadBytes(string url, int maxBytes)
+        {
+            ServicePointManager.SecurityProtocol =
+                (SecurityProtocolType)3072; // TLS 1.2
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Timeout = 30000;
+            req.ReadWriteTimeout = 30000;
+            req.UserAgent = "LabControlAgent";
+            using (HttpWebResponse resp =
+                (HttpWebResponse)req.GetResponse())
+            using (Stream s = resp.GetResponseStream())
+            using (MemoryStream ms = new MemoryStream())
+            {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ms.Write(buf, 0, n);
+                    if (ms.Length > maxBytes)
+                        throw new Exception("Download too large.");
+                }
+                return ms.ToArray();
+            }
+        }
+
+        // True when the stored installer is at least as new as this
+        // agent (nothing more to do for now).
+        private bool SyncStoredInstaller()
+        {
+            string stored = StoredInstallerPath();
+            string have = FileVersionOf(stored);
+            if (have.Length > 0 &&
+                CompareVersions(have, AgentVersion) >= 0)
+                return true;
+            string json = Encoding.UTF8.GetString(DownloadBytes(
+                UpdateBaseUrl + "updates/latest.json", 65536));
+            string latest = ExtractJsonString(json, "version");
+            string installer = ExtractJsonString(json, "installer");
+            string signature =
+                ExtractJsonString(json, "installerSignature");
+            if (latest.Length == 0 ||
+                CompareVersions(latest, AgentVersion) < 0 ||
+                installer != "LabControlSetup.exe" ||
+                signature != "LabControlSetup.exe.sig")
+            {
+                Log.Write("Stored installer: online information " +
+                    "not usable yet; keeping the stored copy.");
+                return false;
+            }
+            byte[] raw = DownloadBytes(UpdateBaseUrl + installer,
+                8 * 1024 * 1024);
+            // The repository copy is base64 text; a raw exe is also
+            // accepted. Either way the signature decides.
+            byte[] exe = raw;
+            if (raw.Length < 2 || raw[0] != (byte)'M' ||
+                raw[1] != (byte)'Z')
+            {
+                string text = Encoding.UTF8.GetString(raw);
+                exe = Convert.FromBase64String(
+                    text.Replace(" ", "").Replace("\r", "")
+                        .Replace("\n", "").Replace("\t", ""));
+            }
+            string sig = Encoding.UTF8.GetString(DownloadBytes(
+                UpdateBaseUrl + signature, 65536));
+            if (exe.Length < 2 || exe[0] != (byte)'M' ||
+                exe[1] != (byte)'Z' ||
+                !VerifyUpdateSignature(exe, sig.Trim()))
+            {
+                Log.Write("Stored installer: signature did not " +
+                    "verify; keeping the stored copy.");
+                return false;
+            }
+            string tmp = stored + ".new";
+            string bak = stored + ".bak";
+            File.WriteAllBytes(tmp, exe);
+            string got = FileVersionOf(tmp);
+            if (got.Length == 0 ||
+                CompareVersions(got, AgentVersion) < 0)
+            {
+                try { File.Delete(tmp); } catch { }
+                Log.Write("Stored installer: downloaded version " +
+                    got + " is not current; keeping the stored copy.");
+                return false;
+            }
+            try
+            {
+                if (File.Exists(stored))
+                {
+                    try { File.Delete(bak); } catch { }
+                    File.Replace(tmp, stored, bak);
+                    try { File.Delete(bak); } catch { }
+                }
+                else File.Move(tmp, stored);
+            }
+            catch
+            {
+                try { File.Delete(tmp); } catch { }
+                throw;
+            }
+            Log.Write("Stored installer updated to " + got + ".");
+            return true;
         }
 
         // The version the posted source claims to be, from its own

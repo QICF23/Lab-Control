@@ -19,8 +19,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("5.37.0.0")]
-[assembly: AssemblyFileVersion("5.37.0.0")]
+[assembly: AssemblyVersion("5.38.0.0")]
+[assembly: AssemblyFileVersion("5.38.0.0")]
 
 namespace LabControlSetup
 {
@@ -69,7 +69,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "5.37";
+        internal const string AgentVersion = "5.38";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -155,16 +155,17 @@ namespace LabControlSetup
             installButton.BackColor = Color.FromArgb(0, 137, 123);
             installButton.ForeColor = Color.White;
             installButton.FlatStyle = FlatStyle.Flat;
-            installButton.Click += delegate { RunAsync(DoInstall); };
+            installButton.Click += delegate { if (VerifyCurrentToken()) RunAsync(DoInstall); };
 
             saveButton = AddButton("Save changes", 192, y, 150);
             saveButton.Height = 38;
-            saveButton.Click += delegate { RunAsync(DoSaveChanges); };
+            saveButton.Click += delegate { if (VerifyCurrentToken()) RunAsync(DoSaveChanges); };
 
             uninstallButton = AddButton("Uninstall", 352, y, 130);
             uninstallButton.Height = 38;
             uninstallButton.Click += delegate
             {
+                if (!VerifyCurrentToken()) return;
                 DialogResult r = MessageBox.Show(
                     "Remove the Lab Control agent from this PC?\n" +
                     "Your token and password settings will be kept, " +
@@ -334,6 +335,140 @@ namespace LabControlSetup
                 MessageBox.Show(text, "Lab Control PC Setup",
                     MessageBoxButtons.OK, icon);
             }));
+        }
+
+
+        // ---------- current-token gate ----------
+        // Once this PC is set up, the stored token and PIN/password
+        // are never shown anywhere in this installer: the boxes stay
+        // empty and empty means "keep current". Changing the token
+        // or PIN/password, repairing, and uninstalling all require
+        // typing the CURRENT token first, so someone who merely
+        // opens this exe on the PC cannot see, change, or remove
+        // anything. Only the token's SHA-256 hash is stored, so the
+        // check compares hashes; the token itself is never read
+        // back. Administrator rights (UAC) are still required too.
+        private string StoredTokenHash()
+        {
+            try
+            {
+                if (!File.Exists(ConfigPath)) return null;
+                foreach (string raw in File.ReadAllLines(ConfigPath))
+                {
+                    string line = raw.Trim();
+                    if (line.StartsWith("tokenhash="))
+                        return line.Substring(10).Trim();
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private bool VerifyCurrentToken()
+        {
+            string hash = StoredTokenHash();
+            if (string.IsNullOrEmpty(hash)) return true; // first setup
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "Lab Control PC Setup";
+                dlg.Width = 420;
+                dlg.Height = 210;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.Font = new Font("Segoe UI", 10f);
+                Label label = new Label();
+                label.Text = "This PC is already set up. Type the " +
+                    "current secret token to continue. The stored " +
+                    "token and PIN/password are never shown.";
+                label.Location = new Point(18, 14);
+                label.Width = 370;
+                label.Height = 52;
+                dlg.Controls.Add(label);
+                TextBox box = new TextBox();
+                box.Location = new Point(18, 72);
+                box.Width = 300;
+                box.UseSystemPasswordChar = true;
+                dlg.Controls.Add(box);
+                Button eye = new Button();
+                eye.Text = "Show";
+                eye.Location = new Point(326, 70);
+                eye.Width = 62;
+                eye.Click += delegate
+                {
+                    box.UseSystemPasswordChar =
+                        !box.UseSystemPasswordChar;
+                    eye.Text = box.UseSystemPasswordChar
+                        ? "Show" : "Hide";
+                };
+                dlg.Controls.Add(eye);
+                Button ok = new Button();
+                ok.Text = "Continue";
+                ok.Location = new Point(196, 116);
+                ok.Width = 92;
+                ok.DialogResult = DialogResult.OK;
+                dlg.Controls.Add(ok);
+                Button cancel = new Button();
+                cancel.Text = "Cancel";
+                cancel.Location = new Point(296, 116);
+                cancel.Width = 92;
+                cancel.DialogResult = DialogResult.Cancel;
+                dlg.Controls.Add(cancel);
+                dlg.AcceptButton = ok;
+                dlg.CancelButton = cancel;
+                if (dlg.ShowDialog(this) != DialogResult.OK)
+                    return false;
+                string typed = box.Text.Trim();
+                box.Text = "";
+                if (typed.Length == 0 ||
+                    Sha256Hex(typed) != hash.ToLowerInvariant())
+                {
+                    MessageBox.Show(
+                        "The current token is not correct. " +
+                        "Nothing was changed.",
+                        "Lab Control PC Setup",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+                return true;
+            }
+        }
+
+        // Keep a copy of this installer inside the protected agent
+        // folder, so repair or token changes never need a fresh
+        // download. The agent keeps that copy at the latest version
+        // after every app-sent update (signature-verified), and the
+        // folder ACL (SYSTEM + Administrators only) keeps it away
+        // from ordinary users. A failure here never fails install.
+        private void StoreSelfCopy()
+        {
+            try
+            {
+                string dest = Path.Combine(Dir, "LabControlSetup.exe");
+                string self = Application.ExecutablePath;
+                if (string.Equals(Path.GetFullPath(self),
+                        Path.GetFullPath(dest),
+                        StringComparison.OrdinalIgnoreCase))
+                    return;
+                Directory.CreateDirectory(Dir);
+                string tmp = dest + ".new";
+                File.Copy(self, tmp, true);
+                if (File.Exists(dest))
+                {
+                    string bak = dest + ".bak";
+                    try { File.Delete(bak); } catch { }
+                    File.Replace(tmp, dest, bak);
+                    try { File.Delete(bak); } catch { }
+                }
+                else File.Move(tmp, dest);
+                Log("Installer copy kept in " + Dir + ".");
+            }
+            catch (Exception ex)
+            {
+                Log("WARNING: could not keep an installer copy: " +
+                    ex.Message);
+            }
         }
 
         // ---------- validation / config ----------
@@ -646,7 +781,7 @@ namespace LabControlSetup
         // verify is ignored. With no internet, the agent embedded in
         // this installer is used instead. After this one install,
         // every later update arrives from the phone app (red badge
-        // and banner), so this exe never needs to run again.
+        // on the menu), so this exe never needs to run again.
         private const string UpdateBaseUrl =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/";
         private const string UpdatePublicModulus =
@@ -901,6 +1036,7 @@ namespace LabControlSetup
                   "The phone may not reach this PC.");
             SetProgress(70);
 
+            StoreSelfCopy();
             Run("icacls.exe", "\"" + Dir +
                 "\" /inheritance:r /grant \"SYSTEM:(OI)(CI)F\" " +
                 "\"Administrators:(OI)(CI)F\"", false);
@@ -966,8 +1102,8 @@ namespace LabControlSetup
             Log("This PC's IP address(es): " + ips);
             ShowMessage("Done. This PC is ready.\n\n" +
                 "You never need to run this installer again: every " +
-                "later update arrives from the phone app, with a red " +
-                "badge and banner when one is available.\n\n" +
+                "later update arrives from the phone app; a red badge " +
+                "on the menu shows when one is available.\n\n" +
                 "On the phone (same Wi-Fi) open the Lab Control app, " +
                 "enter the same token, then tap Discover to add this PC." +
                 (ips.Length > 0 ? "\n\nThis PC: " + ips : ""),
@@ -1056,6 +1192,7 @@ namespace LabControlSetup
                 return;
             }
             WriteConfig(token, password);
+            StoreSelfCopy();
             Log("Saved. Restarting the service...");
             SetProgress(50);
             Run("sc.exe", "stop LabControl", false);
