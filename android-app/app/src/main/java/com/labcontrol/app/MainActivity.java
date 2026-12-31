@@ -122,7 +122,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "5.36";
+    static final String BUNDLED_AGENT_VERSION = "5.37";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -1532,9 +1532,9 @@ public class MainActivity extends Activity {
             + t("• পিসি অন করতে LAN কেবল লাগানো থাকা ভালো\n\n", "• A LAN cable should be connected to turn a PC on\n\n")
             + t("ধাপ ১: পিসিতে সেটআপ (প্রতিটি পিসিতে একবার)\n", "Step 1: Set up the PC (once on each PC)\n")
             + t("মেনু থেকে \"পিসি সেটআপ ফাইল\" ডাউনলোড করে LabControlSetup.exe ফাইলটি পিসিতে নিন। ", "From the menu, download the \"PC setup file\" and take LabControlSetup.exe to the PC. ")
-            + t("LabControlSetup.exe চালান, Windows অনুমতি চাইলে Yes দিন। ", "Run LabControlSetup.exe and choose Yes if Windows asks for permission. ")
+            + t("LabControlSetup.exe চালান। নীল সতর্কবার্তা (Windows protected your PC) এলে প্রথমে More info চাপুন, তারপর Run anyway বোতাম আসবে, সেটা চাপুন। এরপর Windows অনুমতি চাইলে Yes দিন। ", "Run LabControlSetup.exe. If the blue warning (Windows protected your PC) appears, first tap More info, then a Run anyway button will appear - tap that. Then choose Yes if Windows asks for permission. ")
             + t("একটি গোপন টোকেন দিন (সব পিসিতে একই টোকেন), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিয়ে Install চাপুন, ", "Enter a secret token (the same token on every PC), then that PC's sign-in PIN or password and press Install, ")
-            + t("লক স্ক্রিনে যেটা চায় ঠিক সেটাই।\n\n", "exactly what the lock screen asks for.\n\n")
+            + t("লক স্ক্রিনে যেটা চায় ঠিক সেটাই। এই সেটআপ প্রতিটি পিসিতে একবারই করতে হবে; এরপরের সব আপডেট অ্যাপ থেকেই যাবে, exe আর চালাতে হবে না।\n\n", "exactly what the lock screen asks for. This setup is done only once on each PC; every later update comes from the app, so you never need to run the exe again.\n\n")
             + t("ধাপ ২: ফোনে টোকেন\n", "Step 2: Token on the phone\n")
             + t("অ্যাপের মেনু থেকে টোকেন সেটিংসে গিয়ে পিসিতে দেওয়া একই টোকেন বসান।\n\n", "Go to Token settings in the app menu and enter the same token you gave the PCs.\n\n")
             + t("ধাপ ৩: পিসি খোঁজা\n", "Step 3: Find the PCs\n")

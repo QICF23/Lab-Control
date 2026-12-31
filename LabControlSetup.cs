@@ -19,8 +19,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("5.36.0.0")]
-[assembly: AssemblyFileVersion("5.36.0.0")]
+[assembly: AssemblyVersion("5.37.0.0")]
+[assembly: AssemblyFileVersion("5.37.0.0")]
 
 namespace LabControlSetup
 {
@@ -69,7 +69,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "5.36";
+        internal const string AgentVersion = "5.37";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -636,6 +636,160 @@ namespace LabControlSetup
             return null;
         }
 
+
+        // ---------- latest signed agent from online ----------
+        // Install once, never again: setup first checks the project
+        // repository for the newest signed agent and installs that, so
+        // even an old copy of this installer puts the current agent on
+        // the PC. The RSA signature is verified against the same
+        // public key the agent itself uses; anything that does not
+        // verify is ignored. With no internet, the agent embedded in
+        // this installer is used instead. After this one install,
+        // every later update arrives from the phone app (red badge
+        // and banner), so this exe never needs to run again.
+        private const string UpdateBaseUrl =
+            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/";
+        private const string UpdatePublicModulus =
+            "2sNWGOlRJyR28pUrcwBYcNQEVLtvdhgwKFZ53plGfIZYMNh9fg3/gkM5lK+yZ95rP+IaIhm9ED1X458bfOM9b8myd3FzuG4avvkBNywN87/lG+ekiget4ojqxxdE8oZubiaH7AJO/gXBtnJpXn4h2VSz/N/ZPGa9YT4fa+tcQJtsJAv9bgIyeJhKsnP2Gj1JWOXjFKAeBSXfBLM3uIEJCz/XCqXMA7tK+xo8b+m4uWId6eB8FrGnEdBXYcqqXmMO3rLN2cMNFeDAFnYWOAtNSUYzL0FeEc3Pn/yEAgfkK6GHCCZw4Z3UrhB5rvsMS/ZZpAWsKITEmUmOHsgPf+hDlQ==";
+        private const string UpdatePublicExponent = "AQAB";
+
+        private static byte[] DownloadBytes(string url, int maxBytes)
+        {
+            ServicePointManager.SecurityProtocol =
+                (SecurityProtocolType)3072; // TLS 1.2
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Timeout = 15000;
+            req.ReadWriteTimeout = 15000;
+            req.UserAgent = "LabControlSetup";
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream s = resp.GetResponseStream())
+            using (MemoryStream ms = new MemoryStream())
+            {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ms.Write(buf, 0, n);
+                    if (ms.Length > maxBytes)
+                        throw new Exception("Download too large.");
+                }
+                return ms.ToArray();
+            }
+        }
+
+        private static string JsonString(string json, string key)
+        {
+            string needle = "\"" + key + "\"";
+            int i = json.IndexOf(needle);
+            if (i < 0) return "";
+            i = json.IndexOf(':', i + needle.Length);
+            if (i < 0) return "";
+            i = json.IndexOf('"', i);
+            if (i < 0) return "";
+            int j = json.IndexOf('"', i + 1);
+            if (j < 0) return "";
+            return json.Substring(i + 1, j - i - 1);
+        }
+
+        private static int CompareVersions(string a, string b)
+        {
+            string[] pa = (a ?? "").Split('.');
+            string[] pb = (b ?? "").Split('.');
+            int n = Math.Max(pa.Length, pb.Length);
+            for (int i = 0; i < n; i++)
+            {
+                int va = 0, vb = 0;
+                if (i < pa.Length) int.TryParse(pa[i], out va);
+                if (i < pb.Length) int.TryParse(pb[i], out vb);
+                if (va != vb) return va < vb ? -1 : 1;
+            }
+            return 0;
+        }
+
+        private static bool VerifySignature(byte[] data, string sigB64)
+        {
+            try
+            {
+                byte[] sig = Convert.FromBase64String(
+                    sigB64.Replace(" ", "").Replace("\r", "")
+                        .Replace("\n", "").Replace("\t", ""));
+                using (RSACryptoServiceProvider rsa =
+                    new RSACryptoServiceProvider())
+                {
+                    RSAParameters par = new RSAParameters();
+                    par.Modulus = Convert.FromBase64String(
+                        UpdatePublicModulus);
+                    par.Exponent = Convert.FromBase64String(
+                        UpdatePublicExponent);
+                    rsa.ImportParameters(par);
+                    return rsa.VerifyData(data,
+                        CryptoConfig.MapNameToOID("SHA256"), sig);
+                }
+            }
+            catch { return false; }
+        }
+
+        // Returns the newest signed agent source, or null to fall back
+        // to the embedded one. Sets version to what will be installed.
+        private byte[] FetchLatestAgent(out string version)
+        {
+            version = AgentVersion;
+            try
+            {
+                Log("Checking online for the latest agent...");
+                string json = Encoding.UTF8.GetString(DownloadBytes(
+                    UpdateBaseUrl + "updates/latest.json", 65536));
+                string latest = JsonString(json, "version");
+                string source = JsonString(json, "source");
+                string signature = JsonString(json, "signature");
+                if (latest.Length == 0 ||
+                    source != "updates/" + latest +
+                        "/LabControlAgent.cs" ||
+                    signature != "updates/" + latest +
+                        "/LabControlAgent.cs.sig")
+                {
+                    Log("Online version information was not usable; " +
+                        "using the agent built into this installer.");
+                    return null;
+                }
+                if (CompareVersions(latest, AgentVersion) < 0)
+                {
+                    Log("Online agent " + latest +
+                        " is older than this installer; " +
+                        "using the built-in agent " + AgentVersion + ".");
+                    return null;
+                }
+                byte[] data = DownloadBytes(UpdateBaseUrl + source,
+                    2 * 1024 * 1024);
+                string sig = Encoding.UTF8.GetString(DownloadBytes(
+                    UpdateBaseUrl + signature, 65536));
+                if (!VerifySignature(data, sig))
+                {
+                    Log("Online agent signature did not verify; " +
+                        "using the built-in agent instead.");
+                    return null;
+                }
+                string text = Encoding.UTF8.GetString(data);
+                if (text.IndexOf("AgentVersion = \"" + latest +
+                        "\"") < 0)
+                {
+                    Log("Online agent version did not match; " +
+                        "using the built-in agent instead.");
+                    return null;
+                }
+                version = latest;
+                Log("Latest signed agent " + latest +
+                    " downloaded and verified.");
+                return data;
+            }
+            catch
+            {
+                Log("No internet or download failed; using the agent " +
+                    "built into this installer (" + AgentVersion + ").");
+                return null;
+            }
+        }
+
         private void DoInstall()
         {
             string token, password;
@@ -667,13 +821,23 @@ namespace LabControlSetup
             // temporary exe first, so a failure leaves the old agent
             // untouched.
             string sourcePath = Path.Combine(Dir, "LabControlAgent.cs");
-            using (Stream stream = Assembly.GetExecutingAssembly()
-                .GetManifestResourceStream("LabControlAgent.cs"))
+            string installedVersion;
+            byte[] onlineAgent = FetchLatestAgent(out installedVersion);
+            if (onlineAgent != null)
             {
-                if (stream == null)
-                    throw new Exception("Embedded agent source is missing.");
-                using (FileStream file = File.Create(sourcePath))
-                    stream.CopyTo(file);
+                File.WriteAllBytes(sourcePath, onlineAgent);
+            }
+            else
+            {
+                using (Stream stream = Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream("LabControlAgent.cs"))
+                {
+                    if (stream == null)
+                        throw new Exception(
+                            "Embedded agent source is missing.");
+                    using (FileStream file = File.Create(sourcePath))
+                        stream.CopyTo(file);
+                }
             }
             string newExe = Path.Combine(Dir, "LabControlAgent.new.exe");
             Log("Compiling the agent...");
@@ -708,7 +872,7 @@ namespace LabControlSetup
 
             if (File.Exists(ExePath)) File.Delete(ExePath);
             File.Move(newExe, ExePath);
-            Log("Agent " + AgentVersion + " installed.");
+            Log("Agent " + installedVersion + " installed.");
 
             WriteConfig(token, password);
             Log("Token and PIN/password saved (encrypted).");
@@ -801,6 +965,9 @@ namespace LabControlSetup
             string ips = LocalIPv4Addresses();
             Log("This PC's IP address(es): " + ips);
             ShowMessage("Done. This PC is ready.\n\n" +
+                "You never need to run this installer again: every " +
+                "later update arrives from the phone app, with a red " +
+                "badge and banner when one is available.\n\n" +
                 "On the phone (same Wi-Fi) open the Lab Control app, " +
                 "enter the same token, then tap Discover to add this PC." +
                 (ips.Length > 0 ? "\n\nThis PC: " + ips : ""),
