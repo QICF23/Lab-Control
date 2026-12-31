@@ -122,7 +122,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "5.35";
+    static final String BUNDLED_AGENT_VERSION = "5.36";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -132,7 +132,7 @@ public class MainActivity extends Activity {
     // Agents before 5.30 carry the broken swap script (timeout.exe
     // waits that never wait inside a service), so sending them an
     // app update can leave the PC not answering. Never update those
-    // from the app; they need install.bat once, after which every
+    // from the app; they need LabControlSetup.exe once, after which every
     // update comes from the app safely.
     static final String MIN_SAFE_UPDATER_VERSION = "5.30";
     static boolean agentUpdateRunning = false;
@@ -1211,14 +1211,15 @@ public class MainActivity extends Activity {
         }
     }
 
-    // The setup zip is hosted in the GitHub repo; download and save it to Downloads.
+    // The PC setup app is hosted in the GitHub repo (base64 text);
+    // download, decode and save it to Downloads.
     void downloadPcSetup() {
         toast(t("পিসি সেটআপ ফাইল ডাউনলোড হচ্ছে...", "Downloading the PC setup file..."));
         pool.execute(new Runnable() {
             public void run() {
                 try {
                     HttpURLConnection c = (HttpURLConnection) new java.net.URL(
-                            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/LabControl-PC-Setup.zip")
+                            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/LabControlSetup.exe")
                             .openConnection();
                     c.setConnectTimeout(15000);
                     c.setReadTimeout(30000);
@@ -1228,13 +1229,13 @@ public class MainActivity extends Activity {
                     int n;
                     while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
                     in.close();
-                    byte[] zip = buf.toByteArray();
-                    // repo copy may be base64 text; decode if it is not a zip yet
-                    if (zip.length < 2 || zip[0] != 'P' || zip[1] != 'K') {
-                        zip = Base64.decode(new String(zip, "UTF-8").trim(), Base64.DEFAULT);
+                    byte[] exe = buf.toByteArray();
+                    // repo copy is base64 text; decode if it is not an exe yet
+                    if (exe.length < 2 || exe[0] != 'M' || exe[1] != 'Z') {
+                        exe = Base64.decode(new String(exe, "UTF-8").trim(), Base64.DEFAULT);
                     }
-                    saveToDownloads("LabControl-PC-Setup.zip", zip);
-                    toast(t("ডাউনলোড হয়েছে: Downloads/LabControl-PC-Setup.zip", "Downloaded: Downloads/LabControl-PC-Setup.zip"));
+                    saveToDownloads("LabControlSetup.exe", exe);
+                    toast(t("ডাউনলোড হয়েছে: Downloads/LabControlSetup.exe", "Downloaded: Downloads/LabControlSetup.exe"));
                 } catch (Exception e) {
                     toast(t("ডাউনলোড হয়নি, ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন", "Download failed; check your internet connection and try again"));
                 }
@@ -1246,7 +1247,7 @@ public class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             android.content.ContentValues v = new android.content.ContentValues();
             v.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name);
-            v.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/zip");
+            v.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
             android.net.Uri uri = getContentResolver().insert(
                     android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
             java.io.OutputStream out = getContentResolver().openOutputStream(uri);
@@ -1265,7 +1266,7 @@ public class MainActivity extends Activity {
 
     void pcSetupDialog() {
         LinearLayout box = dialogBox();
-        TextView msg = text(t("পিসিতে agent বসানোর zip ফাইলটি ফোনে ডাউনলোড করে পিসিতে নিতে পারেন, ", "You can download the zip file for installing the agent on the PC to your phone and take it to the PC, ")
+        TextView msg = text(t("পিসিতে agent বসানোর LabControlSetup.exe ফাইলটি ফোনে ডাউনলোড করে পিসিতে নিতে পারেন, ", "You can download LabControlSetup.exe for installing the agent on the PC to your phone and take it to the PC, ")
                 + t("অথবা লিংকটি কপি/শেয়ার করে সরাসরি পিসিতে পাঠাতে পারেন।", "or copy/share the link to send it straight to the PC."), 14, INK, false);
         msg.setLineSpacing(0, 1.3f);
         box.addView(msg);
@@ -1530,9 +1531,9 @@ public class MainActivity extends Activity {
             + t("• ফোন ও পিসি একই Wi-Fi / নেটওয়ার্কে\n", "• Phone and PCs on the same Wi-Fi / network\n")
             + t("• পিসি অন করতে LAN কেবল লাগানো থাকা ভালো\n\n", "• A LAN cable should be connected to turn a PC on\n\n")
             + t("ধাপ ১: পিসিতে সেটআপ (প্রতিটি পিসিতে একবার)\n", "Step 1: Set up the PC (once on each PC)\n")
-            + t("মেনু থেকে \"পিসি সেটআপ ফাইল ডাউনলোড\" করে zip ফাইলটি পিসিতে নিন, unzip করুন। ", "From the menu, download the \"PC setup file\", take the zip file to the PC and unzip it. ")
-            + t("install.bat-এ ডান ক্লিক করে Run as administrator চালান। ", "Right-click install.bat and run it as administrator. ")
-            + t("একটি গোপন টোকেন দিন (সব পিসিতে একই টোকেন), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিন, ", "Enter a secret token (the same token on every PC), then that PC's sign-in PIN or password, ")
+            + t("মেনু থেকে \"পিসি সেটআপ ফাইল\" ডাউনলোড করে LabControlSetup.exe ফাইলটি পিসিতে নিন। ", "From the menu, download the \"PC setup file\" and take LabControlSetup.exe to the PC. ")
+            + t("LabControlSetup.exe চালান, Windows অনুমতি চাইলে Yes দিন। ", "Run LabControlSetup.exe and choose Yes if Windows asks for permission. ")
+            + t("একটি গোপন টোকেন দিন (সব পিসিতে একই টোকেন), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিয়ে Install চাপুন, ", "Enter a secret token (the same token on every PC), then that PC's sign-in PIN or password and press Install, ")
             + t("লক স্ক্রিনে যেটা চায় ঠিক সেটাই।\n\n", "exactly what the lock screen asks for.\n\n")
             + t("ধাপ ২: ফোনে টোকেন\n", "Step 2: Token on the phone\n")
             + t("অ্যাপের মেনু থেকে টোকেন সেটিংসে গিয়ে পিসিতে দেওয়া একই টোকেন বসান।\n\n", "Go to Token settings in the app menu and enter the same token you gave the PCs.\n\n")
@@ -1546,13 +1547,13 @@ public class MainActivity extends Activity {
             + t("পিসির কার্ডে লম্বা চাপ দিলে একসঙ্গে অনেক পিসি নির্বাচন করে কাজ করা, গ্রুপের নাম দেওয়া বা মুছে ফেলা যায়।\n\n", "Long-press a PC's card to select several PCs at once and act on them, set a group name, or remove them.\n\n")
             + t("পিসি অন না হলে\n", "If a PC does not turn on\n")
             + t("• LAN কেবল ও বিদ্যুৎ সংযোগ আছে কি না দেখুন\n", "• Check the LAN cable and power connection\n")
-            + t("• পিসিতে install.bat আবার administrator হিসেবে চালান (Wake-on-LAN সেটিং ইনস্টলের সময়ই চালু হয়)\n", "• Run install.bat again on the PC as administrator (Wake-on-LAN settings are turned on during install)\n")
+            + t("• পিসিতে LabControlSetup.exe আবার administrator হিসেবে চালান (Wake-on-LAN সেটিং ইনস্টলের সময়ই চালু হয়)\n", "• Run LabControlSetup.exe again on the PC as administrator (Wake-on-LAN settings are turned on during install)\n")
             + t("• তবু না হলে BIOS সেটআপে Wake on LAN / Power On by PCI-E চালু করুন\n", "• If it still does not work, turn on Wake on LAN / Power On by PCI-E in the BIOS setup\n")
             + t("• Wi-Fi দিয়ে বন্ধ পিসি জাগানো বেশিরভাগ ক্ষেত্রে কাজ করে না\n\n", "• Waking a PC that is off over Wi-Fi usually does not work\n\n")
             + t("সমস্যা হলে\n", "If something goes wrong\n")
             + t("• পিসি পাওয়া যাচ্ছে না: পিসি চালু ও একই Wi-Fi-তে আছে কি না, agent চলছে কি না দেখুন\n", "• PC not found: check the PC is on, on the same Wi-Fi, and the agent is running\n")
             + t("• টোকেন ভুল দেখালে: ফোন ও পিসিতে টোকেন হুবহু এক কি না মিলিয়ে নিন\n", "• If it says the token is wrong: check the token on the phone and the PC match exactly\n")
-            + t("• আনলক না হলে: পিসির PIN/পাসওয়ার্ড বদলে থাকলে পিসিতে setup-again.bat চালিয়ে হালনাগাদ করুন\n", "• If it does not unlock: if the PC's PIN/password has changed, run setup-again.bat on the PC to update it\n")
+            + t("• আনলক না হলে: পিসির PIN/পাসওয়ার্ড বদলে থাকলে পিসিতে LabControlSetup.exe খুলে Save changes দিয়ে হালনাগাদ করুন\n", "• If it does not unlock: if the PC's PIN/password has changed, open LabControlSetup.exe on the PC and use Save changes to update it\n")
             + t("• পিসির IP বদলে গেলে আবার \"নেটওয়ার্কে পিসি খুঁজুন\" চাপুন, রাউটারে DHCP reservation করে রাখলে IP বদলাবে না\n\n", "• If a PC's IP changes, tap \"Find PCs on the network\" again; a DHCP reservation on the router keeps the IP fixed\n\n")
             + t("নিরাপত্তা\n", "Security\n")
             + t("টোকেন কারও সঙ্গে শেয়ার করবেন না। অ্যাপটি শুধু নিজের নেটওয়ার্কে কাজ করে, ", "Do not share the token with anyone. The app works only on your own network; ")
@@ -1937,8 +1938,8 @@ public class MainActivity extends Activity {
                 + t("টি পিসিতে আপডেট আছে", " PC(s) have an update"),
                 14, INK, true));
         if (unsafe > 0) texts.addView(text(unsafe + t(
-                "টি পিসির এজেন্ট অনেক পুরনো, সেগুলোতে একবার install.bat চালাতে হবে।",
-                " PC(s) run a very old agent and need install.bat once."),
+                "টি পিসির এজেন্ট অনেক পুরনো, সেগুলোতে একবার LabControlSetup.exe চালাতে হবে।",
+                " PC(s) run a very old agent and need LabControlSetup.exe once."),
                 12, WARN, false), lpTop(-1, -2, 0, 3));
         final List<Pc> ready = updatablePcs(current);
         if (ready.isEmpty()) texts.addView(text(t(
@@ -2473,8 +2474,8 @@ public class MainActivity extends Activity {
             sb.append(need).append(t("টি পিসিতে আপডেট আছে", " PC(s) have an update"));
             if (ready > 0) sb.append(t(" (", " (")).append(ready)
                     .append(t("টিতে অ্যাপ থেকে পাঠানো যাবে)", " can be updated from the app)"));
-            if (need > ready) sb.append(t(", বাকিগুলোতে একবার install.bat লাগবে",
-                    ", the rest need install.bat once"));
+            if (need > ready) sb.append(t(", বাকিগুলোতে একবার LabControlSetup.exe লাগবে",
+                    ", the rest need LabControlSetup.exe once"));
             sb.append("।");
         } else if (offline == 0 && wrongToken == 0 && unknown == 0) {
             sb.append(t("সব পিসি হালনাগাদ আছে (এজেন্ট ",
@@ -2718,8 +2719,8 @@ public class MainActivity extends Activity {
                 o = new JSONObject();
                 o.put("ok", false);
                 o.put("message", t(
-                        "পিসিতে পুরনো এজেন্ট চলছে। পিসিতে নতুন install.bat চালান।",
-                        "An older agent is running on the PC. Run the new install.bat on the PC."));
+                        "পিসিতে পুরনো এজেন্ট চলছে। পিসিতে নতুন LabControlSetup.exe চালান।",
+                        "An older agent is running on the PC. Run the new LabControlSetup.exe on the PC."));
             }
             o.put("_code", code);
             return o;
@@ -2816,8 +2817,8 @@ public class MainActivity extends Activity {
                             if (!o.optBoolean("ok", false)) {
                                 error = translateAgentMessage(o.optString("message", ""));
                             } else if (o.optJSONArray("files") == null) {
-                                error = t("পিসিতে পুরনো এজেন্ট চলছে। পিসিতে নতুন install.bat চালান।",
-                                        "An older agent is running on the PC. Run the new install.bat on the PC.");
+                                error = t("পিসিতে পুরনো এজেন্ট চলছে। পিসিতে নতুন LabControlSetup.exe চালান।",
+                                        "An older agent is running on the PC. Run the new LabControlSetup.exe on the PC.");
                             } else {
                                 truncated = o.optBoolean("truncated", false);
                                 JSONArray arr = o.optJSONArray("files");
@@ -2835,8 +2836,8 @@ public class MainActivity extends Activity {
                                 }
                             }
                         } catch (Exception e) {
-                            error = t("পিসি সাড়া দিচ্ছে না। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন। পুরনো এজেন্ট হলে পিসিতে নতুন install.bat চালাতে হবে।",
-                                    "The PC is not responding. Check it is on and on the same Wi-Fi. With an older agent, run the new install.bat on the PC.");
+                            error = t("পিসি সাড়া দিচ্ছে না। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন। পুরনো এজেন্ট হলে পিসিতে নতুন LabControlSetup.exe চালাতে হবে।",
+                                    "The PC is not responding. Check it is on and on the same Wi-Fi. With an older agent, run the new LabControlSetup.exe on the PC.");
                         }
                         final String err = error;
                         final boolean listTruncated = truncated;
@@ -3327,8 +3328,8 @@ public class MainActivity extends Activity {
                 o = new JSONObject(sb.toString());
             } catch (Exception parseError) {
                 return t("পিসির উত্তর বোঝা যায়নি (কোড ", "Unexpected reply from the PC (code ")
-                        + code + t(")। পিসিতে নতুন install.bat চালানো হয়েছে কি না দেখুন।",
-                        "). Check the new install.bat has been run on the PC.");
+                        + code + t(")। পিসিতে নতুন LabControlSetup.exe চালানো হয়েছে কি না দেখুন।",
+                        "). Check the new LabControlSetup.exe has been run on the PC.");
             }
             if (o.optBoolean("ok", false)) {
                 String saved = o.optString("path", "");
@@ -3339,14 +3340,14 @@ public class MainActivity extends Activity {
                     ? t("পাঠানো যায়নি (কোড ", "Could not send (code ") + code + ")"
                     : m;
         } catch (java.net.SocketTimeoutException e) {
-            return t("সময় শেষ হয়ে গেছে। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন; পুরনো এজেন্ট হলে পিসিতে নতুন install.bat চালাতে হবে।",
-                    "Timed out. Check the PC is on and on the same Wi-Fi; with an older agent, run the new install.bat on the PC.");
+            return t("সময় শেষ হয়ে গেছে। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন; পুরনো এজেন্ট হলে পিসিতে নতুন LabControlSetup.exe চালাতে হবে।",
+                    "Timed out. Check the PC is on and on the same Wi-Fi; with an older agent, run the new LabControlSetup.exe on the PC.");
         } catch (java.net.ConnectException e) {
             return t("পিসিতে সংযোগ করা যায়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন।",
                     "Could not connect to the PC. Check it is on and on the same Wi-Fi.");
         } catch (java.net.SocketException e) {
-            return t("সংযোগ ছিন্ন হয়ে গেছে। আবার চেষ্টা করুন; বারবার হলে পিসিতে নতুন install.bat চালান।",
-                    "The connection was lost. Try again; if it keeps happening, run the new install.bat on the PC.");
+            return t("সংযোগ ছিন্ন হয়ে গেছে। আবার চেষ্টা করুন; বারবার হলে পিসিতে নতুন LabControlSetup.exe চালান।",
+                    "The connection was lost. Try again; if it keeps happening, run the new LabControlSetup.exe on the PC.");
         } catch (Exception e) {
             return t("ফাইল পাঠানো যায়নি। আবার চেষ্টা করুন।",
                     "Could not send the file. Please try again.");
@@ -3588,14 +3589,14 @@ public class MainActivity extends Activity {
                         state = t("এজেন্ট অনেক পুরনো (সংস্করণ জানায় না) → ",
                                 "very old agent (reports no version) → ")
                                 + targetAgentVersion()
-                                + t(", একবার install.bat লাগবে", ", needs install.bat once");
+                                + t(", একবার LabControlSetup.exe লাগবে", ", needs LabControlSetup.exe once");
                     else if (pc.agentVersion.isEmpty())
                         state = t("সংস্করণ জানা নেই", "version unknown");
                     else if (needsAgentUpdate(pc))
                         state = t("এজেন্ট ", "agent ") + pc.agentVersion
                                 + " → " + targetAgentVersion()
                                 + (safeToUpdateFromApp(pc) ? ""
-                                    : t(", একবার install.bat লাগবে", ", needs install.bat once"));
+                                    : t(", একবার LabControlSetup.exe লাগবে", ", needs LabControlSetup.exe once"));
                     else
                         state = t("এজেন্ট ", "agent ") + pc.agentVersion
                                 + t(" • হালনাগাদ", " • up to date");
@@ -3674,8 +3675,8 @@ public class MainActivity extends Activity {
             else online.add(pc);
         }
         if (online.isEmpty() && unsafeCount > 0) {
-            toast(t("এই পিসিগুলোর এজেন্ট অনেক পুরনো। একবার install.bat চালান, এরপর আপডেট অ্যাপ থেকেই যাবে।",
-                    "These PCs run a very old agent. Run install.bat once; after that, updates come from the app."));
+            toast(t("এই পিসিগুলোর এজেন্ট অনেক পুরনো। একবার LabControlSetup.exe চালান, এরপর আপডেট অ্যাপ থেকেই যাবে।",
+                    "These PCs run a very old agent. Run LabControlSetup.exe once; after that, updates come from the app."));
             return;
         }
         if (online.isEmpty() && newerCount > 0) {
@@ -3863,8 +3864,8 @@ public class MainActivity extends Activity {
             } catch (Exception parseError) {
                 // An agent from before signed updates existed does
                 // not know this path and answers plain-text 404.
-                return t("এই পিসির এজেন্ট অনেক পুরনো। শেষবারের মতো পিসিতে নতুন install.bat চালান, এরপর থেকে আপডেট অ্যাপ থেকেই যাবে।",
-                        "This PC's agent is too old. Run the new install.bat on the PC one last time; after that, updates will come from the app.");
+                return t("এই পিসির এজেন্ট অনেক পুরনো। শেষবারের মতো পিসিতে নতুন LabControlSetup.exe চালান, এরপর থেকে আপডেট অ্যাপ থেকেই যাবে।",
+                        "This PC's agent is too old. Run the new LabControlSetup.exe on the PC one last time; after that, updates will come from the app.");
             }
             if (!o.optBoolean("ok", false)) {
                 String m = translateAgentMessage(

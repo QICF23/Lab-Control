@@ -25,15 +25,15 @@ a{color:#0e7c86}
 <h1>Lab Control PC Setup</h1>
 <p class="sub">ফোন থেকে ল্যাবের সব পিসি অন, আনলক, লক ও বন্ধ করুন। / Control all your lab PCs from your phone.</p>
 
-<p><button class="btn" id="dl">Download PC Setup (.zip)</button></p>
-<p class="note" id="status">zip-এ থাকবে: install.bat, setup-again.bat, uninstall.bat, LabControlAgent.cs, LabControlAgent.cs.sig, README-Bangla.md<br>সর্বশেষ আপডেট: ৩০ ডিসেম্বর ২০২৬ · অ্যাপ সংস্করণ 5.35</p>
+<p><button class="btn" id="dl">Download LabControlSetup.exe</button></p>
+<p class="note" id="status">একটিমাত্র ফাইল, unzip করতে হবে না। / One single file, nothing to unzip.<br>সর্বশেষ আপডেট: ৩১ ডিসেম্বর ২০২৬ · অ্যাপ সংস্করণ 5.36</p>
 
 <div class="card">
 <h2>সেটআপ (প্রতিটি পিসিতে একবার)</h2>
 <ol>
-<li>উপরের বাটনে zip ডাউনলোড করে পিসিতে unzip করুন।</li>
-<li><code>install.bat</code>-এ ডান ক্লিক করে <b>Run as administrator</b> চালান।</li>
-<li>একটি গোপন টোকেন দিন (সব পিসিতে একই টোকেন), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিন, লক স্ক্রিনে যেটা চায় ঠিক সেটাই।</li>
+<li>উপরের বাটনে <code>LabControlSetup.exe</code> ডাউনলোড করুন।</li>
+<li>ফাইলটি চালান। Windows নীল সতর্কবার্তা দেখালে <b>More info</b>, তারপর <b>Run anyway</b> চাপুন। অনুমতি চাইলে <b>Yes</b> দিন।</li>
+<li>একটি গোপন টোকেন দিন (সব পিসিতে একই টোকেন), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিয়ে <b>Install</b> চাপুন। লক স্ক্রিনে যেটা চায় ঠিক সেটাই দেবেন।</li>
 <li>ফোনে Lab Control অ্যাপের মেনু থেকে টোকেন সেটিংসে একই টোকেন বসান।</li>
 <li>ফোন ল্যাবের Wi-Fi-তে যুক্ত করে <b>নেটওয়ার্কে পিসি খুঁজুন</b> চাপুন। পিসিগুলো তালিকায় আসবে।</li>
 </ol>
@@ -42,9 +42,9 @@ a{color:#0e7c86}
 <div class="card">
 <h2>Setup (once per PC)</h2>
 <ol>
-<li>Download the zip above and unzip it on the PC.</li>
-<li>Right-click <code>install.bat</code> and choose <b>Run as administrator</b>.</li>
-<li>Enter a secret token (the same token on every PC), then that PC's sign-in PIN or password, whichever the lock screen asks for.</li>
+<li>Download <code>LabControlSetup.exe</code> with the button above.</li>
+<li>Run the file. If Windows shows a blue warning, choose <b>More info</b>, then <b>Run anyway</b>. Choose <b>Yes</b> if Windows asks for permission.</li>
+<li>Enter a secret token (the same token on every PC), then that PC's sign-in PIN or password, whichever the lock screen asks for, and press <b>Install</b>.</li>
 <li>In the Lab Control app menu, open Token settings and enter the same token.</li>
 <li>Join the lab Wi-Fi on your phone and tap <b>Find PCs on network</b>.</li>
 </ol>
@@ -52,15 +52,15 @@ a{color:#0e7c86}
 
 <div class="card">
 <h2>পিসির আপডেট / PC updates</h2>
-<p>কোনো পিসির এজেন্ট পুরনো হলে অ্যাপে ওই পিসির কার্ডে "পিসি আপডেট দরকার" লেখা ও <b>আপডেট পাঠান</b> বোতাম আসবে। বোতাম চাপলেই আপডেট পিসিতে গিয়ে নিজে বসে যাবে, টোকেন বা পাসওয়ার্ড আবার দিতে হবে না। আপডেটের ফাইলে ডিজিটাল স্বাক্ষর থাকে, পিসি যাচাই করে তবেই বসায়।</p>
-<p>When a PC's agent is older than the app expects, its card shows "PC update needed" with a <b>Send update</b> button. One tap sends the signed update to the PC, which installs it by itself; the token and password are kept.</p>
+<p>কোনো পিসির এজেন্ট পুরনো হলে অ্যাপে লাল badge ও তালিকার উপরে ব্যানার আসবে। <b>সব আপডেট করুন</b> চাপলেই আপডেট একে একে পিসিতে গিয়ে নিজে বসে যাবে, টোকেন বা পাসওয়ার্ড আবার দিতে হবে না। আপডেটের ফাইলে ডিজিটাল স্বাক্ষর থাকে, পিসি যাচাই করে তবেই বসায়। টোকেন বা পাসওয়ার্ড বদলাতে পিসিতে আবার LabControlSetup.exe খুলে <b>Save changes</b> ব্যবহার করুন, সরাতে <b>Uninstall</b>।</p>
+<p>When a PC's agent is out of date, the app shows a red badge and a banner above the PC list. Tap <b>Update all</b> and the signed update installs itself on each PC; the token and password are kept. To change the token or password, open LabControlSetup.exe on the PC and use <b>Save changes</b>; to remove it, use <b>Uninstall</b>.</p>
 </div>
 
 <div class="card">
 <h2>পিসি অন না হলে / If a PC does not switch on</h2>
 <ul>
 <li>LAN কেবল ও বিদ্যুৎ সংযোগ ঠিক আছে কি না দেখুন। Keep the LAN cable plugged in.</li>
-<li>পিসিতে <code>install.bat</code> আবার administrator হিসেবে চালান (Wake-on-LAN সেটিং ইনস্টলের সময়ই চালু হয়)।</li>
+<li>পিসিতে <code>LabControlSetup.exe</code> আবার চালিয়ে <b>Update / Repair</b> চাপুন (Wake-on-LAN সেটিং ইনস্টলের সময়ই চালু হয়)।</li>
 <li>তবু না হলে BIOS সেটআপে Wake on LAN / Power On by PCI-E চালু করুন।</li>
 <li>Wi-Fi দিয়ে বন্ধ পিসি জাগানো বেশিরভাগ ক্ষেত্রে কাজ করে না।</li>
 </ul>
@@ -69,32 +69,29 @@ a{color:#0e7c86}
 
 <p class="note">Developer: Rahmatullah Borhan · <a href="../privacy/">Privacy Policy</a> · <a href="https://github.com/QICF23/Lab-Control">GitHub</a></p>
 </main>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script>
-var FILES = ["install.bat","setup-again.bat","uninstall.bat","LabControlAgent.cs","LabControlAgent.cs.sig","README-Bangla.md"];
 var BASE = "https://raw.githubusercontent.com/QICF23/Lab-Control/main/";
 document.getElementById("dl").addEventListener("click", function () {
   var btn = this, status = document.getElementById("status");
   btn.disabled = true;
-  status.textContent = "তৈরি হচ্ছে... / Preparing...";
-  var zip = new JSZip();
-  Promise.all(FILES.map(function (f) {
-    return fetch(BASE + f).then(function (r) {
-      if (!r.ok) throw new Error(f);
-      return r.text();
-    }).then(function (t) { zip.file(f, t); });
-  })).then(function () {
-    return zip.generateAsync({type: "blob"});
-  }).then(function (blob) {
+  status.textContent = "ডাউনলোড হচ্ছে... / Downloading...";
+  fetch(BASE + "LabControlSetup.exe").then(function (r) {
+    if (!r.ok) throw new Error("download");
+    return r.text();
+  }).then(function (text) {
+    var bin = atob(text.replace(/\s+/g, ""));
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var blob = new Blob([bytes], {type: "application/octet-stream"});
     var a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "LabControl-PC-Setup.zip";
+    a.download = "LabControlSetup.exe";
     document.body.appendChild(a);
     a.click();
     a.remove();
-    status.textContent = "ডাউনলোড হয়েছে। / Downloaded.";
+    status.textContent = "ডাউনলোড হয়েছে। ফাইলটি চালান, নীল সতর্কবার্তা এলে More info, তারপর Run anyway। / Downloaded. Run the file; if a blue warning appears, choose More info, then Run anyway.";
   }).catch(function () {
-    status.textContent = "ডাউনলোড হয়নি, ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।";
+    status.textContent = "ডাউনলোড হয়নি, ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন। / Download failed; check your internet connection and try again.";
   }).finally(function () { btn.disabled = false; });
 });
 </script>
