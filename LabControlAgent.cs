@@ -856,7 +856,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.45";
+        internal const string AgentVersion = "5.46";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -1268,7 +1268,7 @@ namespace LabControl
                     " (token lockout, " + lockedSeconds + " s left)");
                 Thread.Sleep(1000);
                 SendJson(stream, 401, false,
-                    "অনেকবার ভুল টোকেন দেওয়া হয়েছে। " +
+                    "অনেকবার ভুল Master password দেওয়া হয়েছে। " +
                     lockedSeconds +
                     " সেকেন্ড পরে আবার চেষ্টা করুন।");
                 return false;
@@ -1277,7 +1277,7 @@ namespace LabControl
                 " (wrong token)");
             Thread.Sleep(1000); // slow down guessing
             SendJson(stream, 401, false,
-                "টোকেন ভুল। মোবাইলে সঠিক টোকেন দিন।");
+                "Master password ভুল। মোবাইলে সঠিক Master password দিন।");
             return false;
         }
 

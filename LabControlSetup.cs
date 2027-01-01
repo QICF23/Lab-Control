@@ -1,7 +1,7 @@
 // Lab Control PC Setup - single-file installer.
 // Embeds LabControlAgent.cs as a resource, compiles it on the PC with
 // the built-in .NET Framework compiler, and installs it as the
-// LabControl Windows service. Run it, enter the token and this PC's
+// LabControl Windows service. Run it, enter the Master password and this PC's
 // sign-in PIN/password, and press Install. Nothing else to unzip.
 using System;
 using System.Diagnostics;
@@ -21,8 +21,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("5.45.0.0")]
-[assembly: AssemblyFileVersion("5.45.0.0")]
+[assembly: AssemblyVersion("5.46.0.0")]
+[assembly: AssemblyFileVersion("5.46.0.0")]
 
 namespace LabControlSetup
 {
@@ -76,7 +76,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "5.45";
+        internal const string AgentVersion = "5.46";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -84,9 +84,12 @@ namespace LabControlSetup
             Path.Combine(Dir, "config.txt");
 
         private Label statusLabel;
-        private TextBox networkBox;
+        private Label ipLabel;
+        private Label macLabel;
+        private string ipValue = "";
+        private string macValue = "";
+        private ToolTip toolTip;
         private TextBox passphraseBox;
-        private TextBox tokenBox;
         private TextBox passwordBox;
         private TextBox confirmBox;
         private Button installButton;
@@ -101,7 +104,7 @@ namespace LabControlSetup
         {
             Text = "Lab Control PC Setup";
             Width = 560;
-            Height = 692;
+            Height = 648;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -113,95 +116,100 @@ namespace LabControlSetup
             }
             catch { }
 
+            toolTip = new ToolTip();
+            // Soft minimal header: pale teal, dark text.
+            // Row 1: Lab Control + small "PC Setup \u2022 Agent x"
+            // beside it. Below, exactly three things: PC name,
+            // IP address (copy icon), MAC address (copy icon).
             Panel header = new Panel();
             header.Dock = DockStyle.Top;
-            header.Height = 76;
-            header.BackColor = Color.FromArgb(0, 105, 92);
+            header.Height = 132;
+            header.BackColor = Color.FromArgb(230, 242, 239);
             Controls.Add(header);
 
             Label title = new Label();
             title.Text = "Lab Control";
             title.Font = new Font("Segoe UI", 22f, FontStyle.Bold);
-            title.ForeColor = Color.White;
+            title.ForeColor = Color.FromArgb(0, 77, 64);
             title.AutoSize = true;
-            title.Location = new Point(22, 8);
+            title.Location = new Point(22, 10);
             header.Controls.Add(title);
 
             Label sub = new Label();
-            sub.Text = "PC Setup  \u2022  Agent " + AgentVersion +
-                "  \u2022  " + Environment.MachineName;
-            sub.ForeColor = Color.FromArgb(210, 240, 235);
+            sub.Text = "PC Setup  \u2022  Agent " + AgentVersion;
+            sub.Font = new Font("Segoe UI", 10f);
+            sub.ForeColor = Color.FromArgb(84, 110, 104);
             sub.AutoSize = true;
-            sub.Location = new Point(24, 46);
+            int titleWidth;
+            using (Graphics g = CreateGraphics())
+                titleWidth = (int)g.MeasureString(
+                    "Lab Control", title.Font).Width;
+            sub.Location = new Point(22 + titleWidth + 10, 26);
             header.Controls.Add(sub);
 
-            int y = 92;
+            Label pcName = new Label();
+            pcName.Text = "PC:  " + Environment.MachineName;
+            pcName.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+            pcName.ForeColor = Color.FromArgb(38, 60, 56);
+            pcName.AutoSize = true;
+            pcName.Location = new Point(24, 56);
+            header.Controls.Add(pcName);
+
+            ipLabel = new Label();
+            ipLabel.Font = new Font("Consolas", 10f);
+            ipLabel.ForeColor = Color.FromArgb(38, 60, 56);
+            ipLabel.AutoSize = true;
+            ipLabel.Location = new Point(24, 80);
+            header.Controls.Add(ipLabel);
+            Button copyIp = IconButton(CopyIcon(), "Copy IP address");
+            copyIp.Location = new Point(240, 76);
+            copyIp.Click += delegate { CopyText(ipValue); };
+            header.Controls.Add(copyIp);
+
+            macLabel = new Label();
+            macLabel.Font = new Font("Consolas", 10f);
+            macLabel.ForeColor = Color.FromArgb(38, 60, 56);
+            macLabel.AutoSize = true;
+            macLabel.Location = new Point(24, 104);
+            header.Controls.Add(macLabel);
+            Button copyMac = IconButton(CopyIcon(), "Copy MAC address");
+            copyMac.Location = new Point(240, 100);
+            copyMac.Click += delegate { CopyText(macValue); };
+            header.Controls.Add(copyMac);
+
+            int y = 146;
             statusLabel = AddLabel("", 22, y, 502, true);
-            y += 28;
-            // This PC's own IP + MAC, selectable and copyable, for
-            // manual add / Wake-on-LAN checks in the app.
-            networkBox = new TextBox();
-            networkBox.ReadOnly = true;
-            networkBox.Location = new Point(22, y);
-            networkBox.Width = 400;
-            networkBox.Font = new Font("Consolas", 9.5f);
-            networkBox.BackColor = Color.FromArgb(240, 247, 245);
-            Controls.Add(networkBox);
-            Button copyNet = AddButton("Copy", 430, y - 2, 94);
-            copyNet.Click += delegate
-            {
-                try
-                {
-                    if (networkBox.Text.Length > 0)
-                        Clipboard.SetText(networkBox.Text);
-                }
-                catch { }
-            };
-            y += 40;
-            AddHint("Your own lab password: the same on every PC and " +
-                "the phone app. This PC's PIN/password is separate.",
+            y += 30;
+            AddHint("Your own Master password: the same on every PC " +
+                "and the phone app. This PC's PIN/password is separate.",
                 22, y, 502);
             y += 34;
 
-            AddLabel("Lab password", 22, y, 300, true); y += 22;
-            passphraseBox = AddPasswordBox(22, y, 400);
+            AddLabel("Master password", 22, y, 300, true); y += 22;
+            passphraseBox = AddPasswordBox(22, y, 452);
             y += 34;
             AddHint("Choose your own, at least 6 characters, e.g. " +
                 "amar lab pc 2027. Longer is stronger.", 22, y, 502);
-            y += 32;
-
-            AddLabel("Or paste a token from the app", 22, y, 360, true);
-            y += 22;
-            tokenBox = AddPasswordBox(22, y, 318);
-            Button paste = AddButton("Paste", 418, y - 2, 106);
-            paste.Click += delegate
-            {
-                try
-                {
-                    if (Clipboard.ContainsText())
-                        tokenBox.Text = Clipboard.GetText().Trim();
-                }
-                catch { }
-            };
-            y += 40;
+            y += 36;
 
             AddLabel("This PC's sign-in PIN / password", 22, y, 360, true);
             y += 22;
-            passwordBox = AddPasswordBox(22, y, 400);
+            passwordBox = AddPasswordBox(22, y, 452);
             y += 40;
 
             AddLabel("Type the PIN / password again", 22, y, 360, true);
             y += 22;
-            confirmBox = AddPasswordBox(22, y, 400);
+            confirmBox = AddPasswordBox(22, y, 452);
             y += 46;
 
             installButton = AddButton("Install", 22, y, 190);
             installButton.Height = 38;
             installButton.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
-            installButton.BackColor = Color.FromArgb(0, 137, 123);
-            installButton.ForeColor = Color.White;
+            installButton.BackColor = Color.FromArgb(178, 223, 214);
+            installButton.ForeColor = Color.FromArgb(0, 77, 64);
             installButton.FlatStyle = FlatStyle.Flat;
-            installButton.FlatAppearance.BorderSize = 0;
+            installButton.FlatAppearance.BorderColor =
+                Color.FromArgb(128, 190, 178);
             installButton.Click += delegate { if (VerifyCurrentToken()) RunAsync(DoInstall); };
 
             saveButton = AddButton("Save changes", 222, y, 150);
@@ -215,7 +223,7 @@ namespace LabControlSetup
                 if (!VerifyCurrentToken()) return;
                 DialogResult r = MessageBox.Show(
                     "Remove the Lab Control agent from this PC?\n" +
-                    "Your token and password settings will be kept, " +
+                    "Your Master password and PIN/password settings will be kept, " +
                     "so installing again later is easy.",
                     "Lab Control PC Setup",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question);
@@ -279,13 +287,89 @@ namespace LabControlSetup
             box.Height = 28;
             box.UseSystemPasswordChar = true;
             Controls.Add(box);
-            Button eye = AddButton("Show", x + w + 8, y - 2, 62);
+            Button eye = IconButton(EyeIcon(false), "Show");
+            eye.Location = new Point(x + w + 8, y - 2);
             eye.Click += delegate
             {
                 box.UseSystemPasswordChar = !box.UseSystemPasswordChar;
-                eye.Text = box.UseSystemPasswordChar ? "Show" : "Hide";
+                bool shown = !box.UseSystemPasswordChar;
+                eye.Image = EyeIcon(shown);
+                toolTip.SetToolTip(eye, shown ? "Hide" : "Show");
             };
+            Controls.Add(eye);
             return box;
+        }
+
+        // Icon-only flat button (no text), soft minimal style.
+        private Button IconButton(Image image, string tip)
+        {
+            Button b = new Button();
+            b.Image = image;
+            b.Width = 34;
+            b.Height = 30;
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 0;
+            b.BackColor = Color.Transparent;
+            b.Cursor = Cursors.Hand;
+            toolTip.SetToolTip(b, tip);
+            return b;
+        }
+
+        private void CopyText(string text)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(text) && text != "-")
+                    Clipboard.SetText(text);
+            }
+            catch { }
+        }
+
+        private static Image EyeIcon(bool open)
+        {
+            Bitmap bmp = new Bitmap(22, 22);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode =
+                    System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (Pen pen = new Pen(
+                    Color.FromArgb(0, 105, 92), 1.8f))
+                {
+                    g.DrawArc(pen, 2, 4, 18, 14, 180, 180);
+                    g.DrawArc(pen, 2, 4, 18, 14, 0, 180);
+                    if (open)
+                    {
+                        using (Brush brush = new SolidBrush(
+                            Color.FromArgb(0, 105, 92)))
+                            g.FillEllipse(brush, 8, 8, 6, 6);
+                    }
+                    else
+                    {
+                        g.DrawLine(pen, 4, 18, 18, 4);
+                    }
+                }
+            }
+            return bmp;
+        }
+
+        private static Image CopyIcon()
+        {
+            Bitmap bmp = new Bitmap(20, 20);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode =
+                    System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (Pen pen = new Pen(
+                    Color.FromArgb(0, 105, 92), 1.6f))
+                {
+                    g.DrawRectangle(pen, 7, 7, 10, 10);
+                    g.DrawLine(pen, 13, 7, 13, 3);
+                    g.DrawLine(pen, 13, 3, 3, 3);
+                    g.DrawLine(pen, 3, 3, 3, 13);
+                    g.DrawLine(pen, 3, 13, 7, 13);
+                }
+            }
+            return bmp;
         }
 
         private Button AddButton(string text, int x, int y, int w)
@@ -295,6 +379,11 @@ namespace LabControlSetup
             b.Location = new Point(x, y);
             b.Width = w;
             b.Height = 30;
+            b.FlatStyle = FlatStyle.Flat;
+            b.BackColor = Color.FromArgb(240, 247, 245);
+            b.ForeColor = Color.FromArgb(38, 60, 56);
+            b.FlatAppearance.BorderColor =
+                Color.FromArgb(190, 214, 208);
             Controls.Add(b);
             return b;
         }
@@ -318,17 +407,20 @@ namespace LabControlSetup
             saveButton.Enabled = config && !busy;
             uninstallButton.Enabled = installed && !busy;
             resetVerified = false;
-            if (networkBox != null)
-                networkBox.Text = NetworkSummary();
+            NetworkInfo(out ipValue, out macValue);
+            if (ipLabel != null)
+                ipLabel.Text = "IP:   " +
+                    (ipValue.Length > 0 ? ipValue : "not connected");
+            if (macLabel != null)
+                macLabel.Text = "MAC:  " +
+                    (macValue.Length > 0 ? macValue : "-");
             if (config)
             {
                 passphraseBox.Text = "";
-                tokenBox.Text = "";
                 passwordBox.Text = "";
                 confirmBox.Text = "";
                 // Placeholders explain that empty means "keep current".
                 SetCue(passphraseBox, "Leave empty to keep current");
-                SetCue(tokenBox, "Leave empty to keep current");
                 SetCue(passwordBox, "Leave empty to keep current");
                 SetCue(confirmBox, "Leave empty to keep current");
             }
@@ -467,8 +559,8 @@ namespace LabControlSetup
                 dlg.Font = new Font("Segoe UI", 10f);
                 Label label = new Label();
                 label.Text = "This PC is already set up. Type the " +
-                    "current lab password to continue. " +
-                    "The stored token and PIN/password are never shown.";
+                    "current Master password to continue. " +
+                    "The stored Master password and PIN/password are never shown.";
                 label.Location = new Point(18, 14);
                 label.Width = 370;
                 label.Height = 52;
@@ -478,16 +570,15 @@ namespace LabControlSetup
                 box.Width = 300;
                 box.UseSystemPasswordChar = true;
                 dlg.Controls.Add(box);
-                Button eye = new Button();
-                eye.Text = "Show";
+                Button eye = IconButton(EyeIcon(false), "Show");
                 eye.Location = new Point(326, 70);
-                eye.Width = 62;
                 eye.Click += delegate
                 {
                     box.UseSystemPasswordChar =
                         !box.UseSystemPasswordChar;
-                    eye.Text = box.UseSystemPasswordChar
-                        ? "Show" : "Hide";
+                    bool shown = !box.UseSystemPasswordChar;
+                    eye.Image = EyeIcon(shown);
+                    toolTip.SetToolTip(eye, shown ? "Hide" : "Show");
                 };
                 dlg.Controls.Add(eye);
                 Button ok = new Button();
@@ -503,7 +594,7 @@ namespace LabControlSetup
                 cancel.DialogResult = DialogResult.Cancel;
                 dlg.Controls.Add(cancel);
                 Button forgot = new Button();
-                forgot.Text = "Forgot lab password?";
+                forgot.Text = "Forgot Master password?";
                 forgot.Location = new Point(18, 158);
                 forgot.Width = 180;
                 dlg.Controls.Add(forgot);
@@ -524,7 +615,7 @@ namespace LabControlSetup
                 if (resetOk)
                 {
                     resetVerified = true;
-                    Log("Lab password reset verified with this PC's " +
+                    Log("Master password reset verified with this PC's " +
                         "Windows sign-in password.");
                     return true;
                 }
@@ -540,7 +631,7 @@ namespace LabControlSetup
                 if (!verified)
                 {
                     MessageBox.Show(
-                        "The current lab password is not correct. " +
+                        "The current Master password is not correct. " +
                         "Nothing was changed.",
                         "Lab Control PC Setup",
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -550,20 +641,20 @@ namespace LabControlSetup
             }
         }
 
-        // ---------- forgotten lab password reset ----------
+        // ---------- forgotten Master password reset ----------
         // Secure reset path: this installer already runs as
         // administrator (UAC), and resetting additionally requires
         // proving this PC's own Windows sign-in password through
         // LogonUser. A student on a standard account has neither
         // the administrator rights nor (normally) the sign-in
-        // password, so they cannot reset the lab password. After
-        // verification the owner types a new lab password in the
+        // password, so they cannot reset the Master password. After
+        // verification the owner types a new Master password in the
         // main window and presses Save changes or Install.
         private bool VerifySignInForReset()
         {
             using (Form dlg = new Form())
             {
-                dlg.Text = "Reset lab password";
+                dlg.Text = "Reset Master password";
                 dlg.Width = 420;
                 dlg.Height = 300;
                 dlg.StartPosition = FormStartPosition.CenterParent;
@@ -573,7 +664,7 @@ namespace LabControlSetup
                 dlg.Font = new Font("Segoe UI", 10f);
                 Label label = new Label();
                 label.Text = "Prove this PC's Windows sign-in " +
-                    "password to reset the lab password. " +
+                    "password to reset the Master password. " +
                     "Administrator permission is already required " +
                     "to run this setup.";
                 label.Location = new Point(18, 14);
@@ -600,16 +691,15 @@ namespace LabControlSetup
                 passBox.Width = 300;
                 passBox.UseSystemPasswordChar = true;
                 dlg.Controls.Add(passBox);
-                Button eye = new Button();
-                eye.Text = "Show";
+                Button eye = IconButton(EyeIcon(false), "Show");
                 eye.Location = new Point(326, 154);
-                eye.Width = 62;
                 eye.Click += delegate
                 {
                     passBox.UseSystemPasswordChar =
                         !passBox.UseSystemPasswordChar;
-                    eye.Text = passBox.UseSystemPasswordChar
-                        ? "Show" : "Hide";
+                    bool shown = !passBox.UseSystemPasswordChar;
+                    eye.Image = EyeIcon(shown);
+                    toolTip.SetToolTip(eye, shown ? "Hide" : "Show");
                 };
                 dlg.Controls.Add(eye);
                 Button ok = new Button();
@@ -649,7 +739,7 @@ namespace LabControlSetup
                     return false;
                 }
                 MessageBox.Show(
-                    "Verified. Now type a new lab password in the " +
+                    "Verified. Now type a new Master password in the " +
                     "main window and press Save changes.",
                     "Lab Control PC Setup",
                     MessageBoxButtons.OK,
@@ -1156,30 +1246,23 @@ namespace LabControlSetup
         private bool ReadInputs(bool requireNew, out string token,
             out string password)
         {
+            // Only the Master password is asked for. The derived
+            // value is what the agent checks; leaving the box empty
+            // keeps whatever this PC already has, so a PC set up
+            // with an older secret keeps working untouched until
+            // the owner sets a Master password here.
             string passphrase = NormalizePassphrase(passphraseBox.Text);
-            token = tokenBox.Text.Trim();
+            token = "";
             password = passwordBox.Text;
             string confirm = confirmBox.Text;
             bool hasConfig = File.Exists(ConfigPath);
-            if (passphrase.Length > 0 && token.Length > 0)
-            {
-                ShowMessage("Use either the lab password or a " +
-                    "pasted token, not both. Clear one box.",
-                    MessageBoxIcon.Warning);
-                return false;
-            }
             if (passphrase.Length > 0)
             {
-                // Lab password: the same phrase typed on the phone
-                // and on every PC derives the same strong token, so
-                // nobody memorises a long random token. At least 8
-                // characters; the derivation (PBKDF2, 600,000 rounds)
-                // and the agent lockout slow down guessing.
                 if (passphrase.Length < 6)
                 {
-                    ShowMessage("The lab password must be at least 6 " +
-                        "characters. A few easy words are good, " +
-                        "for example: amar lab pc 2027.",
+                    ShowMessage("The Master password must be at " +
+                        "least 6 characters. A few easy words are " +
+                        "good, for example: amar lab pc 2027.",
                         MessageBoxIcon.Warning);
                     return false;
                 }
@@ -1187,45 +1270,19 @@ namespace LabControlSetup
                 try { token = DeriveToken(passphrase); }
                 finally { Cursor = Cursors.Default; }
             }
-            else if (token.Length == 0 && resetVerified)
+            else if (resetVerified)
             {
-                ShowMessage("Type a new lab password above, then " +
-                    "press Save changes or Install.",
+                ShowMessage("Type a new Master password above, " +
+                    "then press Save changes or Install.",
                     MessageBoxIcon.Warning);
                 return false;
             }
-            else if (token.Length == 0 && (!hasConfig || requireNew))
+            else if (!hasConfig || requireNew)
             {
-                ShowMessage("Please type your lab password (the same " +
-                    "on every PC and in the phone app), or paste a " +
-                    "token copied from the app.",
+                ShowMessage("Please type your Master password " +
+                    "(the same on every PC and in the phone app).",
                     MessageBoxIcon.Warning);
                 return false;
-            }
-            else if (token.Length > 0)
-            {
-                // A NEW pasted token must be at least 16 characters.
-                // Re-entering the token already stored on this PC
-                // stays allowed at the old 10-character minimum,
-                // and leaving both boxes empty keeps it, so existing
-                // PCs are never broken by the stricter rule.
-                string storedHash = StoredTokenHash();
-                bool sameAsStored = storedHash != null &&
-                    Sha256Hex(token) == storedHash;
-                bool valid = token.Length >= 16 ||
-                    (sameAsStored && token.Length >= 10);
-                foreach (char ch in token)
-                    if (!char.IsLetterOrDigit(ch) && ch != '-' && ch != '_')
-                        valid = false;
-                if (!valid)
-                {
-                    ShowMessage("A pasted token must be at least 16 " +
-                        "characters: letters, digits, - and _ only. " +
-                        "Or use the lab password instead, or leave " +
-                        "both boxes empty to keep the current token.",
-                        MessageBoxIcon.Warning);
-                    return false;
-                }
             }
             if (password.Length == 0 && (!hasConfig || requireNew))
             {
@@ -1236,8 +1293,9 @@ namespace LabControlSetup
             }
             if (password.Length > 0 && password != confirm)
             {
-                ShowMessage("The PIN/password does not match the second " +
-                    "box. Please type it again.", MessageBoxIcon.Warning);
+                ShowMessage("The PIN/password does not match the " +
+                    "second box. Please type it again.",
+                    MessageBoxIcon.Warning);
                 return false;
             }
             return true;
@@ -2376,13 +2434,14 @@ namespace LabControlSetup
                 "the LAN cable plugged in.");
         }
 
-        // "IP: 192.168.1.20   MAC: AA:BB:CC:DD:EE:FF" for the
-        // active LAN/Wi-Fi adapter (the one with a gateway wins;
-        // Ethernet before Wi-Fi). Shown in the window so the owner
-        // can copy it into the app's manual-add form.
-        private static string NetworkSummary()
+        // This PC's own IP and MAC, shown separately in the
+        // header, each with its own copy icon. The active
+        // LAN/Wi-Fi adapter wins (gateway first, Ethernet
+        // before Wi-Fi).
+        private static void NetworkInfo(out string ip, out string mac)
         {
-            string bestIp = null, bestMac = null;
+            ip = "";
+            mac = "";
             int bestScore = -1;
             try
             {
@@ -2397,18 +2456,18 @@ namespace LabControlSetup
                         NetworkInterfaceType.Tunnel) continue;
                     IPInterfaceProperties props =
                         nic.GetIPProperties();
-                    string ip = null;
-                    foreach (UnicastIPAddressInformation addr in
+                    string addr = null;
+                    foreach (UnicastIPAddressInformation a in
                         props.UnicastAddresses)
                     {
-                        if (addr.Address.AddressFamily ==
+                        if (a.Address.AddressFamily ==
                             AddressFamily.InterNetwork)
                         {
-                            ip = addr.Address.ToString();
+                            addr = a.Address.ToString();
                             break;
                         }
                     }
-                    if (ip == null) continue;
+                    if (addr == null) continue;
                     int score = 0;
                     if (props.GatewayAddresses.Count > 0) score += 4;
                     if (nic.NetworkInterfaceType ==
@@ -2416,23 +2475,20 @@ namespace LabControlSetup
                     else if (nic.NetworkInterfaceType ==
                         NetworkInterfaceType.Wireless80211) score += 1;
                     if (score <= bestScore) continue;
-                    byte[] mac = nic.GetPhysicalAddress()
+                    byte[] bytes = nic.GetPhysicalAddress()
                         .GetAddressBytes();
                     StringBuilder sb = new StringBuilder();
-                    for (int i = 0; i < mac.Length; i++)
+                    for (int i = 0; i < bytes.Length; i++)
                     {
                         if (i > 0) sb.Append(':');
-                        sb.Append(mac[i].ToString("X2"));
+                        sb.Append(bytes[i].ToString("X2"));
                     }
                     bestScore = score;
-                    bestIp = ip;
-                    bestMac = sb.ToString();
+                    ip = addr;
+                    mac = sb.ToString();
                 }
             }
             catch { }
-            if (bestIp == null)
-                return "IP: not connected   MAC: -";
-            return "IP: " + bestIp + "   MAC: " + bestMac;
         }
 
         private string LocalIPv4Addresses()
@@ -2461,7 +2517,7 @@ namespace LabControlSetup
             if (!ReadInputs(false, out token, out password)) return;
             if (token.Length == 0 && password.Length == 0)
             {
-                ShowMessage("Nothing to save. Type a new token or a new " +
+                ShowMessage("Nothing to save. Type a new Master password or a new " +
                     "PIN/password first.", MessageBoxIcon.Information);
                 return;
             }
