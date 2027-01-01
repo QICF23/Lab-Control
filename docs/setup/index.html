@@ -1,131 +1,76 @@
 <!DOCTYPE html>
-<html lang="bn">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lab Control PC Setup</title>
-<style>
-body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;background:#f7f8fa;color:#1f2733;line-height:1.65}
-main{max-width:720px;margin:0 auto;padding:28px 20px 48px}
-h1{font-size:26px;margin:8px 0 4px}
-.sub{color:#75808e;margin:0 0 22px}
-.btn{display:inline-block;background:#0e7c86;color:#fff;text-decoration:none;font-weight:700;
-padding:14px 22px;border-radius:12px;border:0;font-size:16px;cursor:pointer}
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lab Control PC Setup</title><style>
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;background:#f7f8fa;color:#1f2733;line-height:1.55;font-size:15px}
+main{max-width:680px;margin:0 auto;padding:24px 18px 40px}
+h1{font-size:22px;margin:4px 0 2px} h2{font-size:15px;margin:0 0 6px}
+.sub{color:#75808e;margin:0 0 16px;font-size:14px}
+.btn{display:inline-block;background:#0e7c86;color:#fff;font-weight:600;padding:11px 18px;border-radius:10px;border:0;font-size:15px;cursor:pointer}
 .btn:disabled{opacity:.55}
-.card{background:#fff;border:1px solid #e7eaf0;border-radius:16px;padding:18px 20px;margin:16px 0}
-h2{font-size:18px;margin:0 0 8px}
-ol,ul{margin:6px 0;padding-left:22px}
-code{background:#eef2f5;padding:1px 6px;border-radius:6px}
-.note{color:#75808e;font-size:14px}
-.warn{background:#fff7e6;border:2px solid #e8a33d;border-radius:16px;padding:18px 20px;margin:16px 0;font-size:17px}
-.warn b.big{font-size:20px}
-a{color:#0e7c86}
-.langbar{display:flex;gap:8px;justify-content:flex-end;margin:0 0 14px}
-.langbar button{border:1px solid #0e7c86;background:#fff;color:#0e7c86;border-radius:999px;padding:6px 16px;font-size:15px;font-weight:700;cursor:pointer}
-.langbar button.active{background:#0e7c86;color:#fff}
-</style>
-</head>
-<body>
-<main>
-<div class="langbar"><button type="button" data-setlang="bn">বাংলা</button><button type="button" data-setlang="en">English</button></div>
+.card{background:#fff;border:1px solid #e7eaf0;border-radius:12px;padding:14px 16px;margin:12px 0}
+.warn{background:#fff7e6;border:1px solid #e8a33d;border-radius:12px;padding:14px 16px;margin:12px 0}
+ol,ul{margin:4px 0;padding-left:20px} li{margin:3px 0}
+code{background:#eef2f5;padding:1px 5px;border-radius:5px;font-size:13px}
+.note{color:#75808e;font-size:13px} a{color:#0e7c86}
+
+.langswitch{position:relative;display:inline-flex;background:#eef2f5;border-radius:999px;padding:3px;cursor:pointer;user-select:none;font-size:13px;font-weight:600}
+.langswitch .thumb{position:absolute;top:3px;left:3px;width:calc(50% - 3px);height:calc(100% - 6px);background:#0e7c86;border-radius:999px;transition:transform .25s}
+.langswitch.bn .thumb{transform:translateX(100%)}
+.langswitch span{position:relative;z-index:1;padding:5px 16px;color:#5a6a78;transition:color .25s}
+.langswitch span.on{color:#fff}
+.langrow{display:flex;justify-content:flex-end;margin:0 0 18px}
+</style></head><body><main>
+<div class="langrow"><div class="langswitch" id="langswitch" role="switch" aria-checked="false" tabindex="0"><div class="thumb"></div><span data-l="en">English</span><span data-l="bn">বাংলা</span></div></div>
 <h1>Lab Control PC Setup</h1>
-<p class="sub" data-lang="bn">ফোন থেকে ল্যাবের সব পিসি অন, আনলক, লক ও বন্ধ করুন।</p>
 <p class="sub" data-lang="en">Control all your lab PCs from your phone.</p>
-
+<p class="sub" data-lang="bn">ফোন থেকে ল্যাবের সব পিসি নিয়ন্ত্রণ করুন।</p>
 <p><button class="btn" id="dl">Download LabControlSetup.exe</button></p>
-<p class="note" id="status"><span data-lang="bn">একটিমাত্র ফাইল, unzip করতে হবে না।<br>সর্বশেষ আপডেট: ২ জানুয়ারি ২০২৭ · অ্যাপ সংস্করণ 7.3.1 · পিসি এজেন্ট 7.2.4</span><span data-lang="en">One single file, nothing to unzip.<br>Last update: 2 January 2027 · App version 7.3.1 · PC agent 7.2.4</span></p>
-
-
+<p class="note" id="status"><span data-lang="en">One file, nothing to unzip. App 7.3.1 · PC agent 7.2.4</span><span data-lang="bn">একটিমাত্র ফাইল, unzip লাগবে না। অ্যাপ 7.3.1 · পিসি এজেন্ট 7.2.4</span></p>
 <div class="warn">
-<h2 data-lang="bn">নীল সতর্কবার্তা এলে</h2><h2 data-lang="en">If the blue warning appears</h2>
-<p data-lang="bn">ফাইল চালালে Windows নীল পর্দায় <b class="big">"Windows protected your PC"</b> দেখাতে পারে। ভয় পাবেন না, এটা নতুন অ্যাপের জন্য স্বাভাবিক সতর্কবার্তা।</p>
-<ol data-lang="bn">
-<li>প্রথমে <b class="big">More info</b> লেখাটিতে চাপুন।</li>
-<li>তখন <b class="big">Run anyway</b> বোতাম আসবে, সেটা চাপুন।</li>
-<li>এরপর Windows অনুমতি চাইলে <b class="big">Yes</b> দিন।</li>
-</ol>
-<p data-lang="en">If Windows shows the blue <b class="big">"Windows protected your PC"</b> screen, first tap <b class="big">More info</b>, then the <b class="big">Run anyway</b> button will appear - tap it, then choose <b class="big">Yes</b> if Windows asks for permission.</p>
-</div>
-
-<div class="card" data-lang="bn">
-<h2>সেটআপ (প্রতিটি পিসিতে একবার)</h2>
-<ol>
-<li>উপরের বাটনে <code>LabControlSetup.exe</code> ডাউনলোড করুন।</li>
-<li>ফাইলটি চালান। নীল সতর্কবার্তা এলে উপরের নিয়মে <b>More info</b> চেপে <b>Run anyway</b> চাপুন, অনুমতি চাইলে <b>Yes</b> দিন।</li>
-<li>নিজের Master password দিন (সব পিসিতে একই), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিয়ে <b>Install</b> চাপুন। লক স্ক্রিনে যেটা চায় ঠিক সেটাই দেবেন।</li>
-<li>ফোনে Lab Control অ্যাপের মেনু থেকে মাস্টার পাসওয়ার্ডে একই Master password বসিয়ে <b>Save</b> চাপুন। পরে password বদলালে সব পিসিতে একসঙ্গে বদলাতে <b>সব পিসিতে বদলান</b> checkbox-এ টিক দিয়ে Save করুন।</li>
-<li>ফোন ল্যাবের Wi-Fi-তে যুক্ত করে <b>নেটওয়ার্কে পিসি খুঁজুন</b> চাপুন। পিসিগুলো তালিকায় আসবে।</li>
-</ol>
-</div>
-
-<div class="card" data-lang="en">
-<h2>Setup (once per PC)</h2>
-<ol>
-<li>Download <code>LabControlSetup.exe</code> with the button above.</li>
-<li>Run the file. If the blue warning appears, follow the steps above: <b>More info</b>, then <b>Run anyway</b>, then <b>Yes</b> if Windows asks for permission.</li>
-<li>Type your own Master password (the same on every PC and the phone, at least 6 characters, e.g. <i>amar lab pc 2027</i>), then that PC's sign-in PIN or password, whichever the lock screen asks for, and press <b>Install</b>. It is stored only as a strong derived hash. The setup window also shows this PC's IP and MAC address with a Copy button.</li>
-<li>In the Lab Control app menu, open Master password, type the same password and press <b>Save</b>. Later, to change the password on all PCs at once, tick the <b>Change on all PCs</b> checkbox and press Save.</li>
-<li>Join the lab Wi-Fi on your phone and tap <b>Find PCs on network</b>.</li>
-</ol>
-</div>
-
+<h2 data-lang="en">If the blue warning appears</h2><h2 data-lang="bn">নীল সতর্কবার্তা এলে</h2>
+<p data-lang="en">Choose <b>More info</b>, then <b>Run anyway</b>, then <b>Yes</b>.</p>
+<p data-lang="bn"><b>More info</b>, তারপর <b>Run anyway</b>, তারপর <b>Yes</b> চাপুন।</p></div>
+<div class="card" data-lang="en"><h2>Setup (once per PC)</h2><ol>
+<li>Download and run <code>LabControlSetup.exe</code>.</li>
+<li>Type your Master password (same on every PC and the phone), then this PC's sign-in PIN or password. Press <b>Install</b>.</li>
+<li>In the app, open Master password, type the same password, press <b>Save</b>.</li>
+<li>Join the lab Wi-Fi and tap <b>Find PCs on network</b>.</li></ol></div>
+<div class="card" data-lang="bn"><h2>সেটআপ (প্রতিটি পিসিতে একবার)</h2><ol>
+<li><code>LabControlSetup.exe</code> ডাউনলোড করে চালান।</li>
+<li>Master password দিন (সব পিসি ও ফোনে একই), তারপর এই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিয়ে <b>Install</b> চাপুন।</li>
+<li>অ্যাপে মাস্টার পাসওয়ার্ড খুলে একই password দিয়ে <b>Save</b> চাপুন।</li>
+<li>ল্যাবের Wi-Fi-তে যুক্ত হয়ে <b>নেটওয়ার্কে পিসি খুঁজুন</b> চাপুন।</li></ol></div>
 <div class="card">
-<h2 data-lang="bn">পিসির আপডেট</h2><h2 data-lang="en">PC updates</h2>
-<p data-lang="bn">কোনো পিসির এজেন্ট পুরনো হলে অ্যাপের মেনুতে লাল badge আসবে। মেনুর <b>পিসি আপডেট</b> পেজে <b>সব আপডেট করুন</b> চাপলেই আপডেট একে একে পিসিতে গিয়ে নিজে বসে যাবে, Master password বা PIN/পাসওয়ার্ড আবার দিতে হবে না। আপডেটের ফাইলে ডিজিটাল স্বাক্ষর থাকে, পিসি যাচাই করে তবেই বসায়। এই সেটআপ প্রতিটি পিসিতে একবারই করতে হবে; installer চালালে অনলাইনে সর্বশেষ স্বাক্ষরিত এজেন্ট যাচাই করে সেটাই বসায়, আর এরপরের সব আপডেট অ্যাপ থেকেই যাবে, exe আর চালাতে হবে না। শুধু Master password বা PIN/পাসওয়ার্ড বদলাতে পিসিতে আবার LabControlSetup.exe খুলে <b>Save changes</b> ব্যবহার করুন, সরাতে <b>Uninstall</b>। বসানো Master password বা PIN/পাসওয়ার্ড installer-এ কখনো দেখা যায় না। Save changes-এ বর্তমান Master password লিখে যাচাই করতে হয়; Setup again ও Uninstall-এ শুধু Windows administrator অনুমতি লাগে। Master password ভুলে গেলে Setup again চেপে নতুন Master password বসিয়ে নিন, তারপর অ্যাপেও একই password দিন। পিসিতে রাখা installer-এর কপিটাও প্রতিটি আপডেটের সঙ্গে নিজে হালনাগাদ হয়ে যায়।</p>
-<p data-lang="en">When a PC's agent is out of date, the app shows a red badge on the menu. Open the menu's <b>PC update</b> page and tap <b>Update all</b> and the signed update installs itself on each PC; the Master password and PIN/password are kept. This setup is done only once on each PC: the installer checks online for the latest signed agent and installs that, and every later update arrives from the app, so you never need to run the exe again. Only to change the Master password or PIN/password, open LabControlSetup.exe on the PC and use <b>Save changes</b>; to remove it, use <b>Uninstall</b>. The stored Master password and PIN/password are never shown in the installer. Save changes requires typing the current Master password first; Setup again and Uninstall only need Windows administrator permission. If the Master password is forgotten, press Setup again and set a new one, then enter the same password in the app. The app can also change the password on all PCs at once. The installer copy kept on the PC also updates itself with every update.</p>
-</div>
-
+<h2 data-lang="en">PC updates</h2><h2 data-lang="bn">পিসির আপডেট</h2>
+<p data-lang="en">Updates come from the app: menu, <b>PC update</b>, <b>Update all</b>. Signed and verified on the PC, with automatic rollback. Run the exe again only to change the password (<b>Save changes</b>) or remove it (<b>Uninstall</b>). Forgot the Master password? Press <b>Setup again</b>, set a new one, and enter it in the app. In the app, tick <b>Change on all PCs</b> and Save to change it everywhere at once.</p>
+<p data-lang="bn">আপডেট অ্যাপ থেকেই আসে: মেনু, <b>পিসি আপডেট</b>, <b>সব আপডেট করুন</b>। স্বাক্ষর যাচাই করে বসে, ব্যর্থ হলে আগেরটা ফিরে আসে। exe আবার চালান শুধু password বদলাতে (<b>Save changes</b>) বা সরাতে (<b>Uninstall</b>)। Master password ভুলে গেলে <b>Setup again</b> চেপে নতুন বসান, অ্যাপেও একইটা দিন। অ্যাপে <b>সব পিসিতে বদলান</b> টিক দিয়ে Save করলে সব জায়গায় একসঙ্গে বদলায়।</p></div>
 <div class="card">
-<h2 data-lang="bn">পিসি অন না হলে</h2><h2 data-lang="en">If a PC does not switch on</h2>
-<ul data-lang="bn">
-<li>LAN কেবল ও বিদ্যুৎ সংযোগ ঠিক আছে কি না দেখুন। Keep the LAN cable plugged in.</li>
-<li>পিসিতে <code>LabControlSetup.exe</code> আবার চালিয়ে <b>Setup again</b> চাপুন (Wake-on-LAN সেটিং ইনস্টলের সময়ই চালু হয়)।</li>
-<li>তবু না হলে BIOS সেটআপে Wake on LAN / Power On by PCI-E চালু করুন।</li>
-<li>Wi-Fi দিয়ে বন্ধ পিসি জাগানো বেশিরভাগ ক্ষেত্রে কাজ করে না।</li>
-</ul>
-<ul data-lang="en">
-<li>Check the LAN cable and power connection.</li>
-<li>Run <code>LabControlSetup.exe</code> on the PC again and press <b>Setup again</b> (Wake-on-LAN settings are enabled during install).</li>
-<li>If it still does not work, enable Wake on LAN / Power On by PCI-E in BIOS setup.</li>
-<li>Waking a switched-off PC over Wi-Fi usually does not work.</li>
-</ul>
-<p class="note" data-lang="bn">নিরাপত্তা: Master password কারও সঙ্গে শেয়ার করবেন না, রাউটারে port forwarding করবেন না। অ্যাপটি শুধু নিজের নেটওয়ার্কে কাজ করে।</p>
-<p class="note" data-lang="en">Security: do not share the Master password with anyone and do not set up port forwarding on the router. The app works only on your own network.</p>
-</div>
-
+<h2 data-lang="en">If a PC does not switch on</h2><h2 data-lang="bn">পিসি অন না হলে</h2>
+<ul data-lang="en"><li>Check the LAN cable and power.</li><li>Run the exe again and press <b>Setup again</b>.</li><li>Enable Wake on LAN in BIOS. Wi-Fi wake usually fails.</li></ul>
+<ul data-lang="bn"><li>LAN কেবল ও বিদ্যুৎ দেখুন।</li><li>exe আবার চালিয়ে <b>Setup again</b> চাপুন।</li><li>BIOS-এ Wake on LAN চালু করুন। Wi-Fi দিয়ে জাগানো সাধারণত হয় না।</li></ul>
+<p class="note" data-lang="en">Keep the Master password secret. Never port-forward 8765.</p>
+<p class="note" data-lang="bn">Master password গোপন রাখুন। 8765 পোর্ট ফরওয়ার্ড করবেন না।</p></div>
 <p class="note">Developer: Rahmatullah Borhan · <a href="../privacy/">Privacy Policy</a> · <a href="https://github.com/QICF23/Lab-Control">GitHub</a></p>
 </main>
 <script>
-function setLang(l){document.querySelectorAll('[data-lang]').forEach(function(e){e.style.display=e.getAttribute('data-lang')===l?'':'none'});document.querySelectorAll('[data-setlang]').forEach(function(b){b.classList.toggle('active',b.getAttribute('data-setlang')===l)});document.documentElement.lang=l;window.__lcLang=l;try{localStorage.setItem('lc-lang',l)}catch(e){}}
-document.querySelectorAll('[data-setlang]').forEach(function(b){b.addEventListener('click',function(){setLang(b.getAttribute('data-setlang'))})});
-var saved='bn';try{saved=localStorage.getItem('lc-lang')||'bn'}catch(e){}
-setLang(saved==='en'?'en':'bn');
+function setLang(l){document.querySelectorAll('[data-lang]').forEach(function(e){e.style.display=e.getAttribute('data-lang')===l?'':'none'});
+var s=document.getElementById('langswitch');s.classList.toggle('bn',l==='bn');s.setAttribute('aria-checked',l==='bn');
+s.querySelectorAll('span').forEach(function(x){x.classList.toggle('on',x.getAttribute('data-l')===l)});
+document.documentElement.lang=l;try{localStorage.setItem('lc-lang',l)}catch(e){}}
+var cur='en';try{cur=localStorage.getItem('lc-lang')||'en'}catch(e){}
+setLang(cur==='bn'?'bn':'en');
+document.getElementById('langswitch').addEventListener('click',function(){setLang(document.documentElement.lang==='bn'?'en':'bn')});
 </script>
+
 <script>
-var BASE = "https://raw.githubusercontent.com/QICF23/Lab-Control/main/";
-document.getElementById("dl").addEventListener("click", function () {
-  var btn = this, status = document.getElementById("status");
-  btn.disabled = true;
-  status.textContent = "ডাউনলোড হচ্ছে... / Downloading...";
-  fetch(BASE + "LabControlSetup.exe").then(function (r) {
-    if (!r.ok) throw new Error("download");
-    return r.text();
-  }).then(function (text) {
-    var bin = atob(text.replace(/\s+/g, ""));
-    var bytes = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    var blob = new Blob([bytes], {type: "application/octet-stream"});
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "LabControlSetup.exe";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    status.textContent = "ডাউনলোড হয়েছে। ফাইলটি চালান, নীল সতর্কবার্তা এলে More info, তারপর Run anyway। / Downloaded. Run the file; if a blue warning appears, choose More info, then Run anyway.";
-  }).catch(function () {
-    status.textContent = "ডাউনলোড হয়নি, ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন। / Download failed; check your internet connection and try again.";
-  }).finally(function () { btn.disabled = false; });
-});
-</script>
-</body>
-</html>
+var BASE="https://raw.githubusercontent.com/QICF23/Lab-Control/main/";
+document.getElementById("dl").addEventListener("click",function(){var btn=this,status=document.getElementById("status");btn.disabled=true;
+status.textContent=document.documentElement.lang==='bn'?"ডাউনলোড হচ্ছে...":"Downloading...";
+fetch(BASE+"LabControlSetup.exe").then(function(r){if(!r.ok)throw new Error("download");return r.text();}).then(function(text){
+var bin=atob(text.replace(/\s+/g,""));var bytes=new Uint8Array(bin.length);
+for(var i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+var a=document.createElement("a");a.href=URL.createObjectURL(new Blob([bytes],{type:"application/octet-stream"}));
+a.download="LabControlSetup.exe";document.body.appendChild(a);a.click();a.remove();
+status.textContent=document.documentElement.lang==='bn'?"ডাউনলোড হয়েছে। ফাইলটি চালান।":"Downloaded. Run the file.";
+}).catch(function(){status.textContent=document.documentElement.lang==='bn'?"ডাউনলোড হয়নি, আবার চেষ্টা করুন।":"Download failed, try again.";}).finally(function(){btn.disabled=false;});});
+</script></body></html>
