@@ -22,8 +22,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("7.2.2.0")]
-[assembly: AssemblyFileVersion("7.2.2.0")]
+[assembly: AssemblyVersion("7.2.3.0")]
+[assembly: AssemblyFileVersion("7.2.3.0")]
 
 namespace LabControlSetup
 {
@@ -75,9 +75,149 @@ namespace LabControlSetup
         }
     }
 
+    // Custom anti-aliased rounded button so borders/strokes follow the exact
+    // rounded corners with no square clipping, and hover/press text colors
+    // always remain crisp and readable.
+    internal class RoundedButton : Button
+    {
+        public int CornerRadius = 8;
+        public Color NormalBackColor = Color.FromArgb(74, 111, 165);
+        public Color HoverBackColor = Color.FromArgb(58, 92, 142);
+        public Color PressedBackColor = Color.FromArgb(44, 72, 114);
+        public Color DisabledBackColor = Color.FromArgb(203, 213, 225);
+        public Color NormalBorderColor = Color.FromArgb(74, 111, 165);
+        public Color HoverBorderColor = Color.FromArgb(58, 92, 142);
+        public Color DisabledBorderColor = Color.FromArgb(203, 213, 225);
+        public Color DisabledForeColor = Color.FromArgb(148, 163, 184);
+        public bool DrawBorder = true;
+        public bool UseCustomParentFill;
+        public Color CustomParentFill = Color.FromArgb(42, 69, 108);
+
+        private bool isHovered;
+        private bool isPressed;
+
+        public RoundedButton()
+        {
+            SetStyle(
+                ControlStyles.UserPaint |
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw |
+                ControlStyles.SupportsTransparentBackColor,
+                true);
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            isHovered = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            isHovered = false;
+            isPressed = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs mevent)
+        {
+            if (mevent.Button == MouseButtons.Left)
+            {
+                isPressed = true;
+                Invalidate();
+            }
+            base.OnMouseDown(mevent);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs mevent)
+        {
+            if (isPressed)
+            {
+                isPressed = false;
+                Invalidate();
+            }
+            base.OnMouseUp(mevent);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            if (!Enabled)
+            {
+                isHovered = false;
+                isPressed = false;
+            }
+            Invalidate();
+            base.OnEnabledChanged(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.Clear(UseCustomParentFill ? CustomParentFill
+                : (Parent != null ? Parent.BackColor : SystemColors.Control));
+
+            Color fill = !Enabled ? DisabledBackColor
+                : isPressed ? PressedBackColor
+                : isHovered ? HoverBackColor
+                : NormalBackColor;
+
+            Color border = !Enabled ? DisabledBorderColor
+                : isHovered ? HoverBorderColor
+                : NormalBorderColor;
+
+            Color textCol = Enabled ? ForeColor : DisabledForeColor;
+
+            // Fill parent gradient edge cleanly for header buttons by painting a 1px inset path
+            RectangleF rect = new RectangleF(0.75f, 0.75f, Width - 1.5f, Height - 1.5f);
+            if (rect.Width <= 1f || rect.Height <= 1f) return;
+
+            float rad = CornerRadius;
+            float maxRad = Math.Min(rect.Width, rect.Height) / 2f;
+            if (rad > maxRad) rad = maxRad;
+            if (rad < 1f) rad = 1f;
+            float d = rad * 2f;
+
+            using (System.Drawing.Drawing2D.GraphicsPath path =
+                new System.Drawing.Drawing2D.GraphicsPath())
+            {
+                path.AddArc(rect.X, rect.Y, d, d, 180f, 90f);
+                path.AddArc(rect.Right - d, rect.Y, d, d, 270f, 90f);
+                path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0f, 90f);
+                path.AddArc(rect.X, rect.Bottom - d, d, d, 90f, 90f);
+                path.CloseFigure();
+
+                using (SolidBrush br = new SolidBrush(fill))
+                    g.FillPath(br, path);
+
+                if (DrawBorder)
+                {
+                    using (Pen pen = new Pen(border, 1.25f))
+                        g.DrawPath(pen, path);
+                }
+            }
+
+            Rectangle textRect = new Rectangle(4, 0, Math.Max(1, Width - 8), Height);
+            TextRenderer.DrawText(
+                g, Text, Font, textRect, textCol,
+                TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis);
+        }
+
+    }
+
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "7.2.2";
+        internal const string AgentVersion = "7.2.3";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -107,7 +247,7 @@ namespace LabControlSetup
         private Label statusDotLabel;
         private Label statusLabel;
         private Label updateBadge;
-        private Button headerUpdateButton;
+        private RoundedButton headerUpdateButton;
 
         private Panel infoCard;
         private Label pcNameLabel;
@@ -132,9 +272,9 @@ namespace LabControlSetup
         private TextBox confirmBox;
 
         private Panel buttonRow;
-        private Button installButton;
-        private Button saveButton;
-        private Button uninstallButton;
+        private RoundedButton installButton;
+        private RoundedButton saveButton;
+        private RoundedButton uninstallButton;
 
         private LinkLabel detailsLink;
         private ProgressBar progress;
@@ -190,10 +330,11 @@ namespace LabControlSetup
             Controls.Add(header);
 
             logoBox = new PictureBox();
-            logoBox.Image = MonitorIcon(); // Original Lab Control logo kept unchanged
+            logoBox.Image = MonitorIcon(); // Exact embedded Lab Control icon-512.png
             logoBox.SizeMode = PictureBoxSizeMode.Zoom;
-            logoBox.Size = new Size(46, 46);
+            logoBox.Size = new Size(48, 48);
             logoBox.BackColor = Color.Transparent;
+            logoBox.Resize += delegate { RoundControl(logoBox, Math.Max(8, logoBox.Width / 5)); };
             header.Controls.Add(logoBox);
 
             titleLabel = new Label();
@@ -266,17 +407,20 @@ namespace LabControlSetup
             updateBadge.Resize += delegate { RoundControl(updateBadge, 9); };
             header.Controls.Add(updateBadge);
 
-            headerUpdateButton = new Button();
+            headerUpdateButton = new RoundedButton();
             headerUpdateButton.Text = "Update";
-            headerUpdateButton.FlatStyle = FlatStyle.Flat;
-            headerUpdateButton.FlatAppearance.BorderSize = 0;
-            headerUpdateButton.BackColor = Color.FromArgb(220, 38, 38);
+            headerUpdateButton.CornerRadius = 6;
+            headerUpdateButton.NormalBackColor = Color.FromArgb(220, 38, 38);
+            headerUpdateButton.HoverBackColor = Color.FromArgb(185, 28, 28);
+            headerUpdateButton.PressedBackColor = Color.FromArgb(153, 27, 27);
+            headerUpdateButton.NormalBorderColor = Color.FromArgb(248, 113, 113);
+            headerUpdateButton.HoverBorderColor = Color.FromArgb(252, 165, 165);
+            headerUpdateButton.UseCustomParentFill = true;
+            headerUpdateButton.CustomParentFill = Color.FromArgb(41, 68, 107);
             headerUpdateButton.ForeColor = Color.White;
             headerUpdateButton.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-            headerUpdateButton.Cursor = Cursors.Hand;
             headerUpdateButton.Size = new Size(74, 26);
             headerUpdateButton.Visible = false;
-            headerUpdateButton.Resize += delegate { RoundButton(headerUpdateButton, 6); };
             headerUpdateButton.Click += delegate { RunAsync(DoInstall); };
             header.Controls.Add(headerUpdateButton);
 
@@ -344,17 +488,38 @@ namespace LabControlSetup
             Controls.Add(buttonRow);
 
             installButton = CreateStyledButton(
-                "Install", BrandBlue, Color.White, BrandBlue, true);
+                "Install",
+                BrandBlue,
+                Color.FromArgb(58, 92, 142),
+                Color.FromArgb(44, 72, 114),
+                Color.White,
+                BrandBlue,
+                Color.FromArgb(58, 92, 142),
+                true);
             installButton.Click += delegate { RunAsync(DoInstall); };
             buttonRow.Controls.Add(installButton);
 
             saveButton = CreateStyledButton(
-                "Save changes", Color.White, Color.FromArgb(51, 65, 85), InputBorder, false);
+                "Save changes",
+                Color.White,
+                Color.FromArgb(241, 245, 249),
+                Color.FromArgb(226, 232, 240),
+                Color.FromArgb(51, 65, 85),
+                InputBorder,
+                Color.FromArgb(148, 163, 184),
+                false);
             saveButton.Click += delegate { if (VerifyCurrentMasterPassword()) RunAsync(DoSaveChanges); };
             buttonRow.Controls.Add(saveButton);
 
             uninstallButton = CreateStyledButton(
-                "Uninstall", DangerBg, DangerText, DangerBorder, false);
+                "Uninstall",
+                DangerBg,
+                Color.FromArgb(254, 226, 226),
+                Color.FromArgb(254, 202, 202),
+                DangerText,
+                DangerBorder,
+                Color.FromArgb(248, 113, 113),
+                false);
             uninstallButton.Click += delegate
             {
                 DialogResult r = MessageBox.Show(
@@ -493,9 +658,9 @@ namespace LabControlSetup
             saveButton.SetBounds(installButton.Right + btnGap, 0, saveW, btnH);
             uninstallButton.SetBounds(saveButton.Right + btnGap, 0, uninstallW, btnH);
 
-            RoundButton(installButton, (int)Math.Round(8 * scale));
-            RoundButton(saveButton, (int)Math.Round(8 * scale));
-            RoundButton(uninstallButton, (int)Math.Round(8 * scale));
+            installButton.CornerRadius = (int)Math.Round(8 * scale); installButton.Invalidate();
+            saveButton.CornerRadius = (int)Math.Round(8 * scale); saveButton.Invalidate();
+            uninstallButton.CornerRadius = (int)Math.Round(8 * scale); uninstallButton.Invalidate();
 
             // Collapsible Footer (stacked cleanly, zero overlap)
             int fy = buttonRow.Bottom + (int)Math.Round(16 * scale);
@@ -542,7 +707,7 @@ namespace LabControlSetup
                 int btnW = (int)Math.Round(72 * scale);
                 int btnH = (int)Math.Round(26 * scale);
                 headerUpdateButton.SetBounds(formW - pad - btnW, rowY, btnW, btnH);
-                RoundButton(headerUpdateButton, (int)Math.Round(6 * scale));
+                headerUpdateButton.CornerRadius = (int)Math.Round(6 * scale); headerUpdateButton.Invalidate();
 
                 updateBadge.Location = new Point(
                     headerUpdateButton.Left - updateBadge.Width - (int)Math.Round(8 * scale),
@@ -654,24 +819,216 @@ namespace LabControlSetup
             return l;
         }
 
-        // Original Lab Control monitor+lock logo (kept unchanged)
+        // Exact embedded Lab Control app logo (from icon-512.png, resized to 96x96 PNG)
         private static Image MonitorIcon()
         {
-            Bitmap bmp = new Bitmap(46, 46);
-            using (Graphics g = Graphics.FromImage(bmp))
+            string b64 =
+                "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAABCGlDQ1BJQ0MgUHJvZmlsZQAA" +
+                "eJxjYGA8wQAELAYMDLl5JUVB7k4KEZFRCuwPGBiBEAwSk4sLGHADoKpv1yBqL+viUYcLcKak" +
+                "FicD6Q9ArFIEtBxopAiQLZIOYWuA2EkQtg2IXV5SUAJkB4DYRSFBzkB2CpCtkY7ETkJiJxcU" +
+                "gdT3ANk2uTmlyQh3M/Ck5oUGA2kOIJZhKGYIYnBncAL5H6IkfxEDg8VXBgbmCQixpJkMDNtb" +
+                "GRgkbiHEVBYwMPC3MDBsO48QQ4RJQWJRIliIBYiZ0tIYGD4tZ2DgjWRgEL7AwMAVDQsIHG5T" +
+                "ALvNnSEfCNMZchhSgSKeDHkMyQx6QJYRgwGDIYMZAKbWPz9HbOBQAAAoyElEQVR42uV9a7Rl" +
+                "VXXmN9fe595b91bVrTdFVQFFpRB8kuEATHioQTIwGoNYMSS2oTVRjE+CIRpUND6G4lsMyoid" +
+                "R2OrSFq7k5FGI2g0BpIYEYmlUAJVIK8CCupx3+ecvebsH+s119r73LJ79L+uMRhUnXPvOXuv" +
+                "Pdec3/zmN+eiF//R9QIAQoLwx8DEv7MIDBFE0vv6T/kqdf4EgZnb7xSfGf4tEEDcv+Nr6mfD" +
+                "6wTAqG9shIvPdH83IiAwIARDAgFDBBDm1ueW3xE+h9m2r1PyFRARCAuQ/a5fF7WG+j2TLyMB" +
+                "ki82ofsPEbXe7/pZEXQu/sjPFAFxuobwPeEqRcQ9IAAEcq8RYFuLH+7H/bwAYPdUAQBWRhmD" +
+                "FGYl8frjZ2TrbgCQe6Dhu0YYa/Y95P5eiwiI3AfSCOvs+sDyIUn+GDusCG0L1osrzupJAMsC" +
+                "ISC8HR+G/xLx30EiECJY5u6bFoERt7uJ3ecxCGylsOR0Pe41cQsrAvb/FhEw+actbSNLv9f9" +
+                "pzTC8J01OaOH2lPOtpZxO13bikq7WWbxy99NtiawwvEJlt6E/AuV/zbBKMt3P2sEEDCMsPsN" +
+                "IdjgFFlaW1aEQUJujYXBwgj7hyAgoeI+BRK+329FEm49hpZrMwBYOXv3sfq/4peOtp2U5Ztl" +
+                "Fr/jCcbFggDMIx6YCIwIjJB62ASLYKFlbHA/7+5SYkRjYe/ixDuvjt1NgDDAHHabRFdD3t2E" +
+                "FZOO71/ObUeL4hTj6vAGdYRSaYXSVsRobzURCHPyHyPcTnbjAhe8aNTie1/ugQIry++6JmIX" +
+                "aINxsV8oFoLxr7tf5GKnkf85Z/lMwfU5H0+Urpthwdm6uYgknaAifUnYLeEn63LR9QLRUVCP" +
+                "qMCpgySI8gem0UzhW8T7WSZpW0p0Iy5OsXe/3OHzKYVDtfjO0q0w0vOVEJtbpiQifhdyDNwG" +
+                "uc93rpPjewJxFzYiziW4QwC3PUMt8UP91l4ugo9wQ9S1yF0XEnaFf2iigpx+Dd5KgquMMYoA" +
+                "ttwZO0gvKHlrFL/bo+WP2tPuOl3w5xjoDcjtJiGE5+Cu2a1n/AJ/DRrKC+f3LMwdwVtQR59G" +
+                "YTHTVpKjQFHtdiBtaCBl0NUPjNn9nn9dW71AIr6Piw8B267YIi7gKosPls7iHgKJQmrZ7kux" +
+                "wblAZ/0MwIh3PWoBmFWAZWVc5FCb/4J20IUEb9dyTzUFuOe2QjdyGRVDge6kI1wLk7+pPEBl" +
+                "LiQ8EHeHIAlbW+9s5xq6kqwQEl3gTS6mYVaxrdhhBfTlsEji7N5I2lnoyA6C8Ts4Y9MbLHEd" +
+                "PRoJWzBbGx2462QKLrKHh0AFtCxxO6kgeTTMq8JE8oNELX9P3ghFQ2OgY/H9fUpCOCIMIQ8a" +
+                "WTyyoriQznrzJCokTR7pO6sP+1/lGyw+KoQHmgVScq4nZMCkXKxa/Oimk60DAtR0FCqBdLAt" +
+                "Fp9ZSrCTJTREwQ2pLdy1w1gUAC7cjl/8PDOWiPPhMTsROVci7j3yCyQjdik4BVrJHqQP0ggZ" +
+                "swKiYYfFxIuTvy9Ai3bLevHzrJ41CkqBabkkLH4YoxM2hgegqYrwern9SflI8hbHRgrLVyCP" +
+                "gtuLng0iBCLj+B2kZI3RkcdICtjpfXEryykLJn9vrBaNVFxzF8tt1EYBUnPmGbjguMJD80FY" +
+                "o4GjZ78BuUQPggI9UZFDBLTTcksUybCQ4cd9KdrtUMZaESM+rBgN1Q0tBxjCAlgNMmKATtfv" +
+                "8oZwb8oIKD00UYsdXbf/2SzFEcl9sQGk4bjT6lHZb1fwFZVkyXKsZrH4XfAUyh1FpGHcziqZ" +
+                "yBxqplfC38JOIQkYnlpcT7gelnx3hEQrZsHpkYKIHZAIn6MvQPnWGLOsjFz86Fatd1d+2WtB" +
+                "nkgh2w+5T0f4+4hETQoYqllEh83V4nbtNBa04Lq/cZPBSUUNM0PI8weetQkcjdvRKdjbECTV" +
+                "zqLCv3IIpmC325Jv8L9GgX3zCSJBiEAi4ICKkD+IyG1ZzvMhEdQogkPX0wvBMwvExUMpkVHC" +
+                "yNSiFqj8Tu/YxUqB1X02ypJh+ehrA6rw72ckXmIYIz0iGSRN8SIP+GG3kb9O5b9RQDQfrMV6" +
+                "Gh0JdJRcGvlrFNLuWvIgnPEqCjePKop0MZwlZo4PTlm+s1PSJQhEmlLhPwrII3M9zudav7vI" +
+                "IygQZwUdKtwma3cjUibCaCQFFsPJHaXo7TLiAALcMyDvMtnTgwyRsOsU9mf/IDW4IYW+KMW4" +
+                "ItnI/begy8LaKKhFPRQsoSHj3vN+UCwDFiAxAeB7qFkCreTz4zURO189At6CBawjR4FYdEIW" +
+                "mVltpeD0wHyxSvxrft1BCHS38Q9CIcEYfyizfAiDNAwt4RYHtFM+FAiEKcYCImfNAekEtxCQ" +
+                "QUA7WdWL1GJaBpiib9eJTEwQPQHW4pb8+/q9DK0hFFFShNXxzZJKJlWSJcvFNs8VQfL7cr9H" +
+                "/vrdGocYmFBeIgHJWZyriI2kjlsPxn0AGQbIxDDWTpRyFNS+EW+NNmWUbGLe6YouftHEJH5H" +
+                "J3KatBPqhsol90MhCOusVHSGq2B1thb+To31/9aVaMlr2QocxN/PjIp9XOJERWjfLyrgtnjs" +
+                "4FWIAONqt+m9PEhHroYUzI1IwsFQEEBkYmBkAMb6socJtACnZI1SnRfkfg7GFdsDIrHB31Oo" +
+                "GIdyk6MwU5kmBG5SNLZ3jypTDVdB/voCZJW4+ySDmQIAAe0EijkCFoaIzdxhXdIHmRXrre5v" +
+                "OrgQVjyHABgMAUbjA6CJ2TLp1FX868Lx2jJcLwIjrMgSpUgQidvXuUFu17CFs+w13I/RtERZ" +
+                "NPKoTIVp98jC56gSI/uYQiCMj1UxVkR+RwCwTcsWHp+/Zx+xs51Si2IouxCO4eSEOKvPur/2" +
+                "Bw0IjK0bJlGRREpbioQs5ZXIFjN4xPgbpcvw1alUDLcRdcQUOWTbUJR2oNfjQiYHF/2wSAGI" +
+                "Uh6RaAcFeZlBIFgWPLj/EFiAsV7tvpcTSZflFcJeEmNz+iI8gBLtZHITdZ9s0Moq+wOLTWt6" +
+                "ePurzsHTTtyccDWVZXrSZAw6GDyMVB3J6JJoqiK1qVcRyjigFH05JUpionE4BJOMQ9DBWwXa" +
+                "u6rwwz334d2f/p84cHgRE3XtS6TtZJRgvXFzp+qk5g6fH+qqEMCSk35kv+y3r22GeOsrnodn" +
+                "n3w8/n/6s7jQ4LmnPw1XvHaAt3zoS5C6jrYiIMcCswBkW3IVKVxkrVFFxDUq6YNafE0hNJax" +
+                "dlUPp2zfBGbB4wcP4Tvfuwu9ulKBybsWb1HGlz4zz19s2RA4RVJ2G9GWihVASuiS9CrhdZDe" +
+                "RaTSEhVEPUReXFpKYUqg6GhPcUjaXXbY4NxzTsPWzRvxzKccjw2rJ3FkwaKuKAYCEfb/l+wB" +
+                "xPikPE4dFtwoejNAJCHKaIconjJOPMVoYNnCGMKevY/gLR+4DlNTK0Yq4UJxw9OImcqg/DlS" +
+                "uRypa3MBvAGxbVXbAoQlUsV/SrkPQdHk/v+HDh3E4tISjBi3aKXf9w+AQDDGYH5uDn//3z6G" +
+                "HduPhbUNgMYhG+olzkjrhSDdSWrYAVoNJOIqorrIn4ovrOAWRe4mWFevrrF2eiWmpiY69T2a" +
+                "4w/eNCoYOpKlqKugpNyLPpobJImVfgCeDAukCylUL2knEQHGGBw6eAgTYz1MTUxGcQAZvWBI" +
+                "OxGAqQhj4zV6vbq4n1KoxRlQ6NJJxR0Qy3DsskZRrKWzGsmqQqRgaRlUrGVYq7n/tvIg9ztB" +
+                "EeFzAa8cMEjJIRFazKkwg8SiHbo5cUJCfjEVgeh/vKoqHHzyMObnF2GMwbBpoLZ/WlghgDjR" +
+                "4FTBWpth/5hfhbKncIZe5Ch8Wh2SBPa6GyrkfZwxgnkBJttiyEjCjAkV5Py5XnxScSE8cDIU" +
+                "S4/SIeWQliKVlAUq/Y8QyFCsjwsExhjMzs5gfn4eRJVSY3ZQHZTiUKKoNMUNzwuxT77Y6/Xy" +
+                "2nhJv0tZlGfkSEe8fM9GiVNZfcvpYu23SbOprTwgE5OokiT5DFNgKoPGMhYXF1FXBismxopa" +
+                "agrA8DlHChpSCAyAxaU+7LDB1OQK9Ho1ZufmMTczD0OVun7J8s0uNJzXMsqivm0JzsLis0oY" +
+                "pWMHGGZN3ibXw77KWrqZYAVQtdpSptIlylqu0hmUzrUh9AcNDBgfefsr8CeveykWFvqoKpM+" +
+                "K2TgrNJ9tf1Cpm4qg4X5RbzrDRfhY+98LSpDmJmZx/zsHMhUgHEqChCDjNL2B0NSyWZ+rZSn" +
+                "NZySxajyC6TkCL+fZelM0vKlUcAhedLjbJRjbXSUhkjnEyWxF98nTm6CGVVFWBo2mBqvcN1H" +
+                "3oRdLzwbP933EBYWh1haGuQJooKyHIRVOoMmQn8wwMLSAD/d+yAufOFz8RcfvgzDxTks9Ycw" +
+                "hrIarys7mqOooPQdcrYjFS840t9zYYzh50xeDkwBQ5B/4KjaQOcFF1ZPyxbJGca4AstYbfCX" +
+                "V70eJ//CVvzWmz+Mz93wbZxzxk6ceNxGDIbDGGSDf3G+mF0GzgJYh62GwwY7jt+Ms894Ov78" +
+                "+q/j5X/wHjx15wm4/tr3oFcTLFuVEwQXIkeXAEJTylrnmnoIysUv1y4yuuTuxWgRVrAkWa76" +
+                "pT9UKwbQTt8RCxW5jDugjbCWBMLc/CLe99aLcOrTduLiy6/GTd/9Ed5+yYtx/dVvw3lnPR0L" +
+                "i4uoDKUiTZS+GAAVQpcKEWFxqY/zzjwVN1xzJd76+xfgK1/9Bi549Z/gl097Fj71p2/CzOyc" +
+                "k7IwQdi4XUj8c1h/sHRS+YZveQr/ZQabm2iZrwBAXfkQX2pgMr7Fd6K09EGcy1Ako1sV1KRC" +
+                "6hY0+kSojMHhuQWcf/bTccELnoP3ffp63HzLnbjyjS/D5Zfswueu/xqu+fxNqMlg0B+irqtM" +
+                "+GqEkqyQgEG/ARHhs1+8EdPTq/CON/9nzM3M40Mf/Tz++P2fwUevfCO++vXv4Ov/eBumV69C" +
+                "0zgBGUm7K6RTH6XqScLJ/TCHGEJKai9KZScRacWHwl5cZjWTWCx8KVkPls8ixUJz3i0SqkNB" +
+                "NGvcVgdbKOYXlgWT4zXe+fqX4/bdd+Oa676BXS88HZdfsgv/5Utfwx994PN41lOOwxc/dRme" +
+                "unMbFpcGqGtHBTfDBsPGggBUtcFSf4CTd2zFFz75x3jmSSfg9y79EK7966/gg+98A379gufh" +
+                "k5+9Ad+/4ye46orXY3ys5xAK5VWyUUGTdC5RqEiSEIFSYunLpYn55Q4CUmBCM8Jy0VrKJCqI" +
+                "oEgyCEcRgRNaohVmkAXIlx+JCIYIs/OLeMGZz8TxWzfhI5/7O0yMG7zvsovwoz17ceXVN+Ds" +
+                "Z5+EL3zqMmw7dgOeOHQYdWVw8NAMhv0+1k9PYu2qCSz1+zgyu4Ber8aTB2dw/JZj8F8/8Xac" +
+                "9vSduOzdn8GP9+zF1e97M3q9Cu/9+HX4he3b8MLnn4GZmQXUxsCnft20SCE0E6XBTX6fi8SS" +
+                "Y+nSoWI7sm5uWkr7DvmghopJSlhuTS3ldhx41GdyWniYRFRBANs02HX+L+HBRw/g2//2E7z8" +
+                "xWdh2+ZNeO/VN2BirIfPfOD1ePLgEbz41e/Bw48fhgjjd15yFr58zRX45pc+jJuv/xC+dM3b" +
+                "8Zu/diaaZojHD87hvIveiicPHsHnP/tuVHUPl7//Wuw4YRsu2nUebv72v+Oh/Y/jP+16Aazt" +
+                "J6UFdeoMMlW3EcQmpcRNqXIkcUt53WJCC3hqluvsiIDL7wIu0I3OhKlQsQVcTCwwvpxISkNP" +
+                "BAwbi3XTkzj9WTtx83d/iMFwiIt3PQ8/vvt+fPOWH+FVF/4KdpywBZd/8K9wcGYRFQFXve2V" +
+                "uOqK1+AXn74TTxw6giOz8zjtWSfjo+96HT5w+cUYDBbxs4cexx9c8XE89aTtePUrfg033Xwr" +
+                "7rpnHy555QUYLC3hxptvxTln/CLWr51G0wzddTFiD1pXv2OpL9VJ2yjSzbkj6USSKETBedQW" +
+                "yXyZ7gRpY+G8LhytghMDGeXjmU8lDIYNTti2EVOTK3DLD+7ClmPW4BlP2Y5v/NMPALG46DfO" +
+                "xm2778Ztu/ehrir87oXPxwXnn437H3oUF196Fc5/5Ttw/ivfgd99ywfxwCOP4rdeci4u/NXn" +
+                "oKoM/uW2O/H9O+7Ea17xIogV/P03bsXpp56MdZvX41u33oZVK6dw4vYtGAwazWGq7T4KhmpF" +
+                "XY5Jf179VO6COp5O6hsWkHASFmkOJxS1BRkPAxFUkvoJl8sIm8Zi6zFrAQD3PfAYtm1ej8rU" +
+                "2L3nfhx/7HqcvGMbbvqn27DYH2Dd9CRe89vnY6k/wB++5zO46ZY7HD9vBTf983/g0nd/Fov9" +
+                "Jbzp93dh/bo1WOo3+F/f/Bc845Qd2Lh1M27bfQ96dQ8nbN2Ee+97BABw3JZNGNpGdU7RyEzd" +
+                "SDvZ1A9NaNSCy8g1ENf92ZFohazOQytuCdhD+07eN1KJGwsAkZGi3TIpmVoxAQCYXVjE2lWT" +
+                "EBE8cWgOG9avgQjhgUcOoD9gbN24FsdsWIfde+7F7bv3YtP6NbGvYNP6afzjd3+An9y1Dyce" +
+                "twXbt23AcNjgwYcPgFDhmHVr8diBIxARrJtehfm5RQDAyhUTvschrxNowzIlJREbSUTVkXMh" +
+                "sozIeruoadPll7QgjJG6Q8RnnUYlI616b0zP253hKLSkgKA/6INFUNc9p1QhQq8mLPYHqCqD" +
+                "qRXjsE0fk5MTEAEOHp4DyKAZNjHBO3JkBiIWd959P/Y//gR6VQ0wY2pqAlVlsNRfwljPeNkK" +
+                "UPXGwSzo9/ugEQjQgFyRZmSxKLG1wtzZxcMdsyg6H0CZSju+XVq8vZGwFaM4Xlm3cS1CoreQ" +
+                "dCjZ3P8NMwyAmZkFGCJs2bgWjzx2EMKMdWtW49HHD+PTf/232LNvP1ZOTABiE2YXBhnnqBcX" +
+                "FmCbIaanV+NPP/l5nPPSN+Ke+/djw/o1uP1Hd+O9H/tL7D9wEBvXr4Ew4+H9B7Fty0YYQzh8" +
+                "eA7GGCX0JZBvyKYO7B7YCw6dP7F1sh21S5WJdOVU7OsBmnfXJFFGNWvGt/NbU31AMg6X2lIT" +
+                "rysaH+vh/ocP4oGHH8PkZA8P7n8CL7vkfXhg/0FMTIzhw9d+FZNTU1gaWhw5MufjRuOoBEOY" +
+                "nZ3BYDBAZRyOZ9v4ipcBGYOf7n0Qd/x4H1aumsL3bt+D8y76Qzzy2BM45aTjsPf+h3DfQ49i" +
+                "fHws0SRe86NLDLlGSjJVdB58RxGUopwDp1qfV0vXowZ0sFpgEmpLycVmFQGCGtNCyIr7UEUS" +
+                "30iEBoKqZ/Dok4dxwWs/gKXBEJOT47hjz4MY69UwhrBuzWrMzs3j4pedjYte8nxYyzjt1FPw" +
+                "3//8XSCqMBwMfMmSiq1O+Lt/+C6+cuMtWL9hDZphg9mFRfxg916sWjmJf//hHpz78suw1B+i" +
+                "V9cuDii5IZmOiTEeR5O2epaklx3JhPrBH4VamjgW5ROpZrROEmUTQ5YLOljphUr6x8mXYokl" +
+                "k5sHWX2Eu2rUwMLiEMY4qLpiogdrnU+d6w+wdfNafOLK14FMDRbBpg3r8KvPPeOopNkLz30O" +
+                "vr/7Xtz/4GOYGOuhqgwmJ51gQAhY7DeojPHOs1RN5FJLKWsBkiSOjKJppeSPBCBRjRmcID0B" +
+                "qIMcw2SlPnb11NiMwJ1bTNR0hNBIYTgvZDPpFF51MaKJ/ImTH4biPyLNMRwMML1yEkIGwgxj" +
+                "TJw/VFUG/f4SAGB8fALW2gy8GwOsmpwAWwuinhvAEVV28A88tKbqwupR+uSKHgYU5VY9zyjW" +
+                "l0P9z0oO6YlgwLr3ih1vQU6C7mKQLaThiI2FRsoCe7q+YB0MwILBYgFuPBnXgK2NyIGZwWwh" +
+                "bMHsZB7idZSNbfyCmpjQVZXBj+7ai+e97FI8f9eluPPu+1BVFYiAqjKuggaAA+8vujvH0wkM" +
+                "VKHhjyjvgoGMzMV0YSjlqR0URIndLStBcoK9BmAIMRgWBoHr8JOzoOXgjmr2Nah2720UYDIs" +
+                "LKw0sOLYT+LGLb61Ts8TRLTCYG7co2L3H1iP/WLkCXmqK3zxq/+A791xN/7th/fgur/5eqw6" +
+                "6Uyb/A424mYMuf+KRJdQuNzQtULd49hUV6VEYrLw/75MGUTAhvPcKOeCKOl0XGZNHl3mupuA" +
+                "ad3wI8lTd4WCnDX7B8cM4QbCNnZFuqEYnD6TvVK5gME8YgpVEJD9xvln47gtm3DclvV46fln" +
+                "Ze+pm0MlUe+c2hVbzY4+GYvUAnXifyV+yTtB9TVayUtmIyv9zmDqbEoM50QcZUSTFFWh/NLc" +
+                "LnOLTcIZLI3zgHQyolRxjrnNEQTpBodgtaHjRoCzTj8VJ51wDFiAXz79VAcijCnUE6nLUqQQ" +
+                "/FKJdoq2qhGL32pO18WZomOmkqKuXtQDTJoZR62tQdHtMIzqd8rbU8syYwPmIUJfkIBjFM7m" +
+                "LOTchNIekarNutajwWDQylSJCDOzs7hr74MgIszOzWHVypV5J2d6aiprTTg+UQ9ti+9iQoPa" +
+                "IrYXKnitk1ZGaqltdUpq+MKuUlh3LX5AQmlYXtecA6gJIzpAk9fEtycwRkTE3pd7LK2lXzEc" +
+                "EqM/6Mc4FCQycdhd3cPV73+z67WtatW4p/l5k60tERWCLtHCzELhTugeyqncr4Q5c8heK3Xq" +
+                "uu0pKs+9AdRdmZt4P28gI4rK0m5GiKMbg6C4nYrHJmnp8J3Bgsg98GYwgLDAWovKVC0UMrli" +
+                "Ai//9XOXUS9UXknRsVM7svgYuslEdTN1taJTW5bmBFbK3Ui3AoRCzUZ9bF1en8PpnPULtMcS" +
+                "hFZNKprZmpghoyszFGAU+SdBOi2MxrqmhhUT47j3Z/tx7XX/Ay96wZmpqOPvgK31olmjjEBA" +
+                "ZHDjzbdg3/2PYGJ8LDKeesIJlLA9hmxqy9i7okHsNdY0w1EGFabFl6wppc4VAE0aViTt4Re6" +
+                "+11iOw+pzhKPYHhEbXmkUiyNKLBsM3EvkcEVH/oLXPVnX3YEnG88S1CQIrZPtIQj+cYnxopJ" +
+                "WRJ7wERSP0LsY0De/krU4YSiRB4xo6cOKkf7s6Bb0nHApsGtfoOEIUfUyq1SiqLrnEWxXqK2" +
+                "i5RMG8tWiNCqD9hWb4EBMDU5if6waWlmNO9UhaYMf32TKyZSP0OWZBmF6b38veXlO8FQboyQ" +
+                "fMzaCOs3lv3kxvQBYRoLAahNWEwq03CJM3Mon2jTpR5SSCBffCxjHfls5qbdV6DobDKUaXLK" +
+                "JTNR7OteY2Gv9qbEwcThewIyTjpguhBQRxIWKQZdkqRlYX4kI1nnWj7RE19xrKPPltQXGyGb" +
+                "qNxFpJRbAQV+MaaCMVXultQYYCko2jQW2H0JVSaTt+sSqaiBqYHW1ZIYUwiFhRJbBRiIMU4c" +
+                "IAQhN2Glji45Jx47BWoAKuNoDpBmpyUbbxD7jENfcN5dkqCsX986Z/DYwy9SMSaOeHLjKCQ1" +
+                "TehEtT9s8OTBI+gPGu9KpE1aIR9c6hbZunEFre2t+rSiRZk4mEOTsJARCZOaAx0noJDEXmaj" +
+                "+fkOTGSKB2CMwdzCAgaNzdugPKNJxqviskkselRzSFBTcPGN2rboZMmnUoVZmSCN1ePoDbAF" +
+                "nrrjeHz8yteiruo4Hl6vPqNIC9VUc707KJtYSCOk1z67VeXBUjisDY/CHAdJimgO0UCUkptQ" +
+                "zGVHbggE2Mbi5BO3YXGpr0qrlOoDBcINl2G99YdhguG+a0D5aykQTVYP1oVoxOmxRG4a+dbN" +
+                "G/GGV12I/2d/pN3smNEgkmtURc+BQGwvU5l2oevMhu/B63cSOA1BmlVCakCAIczNLaAZNmmA" +
+                "oJMY+rYmFSAQpv2mUTYxOdWJWCxJ6AuSVL9KPjH43OBx0yCYQdNgccmWZXo1oaq04HxlRdqk" +
+                "STbkLgzFKhuoBa15DXoXp7tQWany34J8CFS5SzkDGh5WGsJYr6eaY736T1T8pCINZqPGcqbI" +
+                "XYuesyZ5aOWsJhx8l7juEuHijoG6qvIFJGSTSKA1lXqCiDJtoY6OHLhh3aiQwcjgb12nS1FG" +
+                "VANZqw5EQ13fpXeaFyBXBbua3GlgjsUVWowHFSYX64fCPUl7dCUA1KROf0gjenMtUDBiG5IO" +
+                "1Q5EISPVTXlUpuqI83QSnaDmMRQTrLIpLQTFMlJG5SY2jFoHMPByo9ikuEY9DoG6+hkK1+Zj" +
+                "jjGkTvGQbAILNMIKiE83QCN0SUpiIEUNaopZXAYZ0+JUlcGR2UU8OTOPjeumsTQzBFXUjfMD" +
+                "QWVotIwvjQpS4yo9L2WoRZdkZFrA22yVzFDP7EHn2OP8u4C8K1NavE6gKJgZK9eswr0/24/D" +
+                "swuoemNxDnb5UMMUcpLEj4VZ0sJAzcoH21aVKxfl6qTLGMJc3+ITf3UjPvq2V2B6zdT/VaDV" +
+                "hi2CbHCSiJOh9IcDn0toOiRHK26RjWIkgYnJCVR1FYN0kdcnXU/WceZzko7kkQxFV3Tg4CFc" +
+                "dc0XsDQYYPX4hBvWkSlEAu0tiklAUR8R0NkXf1JC4LDL0AQhSJlMZGpx+PARnLh1Dc54xnYY" +
+                "Q3GYXk5y5gRUxMKtjt8wZdyppwcDi43rV+PcM5+JbFZOq4yeuxeG22zf/Ocf4rEnj6BXm6yw" +
+                "E6w+0siRUqZc5axAaRjfZghorOBfv/9j7Hv4cayeXg1I5SFs6FcjRHo0ZNaiNM1i43k0dfCX" +
+                "jAT+2xxOKGjn8guAsGZ6NR5+fBFfuPF2iG3Aapq4lGxh8e8sk445vfX+1WB+cQm/dOpOPPuZ" +
+                "O9DvD1NhKJ/gmh32E9zN5IpxfOtfd+PWH+zB1OR4e36Fjj9AR12DY4Yby6VRTmIwObUC09Or" +
+                "0yhj3/ogZV4tiQaJgVht81rYqkk2SUpucoVMxNSi23TIVQ0mJycwuWLc33wqJbJq5BDVnJfb" +
+                "PfsJBYGWcOo2Y4AVcws4Zed2bDlmA2ZnF2MHPXVodXSjhLBg9coV2LnjONy1bz9Wr5qKmbkU" +
+                "A7gl8/2S0cwJenpPYLNyVbxmFtdwmC1u2OWs8hHVyxbEzXU8JUhZt1YYEHK/nGWprPxbOGkC" +
+                "6YiPXDcUtSreMNyJRdmca0I2OGnYWBy7YS3WrlwFWES5CWXzrUzWpOfqBILVU1M4Zv0aDNmR" +
+                "co2erCjdlp8p/PRusRKbX+Lc7DhclKLKTaizpTJqolTLfVzTujMaapXJiINpojyRQqNz3jPV" +
+                "HlcQWEhKyUtUjNncCh31BSJg+5Z1WD01Ads06gGURfGcUm4sY3pqEiedeKxrys4K8uKFxBxj" +
+                "WsERFoCDFJfvR/LrjFoIXYA3GqT4UcvUIdUPOyAUlllLNELfjjpUoSSV0tA6UQ9Az+xJLkcK" +
+                "/B/E1Xl/rmoQgWBychw7T9iMyhAmxnqp8jWq7udfrZnRqwmn7Njq6gIqd3AlAE7jCKBHkpUk" +
+                "TtrlWrFiPKPppuSGtaA41sypOsIsO9sx8yB9U83+KVnpyAq5hImSK36ZVGlYsuQpZqreBbgH" +
+                "F2SInPgXZfkBSlvb4ODsDE464VisX7MK+w8c8klgmqLSslhtJSKYX1rCujWrsGndatyz72FM" +
+                "r14J4w95IMX8ZQwIqdlc7Ed4Qo3qj1NTKAnH4oyh8nSOYPmlV/K/47O6WgpCKg6pEAUN1eiu" +
+                "MrtNMyE4UgwRjahDb+JUkdDi6k+qc0HMxp03GAwx3hOccuKx+O0XnYMnDs2gH4gvVUbUx21k" +
+                "1+QLHwzGWK+H3/vNc/Hlv/0OHth/AIuLQ4yN9dLULlLKb9HKbyiwUBy3QroCJtDVqnTfPmAb" +
+                "dPaHkeLB6PTfuSqNCBGTKluCVnHDHftBsUqWZ7NpPEuoFTCxsm4vP4yzNW1kGsXjsJmZeVxw" +
+                "3mn4+BWvxqqpSVgrmF/so1dX7hQ7dQpWHENJlPRFSAPCGxawbbByahK9mnB4Zh5vuvLP8LVv" +
+                "3YbVq1f6WaQmrR+1Zw6FUzsSeyn54RHk21u9u3EUB4MbxJ3RYl3BnlMSPz1dVenDJPLc04hq" +
+                "LkB2XKsUhWzOJqQHiUoTtaCIo10YVpoowCV2n9sjg7vveQAfvfZvsDRswE0Dy+xVcuIVbmmw" +
+                "N/QpF0UNQdg5a2OcUY2PjWHvfQ+hrty0x1whYeJO0NPRs5qEP/5QCsGXMMW+aRGnPabsWhEn" +
+                "eLn6s2R11ShLIVbTYtVhZqJKlOITivzilz91z53vIoki98HNhGEZvpNcCBhfMYZ7HjyA//jp" +
+                "A97A/IGabOMOglg1Nlj3YJHSuPpWI69jCfB65dQUVqxwPQLGmDjuGAr6xglZ5WyMVALT5ZrU" +
+                "L+EL7c5jdKilpb34CP0BacQ4t/TuLlClcwRHHduaAVmv0ayEIVL5UyZsKvL78qKQQEwYmuri" +
+                "xeRYjZWrV7rgLaKYVPYcjeRjjDUuZY5BsoSGROQOiGBGVfnxZRrtSH4SniGKcz/Fj1yOzGuc" +
+                "MxR478TtlJZIklfoqUVHc5LVUdakoR+wbrbjlk7TxWj/vqF4wA35oXfOZiqHFrhCOK2CSPzA" +
+                "jArwOyUtaqWCnBpunJ1aTVFgq3eb+OknrVPzDIFMlckISclWyMM3dySWS/IQzyPTExU5JYx+" +
+                "8YWkzdiKHiJM6QQitb61dMx/y9AMa8VEN7/OxcBtEvVAYlCxWeNy+H9qA6JEW4S5+1ToONUW" +
+                "Jw8PY/bpzx+MoiuRduN1MVqBQhabom66bwr0AmIhv6UQEnGCAmrzTCR5uZiiQiO/prqrghyJ" +
+                "yhAXlNywS04YihBxa1q/IiHt7piXIB1nT0JltVJUQTSaap0ZwOr8sHDAW/m5yERvjjgLp+uV" +
+                "z8kbq1gJipqYM/h5zohT3WPQkFYVL4ZxGaWz0MfZBmmbDzbt46TQqhUk/Qblr4kWsbYbMLDM" +
+                "Z+a8fTGPgnW1XTVEhN0kaHWvd8lNKPZqKWOmpFxOrKVk3xcyXFHnFevmlNEFj7wOQZkLik0S" +
+                "uuVezbzv6n9V5wmknlmJJ4zq3CD7/zKLXx7OHCtVIq1BH7piw+GQBe1zgdY4HS21z3Saesiu" +
+                "qtblXJZEjyAemWVG0Bl/OQ/CksqZWUmS4tRHD60YvkluhN5OSVZIAyZW6Tyx6qK3KWtuLTCy" +
+                "WkALX5UD8DKBbHvM5NEmvpHkh3RKOP8mHsapfFR2HInH9qwheH5YXMaQhGpddqAzdw4DqaEK" +
+                "0a5Brmv4Xts6pNSfZPEp1RWYKUdOnUVyaS18NBytlA5kF6tpJUXMGJWTkKIXwjqw3wJGiuNq" +
+                "KVm4WIN4Thw4u7+umxLqpgg7xb5E3gWx5AdOorvBQC9yHC3MWp6nXY9qb9UIZhnJupSVqlZ/" +
+                "GnX2rI2azpK8QUJpBMlEXKTOkyfKT1IV9j8fRFeVpGGFZcANyZuEIpSSyJhR/Qb+CJOuWZdd" +
+                "FuQOnVDqOdXUR0YRcmLzIJ3JydsHxJWWH0ejCaNsDsSIGTxty1dFI8kOJ3GngegjvYhz6Znn" +
+                "+TMRQCVtNUeHyCxjnolHziCKnikgi1HWowe5aktLFTN1dmN5jGFXxWm5M+u7fl8RZOUMnsTd" +
+                "dJ1BQH42qcpASUHsUNSKRSHOgm10WSHglnOQisWnNN9NtcQcfRJsrZvxOtFO9rgozm42hVhJ" +
+                "wlmK3D1Xl0oVHNDZnYkO/Y5DZd19BnG2v66lcTGxXEH12KsVKI7I8Zg8/sXjB5N8Xps36SQr" +
+                "U2enLpyfZxCsKeYAZltGOstsCi5SmFfA6eBLte2yo9FFsgPWOhezG3RlQV38uQHhq8tjE3UX" +
+                "u9PCSofCNxyBXqJGnwPEBE3UtsnrBnmwLafujpj83RkDRh0+rA+dDNXJ7PxfzYs4RpMEnfM3" +
+                "O5FOF7ztcCSCAqJ6DT61vX18IBIObZP85CI3tiDvdBnxxLstULk3oW56Rk8D+3n+GIywxjil" +
+                "Pi4+t/a9DpRUDP+So1yGdGH8LtpAfW5QplFxw91nQEoxusC7E3C7QC66kpejPekcGIHOZnUi" +
+                "/B8tPgD8b3+2ehfC8oW2AAAAAElFTkSuQmCC";
+            byte[] bytes = Convert.FromBase64String(b64);
+            using (MemoryStream ms = new MemoryStream(bytes))
+            using (Image raw = Image.FromStream(ms))
             {
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using (Pen pen = new Pen(Color.White, 2.4f))
-                {
-                    g.DrawRectangle(pen, 4, 6, 38, 28);
-                    g.DrawLine(pen, 23, 34, 23, 41);
-                    g.DrawLine(pen, 13, 42, 33, 42);
-                    g.DrawArc(pen, 17, 13, 12, 12, 180, 180);
-                }
-                using (Brush b = new SolidBrush(Color.White))
-                    g.FillRectangle(b, 19, 20, 8, 8);
+                return new Bitmap(raw);
             }
-            return bmp;
         }
 
         private static Image LockIcon()
@@ -760,18 +1117,26 @@ namespace LabControlSetup
             wrap.Invalidate();
         }
 
-        private Button CreateStyledButton(string text, Color bg, Color fg, Color border, bool bold)
+        private RoundedButton CreateStyledButton(
+            string text,
+            Color normalBg,
+            Color hoverBg,
+            Color pressedBg,
+            Color fg,
+            Color normalBorder,
+            Color hoverBorder,
+            bool bold)
         {
-            Button b = new Button();
+            RoundedButton b = new RoundedButton();
             b.Text = text;
-            b.FlatStyle = FlatStyle.Flat;
-            b.BackColor = bg;
+            b.CornerRadius = 8;
+            b.NormalBackColor = normalBg;
+            b.HoverBackColor = hoverBg;
+            b.PressedBackColor = pressedBg;
             b.ForeColor = fg;
-            b.FlatAppearance.BorderSize = 1;
-            b.FlatAppearance.BorderColor = border;
+            b.NormalBorderColor = normalBorder;
+            b.HoverBorderColor = hoverBorder;
             b.Font = new Font("Segoe UI", 9.5f, bold ? FontStyle.Bold : FontStyle.Regular);
-            b.Cursor = Cursors.Hand;
-            b.UseVisualStyleBackColor = false;
             return b;
         }
 
