@@ -879,6 +879,13 @@ public class MainActivity extends Activity {
     }
 
     void applySecureFlag() {
+        // Window attributes may only change on the UI thread. setPin() runs
+        // on a background thread, so hop to the UI thread here (crash fix).
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ui.post(new Runnable() { public void run() { applySecureFlag(); } });
+            return;
+        }
+        if (!uiAlive()) return;
         // No FLAG_SECURE: screenshots inside the app must work. The lock
         // gate overlay covers the screen whenever the app is re-entered.
         getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
@@ -1026,7 +1033,7 @@ public class MainActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         v.addView(t, lpTop(-1, -2, 0, 16));
         TextView sub = text(biometricAvailable()
-                ? t("PIN দিন, অথবা ডান পাশের ফিঙ্গারপ্রিন্ট আইকনে চাপ দিন", "Enter your PIN, or tap the fingerprint icon on the right")
+                ? t("PIN দিন, অথবা ফিঙ্গারপ্রিন্ট চাপুন", "Enter PIN or tap fingerprint")
                 : t("PIN দিয়ে আনলক করুন", "Unlock with your PIN"), 13, MUTED, false);
         sub.setGravity(Gravity.CENTER);
         v.addView(sub, lpTop(-1, -2, 0, 6));
@@ -1037,8 +1044,8 @@ public class MainActivity extends Activity {
         final EditText pinF = field(t("PIN দিন", "Enter PIN"), false);
         pinF.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         pinF.setGravity(Gravity.CENTER);
-        pinF.setTextSize(22);
-        pinF.setLetterSpacing(0.3f);
+        pinF.setTextSize(15);
+        pinF.setLetterSpacing(0.05f);
         row.addView(pinRow(pinF, ROW), lp(0, ROW, 1));
         if (biometricAvailable()) {
             ImageButton finger = new ImageButton(this);
@@ -1233,9 +1240,7 @@ public class MainActivity extends Activity {
         if (!pinSet()) {
             new TrackedBuilder(this)
                     .setTitle(t("অ্যাপ লক: বন্ধ আছে", "App lock: off"))
-                    .setMessage(t("চালু করলে অ্যাপ খুলতে প্রথমে ফিঙ্গারপ্রিন্ট চাইবে, ", "When turned on, opening the app will ask for your fingerprint first, ")
-                            + t("ফিঙ্গারপ্রিন্ট না মিললে বা না থাকলে PIN দিয়ে আনলক করা যাবে। ", "if the fingerprint does not match or is not available, you can unlock with your PIN. ")
-                            + t("PIN সেট করলেই লক চালু হবে।", "The lock turns on as soon as you set a PIN."))
+                    .setMessage(t("PIN সেট করুন। খুলতে ফিঙ্গারপ্রিন্ট বা PIN লাগবে।", "Set a PIN. Opening the app needs fingerprint or PIN."))
                     .setPositiveButton(t("লক চালু করুন", "Turn on lock"), new DialogInterface.OnClickListener() {
                         public void onClick(DialogInterface di, int w) { setPinDialog(null); }
                     })
@@ -1244,7 +1249,7 @@ public class MainActivity extends Activity {
         }
         new TrackedBuilder(this)
                 .setTitle(t("অ্যাপ লক: চালু আছে", "App lock: on"))
-                .setMessage(t("অ্যাপ খুলতে প্রথমে ফিঙ্গারপ্রিন্ট চাইবে, অথবা PIN দিয়ে আনলক করা যাবে।", "Opening the app will ask for your fingerprint first, or you can unlock with your PIN."))
+                .setMessage(t("খুলতে ফিঙ্গারপ্রিন্ট বা PIN লাগবে।", "Opening the app needs fingerprint or PIN."))
                 .setPositiveButton(t("লক বন্ধ করুন", "Turn off lock"), new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) { verifyThenPinRemove(); }
                 })
@@ -1363,7 +1368,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams hp = lp(-1, Math.max(1, dp(1)), 0);
         hp.bottomMargin = dp(6);
         panel.addView(hairline, hp);
-        String[] labels = {t("ম্যানুয়ালি পিসি যোগ করুন", "Add a PC manually"), t("মাস্টার পাসওয়ার্ড", "Master password"), t("সময়সূচি", "Schedule"),
+        String[] labels = {t("পিসি যোগ করুন", "Add a PC"), t("মাস্টার পাসওয়ার্ড", "Master password"), t("সময়সূচি", "Schedule"),
                 t("কার্যের ইতিহাস", "Action history"), t("সেটআপ নির্দেশিকা", "Setup guide"), t("পিসি সেটআপ ফাইল", "PC setup file"),
                 t("অ্যাপ লক", "App lock"), t("পিসি আপডেট", "PC update"),
                 t("ভাষা / Language", "ভাষা / Language")};
@@ -1626,16 +1631,14 @@ public class MainActivity extends Activity {
             android.app.AlarmManager am =
                     (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
             if (am != null && !am.canScheduleExactAlarms()) {
-                TextView warn = text(t("সতর্কতা: Alarms অনুমতি দেওয়া নেই, তাই সময়সূচি ঠিক সময়ে নাও চলতে পারে। সময়সূচি চালু করলে অনুমতি চাওয়া হবে।", "Warning: the Alarms permission is not granted, so the schedule may not run on time. Permission will be asked when you turn a schedule on."),
+                TextView warn = text(t("অনুমতি নেই, সময়মতো নাও চলতে পারে।", "Alarm permission off. May run late."),
                         12, WARN_TEXT, false);
                 box.addView(warn, lpTop(-1, -2, 0, 0));
             }
         }
         box.addView(scheduleBlock(t("সব চালু ও আনলক", "Turn on & unlock all"), "sched_on", 8, 0), lpTop(-1, -2, 0, 10));
         box.addView(scheduleBlock(t("সব বন্ধ", "Shut down all"), "sched_off", 17, 0), lpTop(-1, -2, 0, 10));
-        box.addView(text(t("প্রতিদিন নির্দিষ্ট সময়ে এই Wi-Fi-র পিসিগুলোতে কাজ হবে। ", "Every day at the set time, the action will run on this Wi-Fi's PCs. ")
-                + t("ফোনে অ্যাপ বন্ধ থাকলেও চলবে, তবে ফোন ও পিসি একই Wi-Fi-তে থাকতে হবে। ", "It works even if the app is closed on the phone, but the phone and PCs must be on the same Wi-Fi. ")
-                + t("Android-এর কারণে কয়েক মিনিট এদিক-ওদিক হতে পারে।", "Android may shift it by a few minutes."),
+        box.addView(text(t("প্রতিদিন এই সময়ে চলবে। ফোন ও পিসি একই Wi-Fi-তে থাকতে হবে।", "Runs daily at this time. Phone and PCs must be on the same Wi-Fi."),
                 12, MUTED, false), lpTop(-1, -2, 0, 12));
         new TrackedBuilder(this)
                 .setTitle(t("সময়সূচি", "Schedule"))
@@ -2057,8 +2060,8 @@ public class MainActivity extends Activity {
         final EditText passF = field(t("যেমন: amar lab pc 2027", "e.g. amar lab pc 2027"), true);
         box.addView(eyeRow(passF, t("password দেখুন", "Show password"),
                 t("password লুকান", "Hide password")), lpTop(-1, -2, 0, 6));
-        box.addView(text(t("নিজের পছন্দের password, সব পিসি ও ফোনে একই। কমপক্ষে ৬ অক্ষর, লম্বা হলে শক্তিশালী।",
-                "Your own password, the same on every PC and the phone. At least 6 characters; longer is stronger."),
+        box.addView(text(t("সব পিসি ও ফোনে একই। কমপক্ষে ৬ অক্ষর।",
+                "Same on every PC and phone. At least 6 characters."),
                 12, MUTED, false), lpTop(-1, -2, 0, 6));
         final Button usePass = softButton(t("এই password ব্যবহার করুন", "Use this password"), 0);
         box.addView(usePass, lpTop(-1, ROW, 0, 10));
@@ -2075,8 +2078,8 @@ public class MainActivity extends Activity {
         final EditText newPassF = field(t("নতুন Master password", "New Master password"), true);
         box.addView(eyeRow(newPassF, t("password দেখুন", "Show password"),
                 t("password লুকান", "Hide password")), lpTop(-1, -2, 0, 6));
-        box.addView(text(t("আগে সব পিসি অন করে নিন। বন্ধ পিসিতে বদল হবে না; ওই পিসি অন করে আবার চেষ্টা করতে হবে।",
-                "Turn all PCs on first. A PC that is off will not change; turn it on and try again."),
+        box.addView(text(t("আগে সব পিসি অন করুন। বন্ধ পিসি বদলাবে না।",
+                "Turn all PCs on first. PCs that are off will not change."),
                 12, MUTED, false), lpTop(-1, -2, 0, 6));
         final Button changeAllBtn = neutralButton(
                 t("সব পিসিতে বদলান", "Change on all PCs"), 0);
@@ -2288,16 +2291,16 @@ public class MainActivity extends Activity {
 
     void manualAddDialog() {
         LinearLayout box = dialogBox();
-        final EditText nameF = field(t("পিসির নাম  •  যেমন PC-01", "PC name  •  e.g. PC-01"), false);
-        final EditText ipF = field(t("IP ঠিকানা  •  যেমন 192.168.0.101", "IP address  •  e.g. 192.168.0.101"), false);
-        final EditText macF = field(t("MAC ঠিকানা  •  অন করার জন্য ঐচ্ছিক", "MAC address  •  optional, for turning on"), false);
-        final EditText groupF = field(t("গ্রুপ  •  যেমন ল্যাব-১ (ঐচ্ছিক)", "Group  •  e.g. Lab-1 (optional)"), false);
+        final EditText nameF = field(t("পিসির নাম", "PC name"), false);
+        final EditText ipF = field(t("IP ঠিকানা", "IP address"), false);
+        final EditText macF = field(t("MAC (ঐচ্ছিক)", "MAC (optional)"), false);
+        final EditText groupF = field(t("গ্রুপ (ঐচ্ছিক)", "Group (optional)"), false);
         box.addView(nameF);
         box.addView(ipF, lpTop(-1, -2, 0, 8));
         box.addView(macF, lpTop(-1, -2, 0, 8));
         box.addView(groupF, lpTop(-1, -2, 0, 8));
         final AlertDialog addDlg = new TrackedBuilder(this)
-                .setTitle(t("ম্যানুয়ালি পিসি যোগ করুন", "Add a PC manually"))
+                .setTitle(t("পিসি যোগ করুন", "Add a PC"))
                 .setView(box)
                 .setPositiveButton(t("যোগ করুন", "Add"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null).show();
@@ -4118,7 +4121,7 @@ public class MainActivity extends Activity {
         listBox.setOrientation(LinearLayout.VERTICAL);
         ScrollView listScroll = new ScrollView(this);
         listScroll.addView(listBox, new ViewGroup.LayoutParams(-1, -2));
-        box.addView(listScroll, lp(-1, dialogScrollHeight(320), 0));
+        box.addView(listScroll, lp(-1, dialogScrollHeight(200), 0));
         final TextView result = text("", 13, ACCENT_TEXT, true);
         result.setLineSpacing(0, 1.2f);
         result.setVisibility(View.GONE);
