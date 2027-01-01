@@ -9,7 +9,7 @@ Lab Control দিয়ে একই লোকাল নেটওয়ার�
 1. **Android অ্যাপ** — ফোনই কন্ট্রোলার। কোনো মাস্টার পিসি লাগে না।
 2. **Windows এজেন্ট** — প্রতিটি পিসিতে একটি ছোট Windows Service চলে। ফোন থেকে Master password-সহ কমান্ড পেলে সার্ভিসটি ওই পিসির সাইন-ইন স্ক্রিনে সংরক্ষিত PIN/পাসওয়ার্ড টাইপ করে আনলক করে।
 
-প্রতিটি পিসি নিজের PIN/পাসওয়ার্ড নিজের কাছেই Windows DPAPI দিয়ে এনক্রিপ্ট করে রাখে। ফোন ও সব পিসিতে একই Master password থাকে; তা ছাড়া কোনো কমান্ড গ্রহণ করা হয় না। কোনো তথ্য ইন্টারনেটে যায় না।
+প্রতিটি পিসি নিজের PIN/পাসওয়ার্ড নিজের কাছেই Windows DPAPI দিয়ে এনক্রিপ্ট করে রাখে। ফোন ও সব পিসিতে একই Master password থাকে; তা ছাড়া কোনো কমান্ড গ্রহণ করা হয় না। কোনো ব্যক্তিগত তথ্য কোথাও যায় না। ইন্টারনেট শুধু এই GitHub repository থেকে স্বাক্ষরিত PC agent update ফাইল যাচাই ও download করতে ব্যবহৃত হয়।
 
 ## ফাইলগুলো
 
@@ -30,7 +30,7 @@ Windows 10/11-এ থাকা .NET Framework দিয়েই এজেন্
 5. ফোন ল্যাবের Wi-Fi-তে যুক্ত করে অ্যাপ খুলুন, মেনু থেকে মাস্টার পাসওয়ার্ডে একই password লিখুন।
 6. **নেটওয়ার্কে পিসি খুঁজুন** চাপুন। পাওয়া পিসিগুলো নাম, IP ও MACসহ সংরক্ষিত হয়ে যাবে।
 
-হালনাগাদ সাধারণত অ্যাপ থেকেই হয়। দরকার হলে `LabControlSetup.exe` আবার চালিয়ে **Setup again** চাপলেই হবে; Master password ও PIN/পাসওয়ার্ড আগেরটাই থাকবে। Master password বা PIN/পাসওয়ার্ড বদলাতে **Save changes**, সরাতে **Uninstall**। বসানো Master password বা PIN/পাসওয়ার্ড installer-এ কখনো দেখা যায় না। Save changes-এ বর্তমান Master password লিখে যাচাই করতে হয়; Setup again ও Uninstall-এ শুধু Windows administrator অনুমতি লাগে। Master password ভুলে গেলে Setup again চেপে নতুন Master password বসিয়ে নিন, তারপর অ্যাপেও একই password দিন। অ্যাপ থেকে সব পিসিতে একসঙ্গে password বদলানোও যায়। Installer-এর জানালায় ওই পিসির নাম, IP ও MAC address header-এ দেখা যায়, প্রতিটি address-এর পাশে copy icon থাকে। পিসিতে রাখা installer-এর কপিটাও প্রতিটি আপডেটের সঙ্গে নিজে হালনাগাদ হয়ে যায়। আগের সংস্করণের সার্ভিস থাকলে সেটআপ অ্যাপ সেটি সরিয়ে নতুনটি বসিয়ে দেয়।
+হালনাগাদ সাধারণত অ্যাপ থেকেই হয়। দরকার হলে `LabControlSetup.exe` আবার চালিয়ে **Setup again** চাপলেই হবে; Master password ও PIN/পাসওয়ার্ড আগেরটাই থাকবে। Master password বা PIN/পাসওয়ার্ড বদলাতে **Save changes**, সরাতে **Uninstall**। বসানো Master password বা PIN/পাসওয়ার্ড installer-এ কখনো দেখা যায় না। Save changes-এ বর্তমান Master password লিখে যাচাই করতে হয়; Setup again ও Uninstall-এ শুধু Windows administrator অনুমতি লাগে। Master password ভুলে গেলে Setup again চেপে নতুন Master password বসিয়ে নিন, তারপর অ্যাপেও একই password দিন। অ্যাপের Master password পেজে **সব পিসিতে বদলান** checkbox টিক দিয়ে Save চাপলে সব পিসিতে একসঙ্গে বদলায়; টিক না দিলে শুধু অ্যাপে বদলায়। Installer-এর জানালায় ওই পিসির নাম, IP ও MAC address header-এ দেখা যায়, প্রতিটি address-এর পাশে copy icon থাকে। পিসিতে রাখা installer-এর কপিটাও প্রতিটি আপডেটের সঙ্গে নিজে হালনাগাদ হয়ে যায়। আগের সংস্করণের সার্ভিস থাকলে সেটআপ অ্যাপ সেটি সরিয়ে নতুনটি বসিয়ে দেয়।
 
 ## পিসির আপডেট অ্যাপ থেকে
 

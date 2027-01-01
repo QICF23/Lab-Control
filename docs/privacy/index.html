@@ -15,7 +15,7 @@ a{color:#0e7c86}
 </head>
 <body>
 <h1>Privacy Policy - Lab Control</h1>
-<p class="date">Effective date: 24 December 2026</p>
+<p class="date">Effective date: 2 January 2027</p>
 
 <p>Lab Control (package name: com.labcontrol.app) is an Android app that lets the owner of a computer lab control their own Windows PCs on the same local network from their phone: power on (Wake-on-LAN), unlock, lock, sleep, restart and shut down. It works together with a companion agent program that the lab owner installs on each Windows PC.</p>
 
@@ -32,11 +32,14 @@ a{color:#0e7c86}
 <p>This information never leaves your phone except as described below. You can delete it at any time by removing PCs inside the app, clearing the app's storage, or uninstalling the app.</p>
 
 <h2>Local network communication</h2>
-<p>When you tap an action, the app sends a command over your own local network (Wi-Fi or LAN) directly to the companion agent running on your PC, authenticated with your Master password. For Wake-on-LAN, the app sends a standard magic packet containing the PC's MAC address on the local network. The app does not communicate with any server on the internet.</p>
+<p>When you tap an action, the app sends a command over your own local network (Wi-Fi or LAN) directly to the companion agent running on your PC, authenticated with your Master password. For Wake-on-LAN, the app sends a standard magic packet containing the PC's MAC address on the local network. </p>
+<h2>Internet access</h2>
+<p>The app talks to your PCs only on your local network. To check for and download PC-agent updates, the app and the lab PCs fetch public update files (agent source, its signature, and the installer) over HTTPS from our GitHub repository. These requests contain no personal data and no account information. The update code runs on the PC, never on the phone, and the PC verifies the RSA signature before installing anything.</p>
+<p></p>
 
 <h2>Permissions</h2>
 <ul>
-<li><strong>Internet and network state:</strong> used only to reach your PCs on the local network and to check the network connection.</li>
+<li><strong>Internet and network state:</strong> used to reach your PCs on the local network, check the network connection, and fetch signed PC-agent update files from GitHub over HTTPS.</li>
 <li><strong>Wi-Fi state and multicast:</strong> used to discover your PCs on the local network and to send Wake-on-LAN packets.</li>
 <li><strong>Foreground service:</strong> used to keep a command you started (such as powering on and unlocking all PCs) running reliably until it finishes, with a visible notification.</li>
 </ul>
