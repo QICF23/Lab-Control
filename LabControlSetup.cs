@@ -19,8 +19,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("5.39.0.0")]
-[assembly: AssemblyFileVersion("5.39.0.0")]
+[assembly: AssemblyVersion("5.40.0.0")]
+[assembly: AssemblyFileVersion("5.40.0.0")]
 
 namespace LabControlSetup
 {
@@ -69,7 +69,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "5.39";
+        internal const string AgentVersion = "5.40";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -136,7 +136,7 @@ namespace LabControlSetup
             AddLabel("Secret token", 22, y, 300, true); y += 24;
             tokenBox = AddPasswordBox(22, y, 400);
             Button gen = AddButton("Generate", 432, y - 2, 92);
-            gen.Click += delegate { tokenBox.Text = RandomToken(16); };
+            gen.Click += delegate { tokenBox.Text = RandomToken(20); };
             y += 40;
 
             AddLabel("This PC's sign-in PIN / password", 22, y, 360, true);
@@ -435,6 +435,68 @@ namespace LabControlSetup
             }
         }
 
+        // ---------- folder ACL ----------
+        // Dir holds config.txt (token hash + DPAPI-encrypted
+        // sign-in password), logs and exes. DPAPI LocalMachine
+        // can be decrypted by any local process, so this ACL is
+        // the real protection: SYSTEM + Administrators only,
+        // inheritance removed, applied to the whole tree (/T).
+        // It must run as soon as the folder is created - files
+        // written before the ACL was set keep the readable
+        // ProgramData ACL they inherited, and changing only the
+        // folder afterwards does not rewrite existing children
+        // (the pre-5.40 bug). Well-known SIDs instead of account
+        // names, so localised Windows works too:
+        // S-1-5-18 SYSTEM, S-1-5-32-544 Administrators,
+        // S-1-5-32-545 Users, S-1-1-0 Everyone,
+        // S-1-5-11 Authenticated Users.
+        private void ProtectFolder()
+        {
+            try
+            {
+                Directory.CreateDirectory(Dir);
+                Run("icacls.exe", "\"" + Dir +
+                    "\" /setowner \"*S-1-5-32-544\" /T /C /Q",
+                    false);
+                int code = Run("icacls.exe", "\"" + Dir +
+                    "\" /inheritance:r " +
+                    "/grant:r \"*S-1-5-18:(OI)(CI)F\" " +
+                    "\"*S-1-5-32-544:(OI)(CI)F\" " +
+                    "/remove:g \"*S-1-5-32-545\" \"*S-1-1-0\" " +
+                    "\"*S-1-5-11\" /T /C /Q", false);
+                if (code != 0)
+                    Log("WARNING: could not fully lock down " +
+                        Dir + " (icacls exit " + code + ").");
+            }
+            catch (Exception ex)
+            {
+                Log("WARNING: could not lock down " + Dir + ": " +
+                    ex.Message);
+            }
+        }
+
+        private void ProtectFile(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                int code = Run("icacls.exe", "\"" + path +
+                    "\" /inheritance:r " +
+                    "/grant:r \"*S-1-5-18:F\" " +
+                    "\"*S-1-5-32-544:F\" " +
+                    "/remove:g \"*S-1-5-32-545\" \"*S-1-1-0\" " +
+                    "\"*S-1-5-11\" /C /Q", false);
+                if (code != 0)
+                    Log("WARNING: could not lock down " + path +
+                        " (icacls exit " + code + ").");
+            }
+            catch (Exception ex)
+            {
+                Log("WARNING: could not lock down " + path + ": " +
+                    ex.Message);
+            }
+        }
+
         // Keep a copy of this installer inside the protected agent
         // folder, so repair or token changes never need a fresh
         // download. The agent keeps that copy at the latest version
@@ -451,7 +513,7 @@ namespace LabControlSetup
                         Path.GetFullPath(dest),
                         StringComparison.OrdinalIgnoreCase))
                     return;
-                Directory.CreateDirectory(Dir);
+                ProtectFolder();
                 string tmp = dest + ".new";
                 File.Copy(self, tmp, true);
                 if (File.Exists(dest))
@@ -462,6 +524,7 @@ namespace LabControlSetup
                     try { File.Delete(bak); } catch { }
                 }
                 else File.Move(tmp, dest);
+                ProtectFile(dest);
                 Log("Installer copy kept in " + Dir + ".");
             }
             catch (Exception ex)
@@ -489,14 +552,25 @@ namespace LabControlSetup
             }
             if (token.Length > 0)
             {
-                bool valid = token.Length >= 10;
+                // A NEW token must be at least 16 characters.
+                // Re-entering the token already stored on this PC
+                // stays allowed at the old 10-character minimum,
+                // and leaving the box empty keeps it, so existing
+                // PCs are never broken by the stricter rule.
+                string storedHash = StoredTokenHash();
+                bool sameAsStored = storedHash != null &&
+                    Sha256Hex(token) == storedHash;
+                bool valid = token.Length >= 16 ||
+                    (sameAsStored && token.Length >= 10);
                 foreach (char ch in token)
                     if (!char.IsLetterOrDigit(ch) && ch != '-' && ch != '_')
                         valid = false;
                 if (!valid)
                 {
-                    ShowMessage("The token must be at least 10 characters: " +
-                        "letters, digits, - and _ only.",
+                    ShowMessage("A new token must be at least 16 " +
+                        "characters: letters, digits, - and _ only. " +
+                        "Press Generate, or leave the box empty to " +
+                        "keep the current token.",
                         MessageBoxIcon.Warning);
                     return false;
                 }
@@ -534,13 +608,17 @@ namespace LabControlSetup
             }
             if (token.Length > 0) tokenHash = Sha256Hex(token);
             if (password.Length > 0) passwordEnc = EncryptPassword(password);
-            Directory.CreateDirectory(Dir);
+            // Lock the folder down BEFORE the config is written,
+            // so the file never exists with the readable default
+            // ACL, then set the file ACL explicitly as well.
+            ProtectFolder();
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("# Lab Control config - do not share this file");
             sb.AppendLine("port=8765");
             sb.AppendLine("tokenhash=" + tokenHash);
             sb.AppendLine("passwordenc=" + passwordEnc);
             File.WriteAllText(ConfigPath, sb.ToString(), Encoding.UTF8);
+            ProtectFile(ConfigPath);
         }
 
         private static string Sha256Hex(string text)
@@ -935,6 +1013,7 @@ namespace LabControlSetup
                     "Enable .NET Framework 4.x in Windows Features.");
 
             Directory.CreateDirectory(Dir);
+            ProtectFolder();
             SetProgress(5);
             Log("Preparing...");
             RemoveOldService("LabUnlock");
@@ -1037,9 +1116,7 @@ namespace LabControlSetup
             SetProgress(70);
 
             StoreSelfCopy();
-            Run("icacls.exe", "\"" + Dir +
-                "\" /inheritance:r /grant \"SYSTEM:(OI)(CI)F\" " +
-                "\"Administrators:(OI)(CI)F\"", false);
+            ProtectFolder();
 
             // (Re)create the service: auto start, crash recovery.
             if (ServiceState().Length > 0)
@@ -1088,6 +1165,9 @@ namespace LabControlSetup
                     "and run setup again.");
             }
             Thread.Sleep(1000);
+            // Final pass over the whole tree: agent.log and
+            // anything else created while starting are covered.
+            ProtectFolder();
             Log(PortListening()
                 ? "Service is RUNNING and port 8765 is listening. " +
                   "This PC is ready."
@@ -1193,6 +1273,7 @@ namespace LabControlSetup
             }
             WriteConfig(token, password);
             StoreSelfCopy();
+            ProtectFolder();
             Log("Saved. Restarting the service...");
             SetProgress(50);
             Run("sc.exe", "stop LabControl", false);

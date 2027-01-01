@@ -91,7 +91,9 @@ import java.util.TreeSet;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
+import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.PBEKeySpec;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import java.util.HashMap;
@@ -122,7 +124,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "5.39";
+    static final String BUNDLED_AGENT_VERSION = "5.40";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -790,10 +792,20 @@ public class MainActivity extends Activity {
     }
 
     // ---------- app lock (PIN) ----------
+    // The PIN hash is PBKDF2 (pin_hash_v2), not a single SHA-256 round:
+    // a 4-6 digit PIN falls to an offline guess in seconds against a
+    // fast hash if the preferences are ever extracted. Backups are off
+    // (allowBackup=false), and the slow hash covers the rest. Hashes
+    // saved by older versions (pin_hash) still verify and are upgraded
+    // to pin_hash_v2 on the first successful entry, so no PIN breaks.
+    static final int PIN_PBKDF2_ITERATIONS = 100000;
+
     boolean pinSet() {
-        return prefs != null && prefs.getString("pin_hash", null) != null;
+        return prefs != null && (prefs.getString("pin_hash_v2", null) != null
+                || prefs.getString("pin_hash", null) != null);
     }
 
+    // Legacy single-round hash, kept only to verify old PINs once.
     String hashPin(String pin, byte[] salt) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -805,25 +817,68 @@ public class MainActivity extends Activity {
         }
     }
 
+    byte[] hashPinV2(String pin, byte[] salt) throws Exception {
+        PBEKeySpec spec = new PBEKeySpec(pin.toCharArray(), salt,
+                PIN_PBKDF2_ITERATIONS, 256);
+        try {
+            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                    .generateSecret(spec).getEncoded();
+        } finally {
+            spec.clearPassword();
+        }
+    }
+
     void setPin(String pin) {
         // FLAG_SECURE applied after saving below
         byte[] salt = new byte[16];
         new SecureRandom().nextBytes(salt);
         String saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP);
-        prefs.edit().putString("pin_salt", saltB64).putString("pin_hash", hashPin(pin, salt)).apply();
+        try {
+            prefs.edit().putString("pin_salt", saltB64)
+                    .putString("pin_hash_v2", Base64.encodeToString(
+                            hashPinV2(pin, salt), Base64.NO_WRAP))
+                    .remove("pin_hash").apply();
+        } catch (Exception e) {
+            // Never leave the user without the PIN they just set.
+            prefs.edit().putString("pin_salt", saltB64)
+                    .putString("pin_hash", hashPin(pin, salt))
+                    .remove("pin_hash_v2").apply();
+        }
         applySecureFlag();
     }
 
     boolean checkPin(String pin) {
         String saltB64 = prefs.getString("pin_salt", null);
-        String hashB64 = prefs.getString("pin_hash", null);
-        if (saltB64 == null || hashB64 == null) return false;
+        if (saltB64 == null) return false;
         byte[] salt = Base64.decode(saltB64, Base64.NO_WRAP);
-        return hashPin(pin, salt).equals(hashB64);
+        String hashV2 = prefs.getString("pin_hash_v2", null);
+        if (hashV2 != null) {
+            try {
+                return MessageDigest.isEqual(hashPinV2(pin, salt),
+                        Base64.decode(hashV2, Base64.NO_WRAP));
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        String hashB64 = prefs.getString("pin_hash", null);
+        if (hashB64 == null) return false;
+        boolean ok = MessageDigest.isEqual(
+                hashPin(pin, salt).getBytes(Charset.forName("UTF-8")),
+                hashB64.getBytes(Charset.forName("UTF-8")));
+        if (ok) {
+            // Upgrade the stored hash in place; same salt, same PIN.
+            try {
+                prefs.edit().putString("pin_hash_v2", Base64.encodeToString(
+                        hashPinV2(pin, salt), Base64.NO_WRAP))
+                        .remove("pin_hash").apply();
+            } catch (Exception ignored) {}
+        }
+        return ok;
     }
 
     void clearPin() {
-        prefs.edit().remove("pin_salt").remove("pin_hash").apply();
+        prefs.edit().remove("pin_salt").remove("pin_hash")
+                .remove("pin_hash_v2").apply();
         applySecureFlag();
     }
 
@@ -1243,20 +1298,47 @@ public class MainActivity extends Activity {
         });
     }
 
+    // A file name can come from the PC (file download), so it is never
+    // trusted as a path: sanitizeFileName strips any directory part,
+    // and on the legacy file path the canonical target must sit
+    // directly inside Downloads. Nothing is written outside Downloads.
+    java.io.File downloadsFile(String name) throws Exception {
+        java.io.File dir = android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_DOWNLOADS);
+        if (!dir.exists()) dir.mkdirs();
+        java.io.File f = new java.io.File(dir, sanitizeFileName(name));
+        String dirPath = dir.getCanonicalPath();
+        if (!f.getCanonicalPath().startsWith(dirPath + java.io.File.separator))
+            throw new Exception(t("Downloads ফোল্ডারে রাখা যায়নি",
+                    "Could not save to Downloads"));
+        return f;
+    }
+
     void saveToDownloads(String name, byte[] data) throws Exception {
+        name = sanitizeFileName(name);
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             android.content.ContentValues v = new android.content.ContentValues();
             v.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name);
             v.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
             android.net.Uri uri = getContentResolver().insert(
                     android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-            java.io.OutputStream out = getContentResolver().openOutputStream(uri);
-            out.write(data);
-            out.close();
+            if (uri == null) throw new Exception(
+                    t("Downloads ফোল্ডারে রাখা যায়নি", "Could not save to Downloads"));
+            try {
+                java.io.OutputStream out = getContentResolver().openOutputStream(uri);
+                if (out == null) throw new Exception(
+                        t("Downloads ফোল্ডারে রাখা যায়নি", "Could not save to Downloads"));
+                out.write(data);
+                out.close();
+            } catch (Exception e) {
+                // Do not leave an empty row behind in Downloads.
+                try { getContentResolver().delete(uri, null, null); }
+                catch (Exception ignored) {}
+                throw e;
+            }
         } else {
-            java.io.File dir = android.os.Environment.getExternalStoragePublicDirectory(
-                    android.os.Environment.DIRECTORY_DOWNLOADS);
-            java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(dir, name));
+            java.io.FileOutputStream out =
+                    new java.io.FileOutputStream(downloadsFile(name));
             out.write(data);
             out.close();
         }
@@ -2944,7 +3026,8 @@ public class MainActivity extends Activity {
                     }
                     long total = conn.getContentLength();
                     InputStream in = conn.getInputStream();
-                    OutputStream out = openDownloadsStream(rf.name);
+                    String saveName = sanitizeFileName(rf.name);
+                    OutputStream out = openDownloadsStream(saveName);
                     byte[] buf = new byte[65536];
                     long done = 0;
                     int n;
@@ -2965,7 +3048,7 @@ public class MainActivity extends Activity {
                     out.close();
                     in.close();
                     ok = true;
-                    msg = t("ডাউনলোড হয়েছে: Downloads/", "Downloaded: Downloads/") + rf.name;
+                    msg = t("ডাউনলোড হয়েছে: Downloads/", "Downloaded: Downloads/") + saveName;
                 } catch (Exception e) {
                     String m = e.getMessage();
                     msg = m == null || m.isEmpty() || m.length() > 120
@@ -2989,6 +3072,8 @@ public class MainActivity extends Activity {
     }
 
     OutputStream openDownloadsStream(String name) throws Exception {
+        // The name comes from the PC: clean it before it touches any path.
+        name = sanitizeFileName(name);
         String mime = "application/octet-stream";
         int dot = name.lastIndexOf('.');
         if (dot > 0) {
@@ -3005,11 +3090,18 @@ public class MainActivity extends Activity {
                     android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
             if (uri == null) throw new Exception(
                     t("Downloads ফোল্ডারে রাখা যায়নি", "Could not save to Downloads"));
-            return getContentResolver().openOutputStream(uri);
+            try {
+                OutputStream out = getContentResolver().openOutputStream(uri);
+                if (out == null) throw new Exception(
+                        t("Downloads ফোল্ডারে রাখা যায়নি", "Could not save to Downloads"));
+                return out;
+            } catch (Exception e) {
+                try { getContentResolver().delete(uri, null, null); }
+                catch (Exception ignored) {}
+                throw e;
+            }
         }
-        java.io.File dir = android.os.Environment.getExternalStoragePublicDirectory(
-                android.os.Environment.DIRECTORY_DOWNLOADS);
-        return new java.io.FileOutputStream(new java.io.File(dir, name));
+        return new java.io.FileOutputStream(downloadsFile(name));
     }
 
     void pickFileFor(Pc pc, Runnable onDone) {

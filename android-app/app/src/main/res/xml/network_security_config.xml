@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The phone talks plain HTTP to the PC agent on the local Wi-Fi
+  (http://<pc-ip>:8765). The PC address is whatever local IP the lab
+  router gave it, and Android's network security config cannot express
+  an IP range: a <domain> entry matches one exact hostname or IP
+  literal, with no CIDR or wildcard form. Covering even 192.168.0.0/16
+  would need 65536 entries and still miss 10.0.0.0/8 and 172.16.0.0/12
+  labs, so cleartext stays permitted in the base config for the LAN
+  agent traffic. Everything off the LAN (GitHub update checks and the
+  setup file download) is HTTPS in code and is pinned to HTTPS here so
+  a cleartext request to those hosts can never slip through.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true"/>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">github.io</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+    </domain-config>
+</network-security-config>

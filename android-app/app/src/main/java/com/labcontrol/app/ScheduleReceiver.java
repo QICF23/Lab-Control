@@ -150,13 +150,21 @@ public class ScheduleReceiver extends BroadcastReceiver {
         for (PcInfo p : pcs) wake(ctx, p);
         long deadline = System.currentTimeMillis() + 180000;
         List<PcInfo> pending = new ArrayList<PcInfo>(pcs);
+        // PCs whose first unlock attempt failed get exactly one retry on
+        // a later pass (the PC may still have been reaching the sign-in
+        // screen). Only the final result goes to history, once per PC.
+        List<PcInfo> unlockRetried = new ArrayList<PcInfo>();
         while (!pending.isEmpty() && System.currentTimeMillis() < deadline) {
             List<PcInfo> done = new ArrayList<PcInfo>();
             for (PcInfo p : pending) {
                 if (post(p.ip, "/status", token, 3000)) {
                     boolean ok = post(p.ip, "/unlock", token, 30000);
-                    logHistory(prefs, p.name, I18n.t(ctx, "সময়সূচি: চালু ও আনলক", "Schedule: turn on & unlock"), ok);
-                    done.add(p);
+                    if (ok || unlockRetried.contains(p)) {
+                        logHistory(prefs, p.name, I18n.t(ctx, "সময়সূচি: চালু ও আনলক", "Schedule: turn on & unlock"), ok);
+                        done.add(p);
+                    } else {
+                        unlockRetried.add(p);
+                    }
                 }
             }
             pending.removeAll(done);

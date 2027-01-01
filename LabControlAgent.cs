@@ -115,12 +115,19 @@ namespace LabControl
             sb.AppendLine("tokenhash=" + TokenHash);
             sb.AppendLine("passwordenc=" + PasswordEnc);
             File.WriteAllText(Path, sb.ToString(), Encoding.UTF8);
+            // The config holds the encrypted sign-in password; keep
+            // it readable by SYSTEM + Administrators only even when
+            // this save recreated the file.
+            string dir = System.IO.Path.GetDirectoryName(
+                System.IO.Path.GetFullPath(Path));
+            AclGuard.RepairIfProtected(dir);
         }
     }
 
     internal static class Log
     {
         private static readonly object Gate = new object();
+        private static int fallbackAclDone = 0;
         public static bool ToConsole = false;
 
         public static void Write(string message)
@@ -151,6 +158,12 @@ namespace LabControl
                         File.AppendAllText(
                             System.IO.Path.Combine(dir, "agent.log"),
                             line + Environment.NewLine, Encoding.UTF8);
+                        // A freshly created fallback folder would
+                        // inherit the readable ProgramData ACL; lock
+                        // it down once.
+                        if (Interlocked.Exchange(
+                                ref fallbackAclDone, 1) == 0)
+                            AclGuard.Repair(dir);
                     }
                     catch { }
                 }
@@ -171,6 +184,180 @@ namespace LabControl
                     EventLogEntryType.Error);
             }
             catch { }
+        }
+    }
+
+    // Folder ACL guard. C:\ProgramData\LabControl holds config.txt
+    // (token hash + DPAPI-encrypted sign-in password), the logs and
+    // the exes. DPAPI LocalMachine can be decrypted by ANY local
+    // process, so the real protection is this ACL: SYSTEM and
+    // Administrators only, inheritance removed, applied to the whole
+    // tree (/T) so files created before the ACL was fixed (older
+    // installs) are covered too. Well-known SIDs are used instead of
+    // account names so it also works on localised Windows:
+    // S-1-5-18 SYSTEM, S-1-5-32-544 Administrators,
+    // S-1-5-32-545 Users, S-1-1-0 Everyone, S-1-5-11 Authenticated
+    // Users. New files the agent creates afterwards inherit the
+    // restricted folder ACL.
+    internal static class AclGuard
+    {
+        public static string ProtectedDir()
+        {
+            return System.IO.Path.Combine(
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.CommonApplicationData),
+                "LabControl");
+        }
+
+        public static bool IsProtectedDir(string dir)
+        {
+            try
+            {
+                string a = System.IO.Path.GetFullPath(dir)
+                    .TrimEnd('\\');
+                string b = System.IO.Path.GetFullPath(ProtectedDir())
+                    .TrimEnd('\\');
+                return string.Equals(a, b,
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        public static void RepairIfProtected(string dir)
+        {
+            if (IsProtectedDir(dir)) Repair(dir);
+        }
+
+        // Returns true when icacls succeeded. Never throws and never
+        // blocks for long: a failed repair must not stop the agent
+        // from starting, but it is logged by the caller.
+        public static bool Repair(string dir)
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+                return false;
+            try
+            {
+                if (string.IsNullOrEmpty(dir) ||
+                    !Directory.Exists(dir)) return false;
+                // Never recurse over a drive root.
+                if (System.IO.Path.GetFullPath(dir)
+                        .TrimEnd('\\').Length <= 2) return false;
+                // Ownership first (best effort): a folder created by
+                // someone else would otherwise keep owner rights.
+                RunIcacls("\"" + dir + "\" /setowner " +
+                    "\"*S-1-5-32-544\" /T /C /Q");
+                return RunIcacls("\"" + dir + "\" /inheritance:r " +
+                    "/grant:r \"*S-1-5-18:(OI)(CI)F\" " +
+                    "\"*S-1-5-32-544:(OI)(CI)F\" " +
+                    "/remove:g \"*S-1-5-32-545\" \"*S-1-1-0\" " +
+                    "\"*S-1-5-11\" /T /C /Q");
+            }
+            catch { return false; }
+        }
+
+        private static bool RunIcacls(string args)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(
+                    "icacls.exe", args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                using (Process p = Process.Start(psi))
+                {
+                    p.StandardOutput.ReadToEnd();
+                    p.StandardError.ReadToEnd();
+                    if (!p.WaitForExit(15000))
+                    {
+                        try { p.Kill(); } catch { }
+                        return false;
+                    }
+                    return p.ExitCode == 0;
+                }
+            }
+            catch { return false; }
+        }
+    }
+
+    // Per-remote-IP token failure counter with exponential lockout:
+    // 5 failures lock that IP out for 60 s, doubling each time
+    // (60, 120, 240, capped at 300 s). A correct token resets the
+    // counter. Attempts during a lockout are refused without
+    // checking the token and do not extend the lock, so the phone
+    // (a different IP) is never affected by someone else guessing.
+    internal static class TokenGuard
+    {
+        internal const int Ok = 0;
+        internal const int Bad = 1;
+        internal const int Locked = 2;
+
+        private class Entry
+        {
+            public int Failures;
+            public int LockLevel;
+            public DateTime LockedUntilUtc = DateTime.MinValue;
+            public DateTime LastSeenUtc = DateTime.UtcNow;
+        }
+
+        private static readonly object Gate = new object();
+        private static readonly Dictionary<string, Entry> Entries =
+            new Dictionary<string, Entry>();
+
+        internal static int Check(string remote, string token,
+            string expectedHash, out int lockedSeconds)
+        {
+            lockedSeconds = 0;
+            string key = string.IsNullOrEmpty(remote) ? "?" : remote;
+            lock (Gate)
+            {
+                Entry e;
+                if (!Entries.TryGetValue(key, out e))
+                {
+                    if (Entries.Count > 1024) Purge();
+                    e = new Entry();
+                    Entries[key] = e;
+                }
+                e.LastSeenUtc = DateTime.UtcNow;
+                DateTime now = DateTime.UtcNow;
+                if (now < e.LockedUntilUtc)
+                {
+                    lockedSeconds = (int)Math.Ceiling(
+                        (e.LockedUntilUtc - now).TotalSeconds);
+                    return Locked;
+                }
+                if (Crypto.TokenMatches(token, expectedHash))
+                {
+                    e.Failures = 0;
+                    e.LockLevel = 0;
+                    e.LockedUntilUtc = DateTime.MinValue;
+                    return Ok;
+                }
+                e.Failures++;
+                if (e.Failures >= 5)
+                {
+                    int seconds = 60 << Math.Min(e.LockLevel, 2);
+                    if (seconds > 300) seconds = 300;
+                    e.LockLevel++;
+                    e.Failures = 0;
+                    e.LockedUntilUtc = now.AddSeconds(seconds);
+                    lockedSeconds = seconds;
+                    return Locked;
+                }
+                return Bad;
+            }
+        }
+
+        private static void Purge()
+        {
+            List<string> dead = new List<string>();
+            DateTime now = DateTime.UtcNow;
+            foreach (KeyValuePair<string, Entry> kv in Entries)
+                if (kv.Value.LockedUntilUtc <= now &&
+                    kv.Value.Failures == 0)
+                    dead.Add(kv.Key);
+            foreach (string k in dead) Entries.Remove(k);
         }
     }
 
@@ -238,7 +425,32 @@ namespace LabControl
 
         protected override void OnStart(string[] args)
         {
+            // Lock down the agent folder before anything is logged:
+            // installs from before 5.40 may have config.txt, logs
+            // and exes readable by ordinary users (the folder ACL
+            // was set without /T after the files were created).
+            // Running as SYSTEM, the agent can repair its own
+            // folder, so an app-sent update secures old PCs too,
+            // with no installer run needed.
+            bool aclOk = false;
+            try
+            {
+                string cfgDir = Path.GetDirectoryName(
+                    Path.GetFullPath(configPath));
+                aclOk = AclGuard.Repair(cfgDir);
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                if (!string.Equals(
+                        Path.GetFullPath(baseDir).TrimEnd('\\'),
+                        Path.GetFullPath(cfgDir).TrimEnd('\\'),
+                        StringComparison.OrdinalIgnoreCase))
+                    aclOk = AclGuard.Repair(baseDir) && aclOk;
+            }
+            catch { }
             Log.Write("Service starting. Config: " + configPath);
+            Log.Write(aclOk
+                ? "Folder ACL checked: SYSTEM + Administrators only."
+                : "WARNING: folder ACL repair did not fully " +
+                  "succeed; config may be readable by other users.");
             try
             {
                 if (!File.Exists(configPath))
@@ -254,6 +466,14 @@ namespace LabControl
                 server = new AgentServer(cfg);
                 server.Start();
                 Log.Write("Service started, listening on port " + cfg.Port);
+                Config startedCfg = cfg;
+                Thread afterStart = new Thread(new ThreadStart(
+                    delegate
+                    {
+                        AgentServer.AfterServiceStart(startedCfg);
+                    }));
+                afterStart.IsBackground = true;
+                afterStart.Start();
             }
             catch (Exception ex)
             {
@@ -275,13 +495,19 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.39";
+        internal const string AgentVersion = "5.40";
 
         private readonly Config cfg;
         private TcpListener listener;
         private Thread thread;
         private volatile bool running;
         private static readonly object UnlockGate = new object();
+        // At most 16 connections at once; extra ones are closed
+        // immediately instead of each holding a thread forever
+        // (slow-loris). The phone needs only a few at a time.
+        private static readonly SemaphoreSlim ConnectionSlots =
+            new SemaphoreSlim(16, 16);
+        private static int rejectedConnections = 0;
 
         public AgentServer(Config cfg) { this.cfg = cfg; }
 
@@ -302,6 +528,7 @@ namespace LabControl
                 throw;
             }
             Log.Write("Port " + cfg.Port + " is open.");
+            WriteVersionFile();
             running = true;
             thread = new Thread(AcceptLoop);
             thread.IsBackground = true;
@@ -324,9 +551,27 @@ namespace LabControl
                 TcpClient client;
                 try { client = listener.AcceptTcpClient(); }
                 catch { if (!running) break; continue; }
-                Thread t = new Thread(HandleClient);
-                t.IsBackground = true;
-                t.Start(client);
+                if (!ConnectionSlots.Wait(0))
+                {
+                    int n = Interlocked.Increment(
+                        ref rejectedConnections);
+                    if (n == 1 || n % 100 == 0)
+                        Log.Write("Connection limit reached; " +
+                            "refused connection #" + n + ".");
+                    try { client.Close(); } catch { }
+                    continue;
+                }
+                try
+                {
+                    Thread t = new Thread(HandleClient);
+                    t.IsBackground = true;
+                    t.Start(client);
+                }
+                catch
+                {
+                    ConnectionSlots.Release();
+                    try { client.Close(); } catch { }
+                }
             }
         }
 
@@ -341,6 +586,12 @@ namespace LabControl
             TcpClient client = (TcpClient)state;
             unreadBodyBytes = 0;
             string remote = "?";
+            // Absolute deadline for the header + small-body phase:
+            // a client dripping one byte every few seconds cannot
+            // hold this connection (and its slot) past 15 s. Large
+            // authenticated file transfers get their own, size-
+            // based deadline later.
+            DateTime deadline = DateTime.UtcNow.AddSeconds(15);
             try
             {
                 remote = ((IPEndPoint)client.Client.RemoteEndPoint).Address.ToString();
@@ -352,7 +603,8 @@ namespace LabControl
                     Dictionary<string, string> headers;
                     byte[] leftover;
                     long contentLength;
-                    if (!ReadHeaders(stream, out method, out path, out query,
+                    if (!ReadHeaders(stream, deadline, out method,
+                            out path, out query,
                             out headers, out leftover, out contentLength))
                     {
                         Send(stream, 400, "text/plain; charset=utf-8", "Bad request");
@@ -392,7 +644,8 @@ namespace LabControl
                         if (contentLength < 0) contentLength = 0;
                         if (IsChunked(headers))
                         {
-                            body = ReadChunkedBody(stream, leftover, 65536);
+                            body = ReadChunkedBody(stream, leftover,
+                                65536, deadline);
                             if (body == null)
                             {
                                 Send(stream, 400, "text/plain; charset=utf-8", "Bad request");
@@ -408,7 +661,8 @@ namespace LabControl
                                 Send(stream, 400, "text/plain; charset=utf-8", "Bad request");
                                 return;
                             }
-                            body = ReadBody(stream, leftover, (int)contentLength);
+                            body = ReadBody(stream, leftover,
+                                (int)contentLength, deadline);
                         }
                     }
 
@@ -429,13 +683,8 @@ namespace LabControl
                     if (method == "POST" && IsActionPath(path))
                     {
                         string token = ExtractToken(body);
-                        if (!Crypto.TokenMatches(token, cfg.TokenHash))
-                        {
-                            Log.Write("Rejected " + path + " from " + remote + " (wrong token)");
-                            Thread.Sleep(1000); // slow down guessing
-                            SendJson(stream, 401, false, "টোকেন ভুল। মোবাইলে সঠিক টোকেন দিন।");
+                        if (!CheckToken(stream, remote, token, path))
                             return;
-                        }
 
                         if (path == "/status")
                         {
@@ -524,7 +773,8 @@ namespace LabControl
                         client.ReceiveTimeout = 5000;
                         NetworkStream ns = client.GetStream();
                         byte[] drain = new byte[65536];
-                        DateTime until = DateTime.UtcNow.AddSeconds(120);
+                        DateTime until = DateTime.UtcNow.AddSeconds(
+                            unreadBodyBytes > 1048576 ? 120 : 15);
                         long limit = unreadBodyBytes > 0
                             ? unreadBodyBytes : MaxFileBytes + 1048576;
                         long drained = 0;
@@ -542,7 +792,47 @@ namespace LabControl
                 }
                 catch { }
                 try { client.Close(); } catch { }
+                ConnectionSlots.Release();
             }
+        }
+
+        // Shared token check with per-IP lockout (TokenGuard).
+        // Sends the 401 itself; true means the token was correct.
+        private bool CheckToken(NetworkStream stream, string remote,
+            string token, string path)
+        {
+            int lockedSeconds;
+            int result = TokenGuard.Check(remote, token,
+                cfg.TokenHash, out lockedSeconds);
+            if (result == TokenGuard.Ok) return true;
+            if (result == TokenGuard.Locked)
+            {
+                Log.Write("Rejected " + path + " from " + remote +
+                    " (token lockout, " + lockedSeconds + " s left)");
+                Thread.Sleep(1000);
+                SendJson(stream, 401, false,
+                    "অনেকবার ভুল টোকেন দেওয়া হয়েছে। " +
+                    lockedSeconds +
+                    " সেকেন্ড পরে আবার চেষ্টা করুন।");
+                return false;
+            }
+            Log.Write("Rejected " + path + " from " + remote +
+                " (wrong token)");
+            Thread.Sleep(1000); // slow down guessing
+            SendJson(stream, 401, false,
+                "টোকেন ভুল। মোবাইলে সঠিক টোকেন দিন।");
+            return false;
+        }
+
+        // Remaining milliseconds until a deadline, for read
+        // timeouts; <= 0 means the deadline has passed.
+        internal static int RemainingMs(DateTime deadlineUtc)
+        {
+            double ms = (deadlineUtc - DateTime.UtcNow)
+                .TotalMilliseconds;
+            if (ms <= 0) return 0;
+            if (ms > 120000) return 120000;
+            return (int)ms;
         }
 
         internal static string ExtractToken(string body)
@@ -612,6 +902,7 @@ namespace LabControl
         }
 
         private static bool ReadHeaders(NetworkStream stream,
+            DateTime deadlineUtc,
             out string method, out string path, out string query,
             out Dictionary<string, string> headers, out byte[] leftover,
             out long contentLength)
@@ -624,6 +915,9 @@ namespace LabControl
             int headerEnd = -1;
             while (headerEnd < 0)
             {
+                int remain = RemainingMs(deadlineUtc);
+                if (remain <= 0) return false;
+                stream.ReadTimeout = remain;
                 int n = stream.Read(buf, 0, buf.Length);
                 if (n <= 0) return false;
                 ms.Write(buf, 0, n);
@@ -670,7 +964,7 @@ namespace LabControl
         }
 
         private static string ReadBody(NetworkStream stream, byte[] leftover,
-            int contentLength)
+            int contentLength, DateTime deadlineUtc)
         {
             MemoryStream bodyMs = new MemoryStream();
             if (leftover.Length > 0)
@@ -678,6 +972,9 @@ namespace LabControl
             byte[] buf = new byte[4096];
             while (bodyMs.Length < contentLength)
             {
+                int remain = RemainingMs(deadlineUtc);
+                if (remain <= 0) break;
+                stream.ReadTimeout = remain;
                 int n = stream.Read(buf, 0, Math.Min(buf.Length,
                     contentLength - (int)bodyMs.Length));
                 if (n <= 0) break;
@@ -695,15 +992,34 @@ namespace LabControl
 
         // Buffered reader over the leftover bytes + socket, for chunked
         // transfer decoding (line-based chunk sizes, then raw bytes).
+        // One chunk may be at most 1 MB; anything larger is
+        // refused before a byte of it is read.
+        internal const long MaxChunkBytes = 1048576;
+
+        // Overflow-safe chunk size check: comparing
+        // current + size > max wraps negative for a chunk size
+        // near long.MaxValue and lets the check pass, so compare
+        // size against the room left instead.
+        internal static bool ChunkSizeAllowed(long size,
+            long current, long max)
+        {
+            if (size < 0 || size > MaxChunkBytes) return false;
+            if (current < 0 || current > max) return false;
+            return size <= max - current;
+        }
+
         private class ChunkReader
         {
             private readonly NetworkStream stream;
             private readonly byte[] first;
+            private readonly DateTime deadlineUtc;
             private int pos;
-            public ChunkReader(NetworkStream stream, byte[] leftover)
+            public ChunkReader(NetworkStream stream, byte[] leftover,
+                DateTime deadlineUtc)
             {
                 this.stream = stream;
                 this.first = leftover ?? new byte[0];
+                this.deadlineUtc = deadlineUtc;
             }
             public int Read(byte[] buf, int offset, int count)
             {
@@ -714,6 +1030,12 @@ namespace LabControl
                     pos += n;
                     return n;
                 }
+                int remain = RemainingMs(deadlineUtc);
+                if (remain <= 0)
+                    throw new IOException("read deadline passed");
+                // Per-read timeout stays bounded (120 s max) even
+                // when the overall transfer deadline is far away.
+                stream.ReadTimeout = remain;
                 return stream.Read(buf, offset, count);
             }
             public string ReadLine()
@@ -745,9 +1067,10 @@ namespace LabControl
 
         // Returns the decoded body, or null if it is malformed/too large.
         private static string ReadChunkedBody(NetworkStream stream,
-            byte[] leftover, int maxBytes)
+            byte[] leftover, int maxBytes, DateTime deadlineUtc)
         {
-            ChunkReader reader = new ChunkReader(stream, leftover);
+            ChunkReader reader = new ChunkReader(stream, leftover,
+                deadlineUtc);
             MemoryStream ms = new MemoryStream();
             byte[] buf = new byte[8192];
             while (true)
@@ -768,7 +1091,8 @@ namespace LabControl
                     while (!string.IsNullOrEmpty(trailer));
                     break;
                 }
-                if (ms.Length + size > maxBytes) return null;
+                if (!ChunkSizeAllowed(size, ms.Length, maxBytes))
+                    return null;
                 long remaining = size;
                 while (remaining > 0)
                 {
@@ -790,12 +1114,55 @@ namespace LabControl
         internal const long MaxFileBytes = 200L * 1024 * 1024; // 200 MB
         internal const int MaxListEntries = 1000;
 
-        // The Downloads folder of the user signed in at the console.
-        // The service runs as LocalSystem, so its own profile is not
-        // the user's: resolve the console session user, honour a
-        // redirected Downloads known folder, else use the profile.
-        // With nobody signed in, fall back to the most recently used
-        // user profile, then the Public Downloads folder.
+        // The profile folder of the user signed in at the
+        // console, or null when nobody is signed in. The service
+        // runs as LocalSystem, so its own profile is not the
+        // user's: resolve the console session user instead.
+        internal static string ConsoleUserProfile()
+        {
+            try
+            {
+                uint session = Native.WTSGetActiveConsoleSessionId();
+                IntPtr token;
+                if (session == 0xFFFFFFFF ||
+                    !Native.WTSQueryUserToken(session, out token))
+                    return null;
+                try
+                {
+                    string sid = new WindowsIdentity(token).User.Value;
+                    using (RegistryKey profile = Registry.LocalMachine
+                        .OpenSubKey(
+                            @"SOFTWARE\Microsoft\Windows NT\" +
+                            @"CurrentVersion\ProfileList\" + sid))
+                    {
+                        if (profile != null)
+                        {
+                            string image = profile.GetValue(
+                                "ProfileImagePath") as string;
+                            if (!string.IsNullOrEmpty(image))
+                                return Environment
+                                    .ExpandEnvironmentVariables(image);
+                        }
+                    }
+                }
+                finally { Native.CloseHandle(token); }
+            }
+            catch { }
+            return null;
+        }
+
+        private static string PublicDownloadsFolder()
+        {
+            string pub = Environment.GetEnvironmentVariable("PUBLIC");
+            if (string.IsNullOrEmpty(pub)) pub = @"C:\Users\Public";
+            return Path.Combine(pub, "Downloads");
+        }
+
+        // The Downloads folder of the user signed in at the
+        // console, honouring a redirected Downloads known folder.
+        // With nobody signed in the file goes to the Public
+        // Downloads folder - never into whichever student profile
+        // was used most recently.
         internal static string DownloadsFolder()
         {
             try
@@ -808,20 +1175,7 @@ namespace LabControl
                     try
                     {
                         string sid = new WindowsIdentity(token).User.Value;
-                        string profilePath = null;
-                        using (RegistryKey profile = Registry.LocalMachine.OpenSubKey(
-                            @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\" +
-                            @"ProfileList\" + sid))
-                        {
-                            if (profile != null)
-                            {
-                                string image = profile.GetValue(
-                                    "ProfileImagePath") as string;
-                                if (!string.IsNullOrEmpty(image))
-                                    profilePath = Environment
-                                        .ExpandEnvironmentVariables(image);
-                            }
-                        }
+                        string profilePath = ConsoleUserProfile();
                         using (RegistryKey shell = Registry.Users.OpenSubKey(
                             sid + @"\Software\Microsoft\Windows\" +
                             @"CurrentVersion\Explorer\User Shell Folders"))
@@ -857,34 +1211,108 @@ namespace LabControl
                 }
             }
             catch { }
+            return PublicDownloadsFolder();
+        }
+
+        // ---------- file-share deny list ----------
+        // Even with the token, the file browser must never serve
+        // the agent's own folder (config, logs, exes), the Windows
+        // folder, or another user's profile. The console user's
+        // own profile and Public stay browsable, so sending a file
+        // to Downloads and fetching class files still work.
+        private static readonly object DenyGate = new object();
+        private static string cachedConsoleProfile = null;
+        private static DateTime cachedConsoleProfileAt =
+            DateTime.MinValue;
+
+        private static string CachedConsoleProfile()
+        {
+            lock (DenyGate)
+            {
+                if ((DateTime.UtcNow - cachedConsoleProfileAt)
+                        .TotalSeconds < 10)
+                    return cachedConsoleProfile;
+                cachedConsoleProfile = ConsoleUserProfile();
+                cachedConsoleProfileAt = DateTime.UtcNow;
+                return cachedConsoleProfile;
+            }
+        }
+
+        private static string CanonicalPath(string path)
+        {
             try
             {
-                string drive = Environment.GetEnvironmentVariable("SystemDrive");
-                if (string.IsNullOrEmpty(drive)) drive = "C:";
-                string users = drive + @"\Users";
-                string best = null;
-                DateTime bestTime = DateTime.MinValue;
-                foreach (string dir in Directory.GetDirectories(users))
-                {
-                    string name = Path.GetFileName(dir);
-                    if (name.Equals("Public", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals("Default", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals("Default User", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals("All Users", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    try
-                    {
-                        DateTime t = Directory.GetLastWriteTimeUtc(dir);
-                        if (t > bestTime) { bestTime = t; best = dir; }
-                    }
-                    catch { }
-                }
-                if (best != null) return Path.Combine(best, "Downloads");
+                string full = Path.GetFullPath(path);
+                // Resolve junctions/symlinks/subst drives for paths
+                // that exist, so a link inside an allowed folder
+                // cannot smuggle the browser into a denied one.
+                string resolved = Native.ResolveFinalPath(full);
+                if (!string.IsNullOrEmpty(resolved)) full = resolved;
+                if (full.Length > 3)
+                    full = full.TrimEnd('\\');
+                return full;
             }
-            catch { }
+            catch { return path ?? ""; }
+        }
+
+        private static bool IsUnder(string path, string root)
+        {
+            if (string.IsNullOrEmpty(root)) return false;
+            string r = CanonicalPath(root);
+            return string.Equals(path, r,
+                       StringComparison.OrdinalIgnoreCase) ||
+                   path.StartsWith(r + "\\",
+                       StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool IsDeniedPath(string full)
+        {
+            if (string.IsNullOrEmpty(full)) return false;
+            string path = CanonicalPath(full);
+            // The agent's own folder(s).
+            if (IsUnder(path, AppDomain.CurrentDomain.BaseDirectory))
+                return true;
+            if (IsUnder(path, AclGuard.ProtectedDir())) return true;
+            // The Windows folder.
+            string windows = Environment.GetFolderPath(
+                Environment.SpecialFolder.Windows);
+            if (string.IsNullOrEmpty(windows))
+                windows = Environment.GetEnvironmentVariable(
+                    "SystemRoot");
+            if (string.IsNullOrEmpty(windows)) windows = @"C:\Windows";
+            if (IsUnder(path, windows)) return true;
+            // The console user's own profile is fine.
+            string own = CachedConsoleProfile();
+            if (own != null && IsUnder(path, own)) return false;
+            // Other users' profiles: anything under the Users root
+            // except Public (and the Users root itself, whose
+            // listing is filtered entry by entry).
             string pub = Environment.GetEnvironmentVariable("PUBLIC");
-            if (string.IsNullOrEmpty(pub)) pub = @"C:\Users\Public";
-            return Path.Combine(pub, "Downloads");
+            string usersRoot = null;
+            if (!string.IsNullOrEmpty(pub))
+                usersRoot = Path.GetDirectoryName(
+                    CanonicalPath(pub));
+            if (string.IsNullOrEmpty(usersRoot))
+            {
+                string drive = Environment.GetEnvironmentVariable(
+                    "SystemDrive");
+                if (string.IsNullOrEmpty(drive)) drive = "C:";
+                usersRoot = drive + @"\Users";
+            }
+            if (IsUnder(path, usersRoot) &&
+                !string.Equals(path, CanonicalPath(usersRoot),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                string rest = path.Substring(
+                    CanonicalPath(usersRoot).Length + 1);
+                int slash = rest.IndexOf('\\');
+                string profileName = slash >= 0
+                    ? rest.Substring(0, slash) : rest;
+                if (!profileName.Equals("Public",
+                        StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
 
         // Validates an absolute browse path from the phone: "" means
@@ -1225,6 +1653,8 @@ namespace LabControl
                 try { File.Delete(tmp); } catch { }
                 throw;
             }
+            AclGuard.RepairIfProtected(
+                Path.GetDirectoryName(stored));
             Log.Write("Stored installer updated to " + got + ".");
             return true;
         }
@@ -1256,15 +1686,8 @@ namespace LabControl
             string token;
             if (!headers.TryGetValue("x-labcontrol-token", out token))
                 token = "";
-            if (!Crypto.TokenMatches(token, cfg.TokenHash))
-            {
-                Log.Write("Rejected /agent/update from " + remote +
-                    " (wrong token)");
-                Thread.Sleep(1000);
-                SendJson(stream, 401, false,
-                    "টোকেন ভুল। মোবাইলে সঠিক টোকেন দিন।");
+            if (!CheckToken(stream, remote, token, "/agent/update"))
                 return;
-            }
             string signature, claimedVersion;
             if (!headers.TryGetValue("x-labcontrol-signature",
                     out signature)) signature = "";
@@ -1299,7 +1722,8 @@ namespace LabControl
                         : Math.Max(0, contentLength - leftover.Length);
                 }
                 byte[] data = ReadRawBody(stream, leftover,
-                    contentLength, chunked, MaxUpdateBytes);
+                    contentLength, chunked, MaxUpdateBytes,
+                    DateTime.UtcNow.AddSeconds(180));
                 unreadBodyBytes = 0;
                 if (data == null || data.Length == 0)
                 {
@@ -1340,11 +1764,14 @@ namespace LabControl
                     sourceVersion + " received from " + remote +
                     ", signature OK. Compiling...");
                 string detail;
-                if (!PrepareUpdate(source, out detail))
+                bool conflict;
+                if (!PrepareUpdate(source, out detail, out conflict))
                 {
                     Log.Write("Agent update failed: " + detail);
-                    SendJson(stream, 500, false,
-                        "আপডেট বসানো যায়নি। আগের সংস্করণই চলছে।");
+                    SendJson(stream, conflict ? 409 : 500, false,
+                        conflict
+                            ? "আপডেট ইতিমধ্যে চলছে। কিছুক্ষণ অপেক্ষা করুন।"
+                            : "আপডেট বসানো যায়নি। আগের সংস্করণই চলছে।");
                     return;
                 }
                 Log.Write("Agent update prepared; service will restart " +
@@ -1366,13 +1793,15 @@ namespace LabControl
         }
 
         private byte[] ReadRawBody(NetworkStream stream, byte[] leftover,
-            long contentLength, bool chunked, long maxBytes)
+            long contentLength, bool chunked, long maxBytes,
+            DateTime deadlineUtc)
         {
             MemoryStream ms = new MemoryStream();
             byte[] buf = new byte[65536];
             if (chunked)
             {
-                ChunkReader reader = new ChunkReader(stream, leftover);
+                ChunkReader reader = new ChunkReader(stream, leftover,
+                    deadlineUtc);
                 while (true)
                 {
                     string line = reader.ReadLine();
@@ -1390,7 +1819,8 @@ namespace LabControl
                         while (!string.IsNullOrEmpty(trailer));
                         break;
                     }
-                    if (ms.Length + size > maxBytes) return null;
+                    if (!ChunkSizeAllowed(size, ms.Length, maxBytes))
+                        return null;
                     long remaining = size;
                     while (remaining > 0)
                     {
@@ -1410,6 +1840,9 @@ namespace LabControl
             }
             while (ms.Length < contentLength)
             {
+                int remain = RemainingMs(deadlineUtc);
+                if (remain <= 0) return null;
+                stream.ReadTimeout = remain;
                 int n = stream.Read(buf, 0, (int)Math.Min(
                     buf.Length, contentLength - ms.Length));
                 if (n <= 0) break;
@@ -1423,12 +1856,52 @@ namespace LabControl
         // that swaps the exe and restarts the service with rollback.
         // Returns false (old agent untouched) on any failure before
         // the handover.
-        private bool PrepareUpdate(string source, out string detail)
+        // True while an update lock file is younger than
+        // 10 minutes. A lock timestamped far in the future
+        // (clock change) counts as stale, not as a fresh lock.
+        internal static bool IsLockFresh(DateTime lockUtc,
+            DateTime nowUtc)
+        {
+            double age = (nowUtc - lockUtc).TotalMinutes;
+            return age < 10 && age > -10;
+        }
+
+        private bool PrepareUpdate(string source, out string detail,
+            out bool conflict)
         {
             detail = "";
+            conflict = false;
             string dir = AppDomain.CurrentDomain.BaseDirectory;
             string srcPath = Path.Combine(dir, "LabControlAgent.update.cs");
             string newExe = Path.Combine(dir, "LabControlAgent.new.exe");
+            string lockPath = Path.Combine(dir, "update.lock");
+            // The detached swap script runs for a minute or more
+            // after this request answers; the lock file stops a
+            // second update (app retry, second phone) from
+            // overwriting the files mid-swap. The script deletes
+            // the lock on every exit path; a lock older than
+            // 10 minutes is treated as abandoned.
+            try
+            {
+                if (File.Exists(lockPath) && IsLockFresh(
+                        File.GetLastWriteTimeUtc(lockPath),
+                        DateTime.UtcNow))
+                {
+                    conflict = true;
+                    detail = "another update is already in progress";
+                    return false;
+                }
+                File.WriteAllText(lockPath,
+                    DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss") +
+                    " UTC, " + AgentVersion + " -> " +
+                    SourceAgentVersion(source) + Environment.NewLine);
+            }
+            catch (Exception ex)
+            {
+                detail = "could not create update lock: " + ex.Message;
+                return false;
+            }
+            bool handedOver = false;
             try
             {
                 File.WriteAllText(srcPath, source, new UTF8Encoding(false));
@@ -1473,7 +1946,9 @@ namespace LabControl
                 }
                 catch { }
                 string scriptPath = Path.Combine(dir, "apply-update.cmd");
-                File.WriteAllText(scriptPath, UpdateScript(dir, cfg.Port),
+                File.WriteAllText(scriptPath,
+                    UpdateScript(dir, cfg.Port,
+                        SourceAgentVersion(source)),
                     Encoding.ASCII);
                 // Launch the swap script fully detached from this
                 // service (one-time scheduled task as SYSTEM), so
@@ -1489,12 +1964,22 @@ namespace LabControl
                     psi.WorkingDirectory = dir;
                     Process.Start(psi);
                 }
+                // The script owns the lock from here and deletes
+                // it on every exit path.
+                handedOver = true;
                 return true;
             }
             catch (Exception ex)
             {
                 detail = ex.Message;
                 return false;
+            }
+            finally
+            {
+                if (!handedOver)
+                {
+                    try { File.Delete(lockPath); } catch { }
+                }
             }
         }
 
@@ -1572,15 +2057,31 @@ namespace LabControl
         //
         // Safety order: back up the running exe first (copying a
         // running exe is fine), verify the backup and the new exe
-        // exist before stopping anything, swap, start, and wait a
-        // real 40 seconds for the port. On any failure the backup
-        // is copied back (kept, not moved, so it survives for
-        // another attempt) and the service is started again, with
-        // retries, so the PC is never left without an agent. A
-        // power cut mid-swap leaves either the old or the new exe
-        // in place (same-volume rename) and the auto-start service
-        // brings it up on boot.
-        private static string UpdateScript(string dir, int port)
+        // exist before stopping anything, write the pending
+        // marker, swap, start, and wait a real 40 seconds for the
+        // port plus up to 20 seconds for the new agent to prove
+        // its version (agent-version.txt, written by the agent
+        // itself at start - no token ever goes into a script).
+        // On any failure the backup is copied back (kept, not
+        // moved, so it survives for another attempt) and the
+        // service is started again, with retries, so the PC is
+        // never left without an agent. The pending marker stays
+        // after a successful swap until the new agent has run
+        // for 60 seconds and deletes it (AfterServiceStart); the
+        // watchdog task restores the backup if a pending update
+        // never comes up. The update lock is deleted on every
+        // exit path.
+        private static string AclCmdLine()
+        {
+            return "icacls \"%DIR%\" /inheritance:r " +
+                "/grant:r \"*S-1-5-18:(OI)(CI)F\" " +
+                "\"*S-1-5-32-544:(OI)(CI)F\" " +
+                "/remove:g \"*S-1-5-32-545\" \"*S-1-1-0\" " +
+                "\"*S-1-5-11\" /T /C /Q >>\"%LOG%\" 2>&1";
+        }
+
+        private static string UpdateScript(string dir, int port,
+            string expectedVersion)
         {
             string d = dir.TrimEnd('\\');
             string[] lines = {
@@ -1588,8 +2089,9 @@ namespace LabControl
                 "set \"DIR=" + d + "\"",
                 "set \"LOG=%DIR%\\update.log\"",
                 "set \"PORT=" + port + "\"",
+                "set \"EXPECTED=" + expectedVersion + "\"",
                 "schtasks /delete /tn LabControlAgentUpdate /f >nul 2>&1",
-                "call :log \"Applying agent update...\"",
+                "call :log \"Applying agent update to %EXPECTED%...\"",
                 "sc failure LabControl reset= 86400 actions= restart/5000/restart/10000/restart/30000 >>\"%LOG%\" 2>&1",
                 "sc failureflag LabControl 1 >>\"%LOG%\" 2>&1",
                 "rem Give the HTTP response time to reach the phone.",
@@ -1604,16 +2106,27 @@ namespace LabControl
                 "for %%F in (\"%DIR%\\LabControlAgent.bak.exe\") do set \"BAKSIZE=%%~zF\"",
                 "if not \"%BAKSIZE%\"==\"%OLDSIZE%\" goto abortbackup",
                 "call :log \"Backup of the current agent saved.\"",
+                "rem Pending marker: stays until the new agent has run",
+                "rem for 60 seconds and deletes it itself.",
+                "echo version=%EXPECTED%>\"%DIR%\\update-pending.txt\"",
+                "echo attempts=0>>\"%DIR%\\update-pending.txt\"",
                 "sc stop LabControl >>\"%LOG%\" 2>&1",
                 "call :waitstopped 20",
                 "taskkill /F /IM LabControlAgent.exe >>\"%LOG%\" 2>&1",
                 "ping -n 2 127.0.0.1 >nul",
+                "del \"%DIR%\\agent-version.txt\" >nul 2>&1",
                 "move /Y \"%DIR%\\LabControlAgent.new.exe\" \"%DIR%\\LabControlAgent.exe\" >>\"%LOG%\" 2>&1",
                 "if errorlevel 1 goto rollback",
+                AclCmdLine(),
                 "call :log \"New agent in place, starting service...\"",
                 "sc start LabControl >>\"%LOG%\" 2>&1",
                 "call :waitlistening 40",
-                "if defined LISTENING goto done",
+                "if not defined LISTENING goto rollbacklog",
+                "call :waitversion 20",
+                "if defined VEROK goto done",
+                "call :log \"New agent is listening but did not prove version %EXPECTED%, rolling back.\"",
+                "goto rollback",
+                ":rollbacklog",
                 "call :log \"New agent did not come up, rolling back.\"",
                 ":rollback",
                 "sc stop LabControl >>\"%LOG%\" 2>&1",
@@ -1622,6 +2135,8 @@ namespace LabControl
                 "ping -n 2 127.0.0.1 >nul",
                 "copy /Y \"%DIR%\\LabControlAgent.bak.exe\" \"%DIR%\\LabControlAgent.exe\" >>\"%LOG%\" 2>&1",
                 "if errorlevel 1 call :log \"WARNING: restoring the backup exe failed.\"",
+                AclCmdLine(),
+                "del \"%DIR%\\agent-version.txt\" >nul 2>&1",
                 "sc start LabControl >>\"%LOG%\" 2>&1",
                 "call :waitlistening 40",
                 "if defined LISTENING goto rolledback",
@@ -1634,24 +2149,35 @@ namespace LabControl
                 ")",
                 "call :log \"ERROR: agent is not listening after update and rollback.\"",
                 "sc query LabControl >>\"%LOG%\" 2>&1",
+                "del \"%DIR%\\update.lock\" >nul 2>&1",
                 "exit /b 1",
                 ":recovered",
                 "call :log \"Agent is listening again after retries.\"",
-                "exit /b 1",
+                "rem Keep the pending marker only if the new agent is",
+                "rem the one running; it still has to prove itself.",
+                "findstr /x /c:\"%EXPECTED%\" \"%DIR%\\agent-version.txt\" >nul 2>&1",
+                "if errorlevel 1 del \"%DIR%\\update-pending.txt\" >nul 2>&1",
+                "del \"%DIR%\\update.lock\" >nul 2>&1",
+                "exit /b 0",
                 ":rolledback",
                 "call :log \"Rolled back to the previous agent, listening.\"",
-                "exit /b 1",
+                "del \"%DIR%\\update-pending.txt\" >nul 2>&1",
+                "del \"%DIR%\\update.lock\" >nul 2>&1",
+                "exit /b 0",
                 ":abortnonew",
                 "call :log \"ERROR: new agent file missing, update aborted, current agent untouched.\"",
                 "sc start LabControl >>\"%LOG%\" 2>&1",
+                "del \"%DIR%\\update.lock\" >nul 2>&1",
                 "exit /b 1",
                 ":abortbackup",
                 "call :log \"ERROR: could not back up the current agent, update aborted, current agent untouched.\"",
                 "sc start LabControl >>\"%LOG%\" 2>&1",
+                "del \"%DIR%\\update.lock\" >nul 2>&1",
                 "exit /b 1",
                 ":done",
-                "call :log \"Agent update applied and listening.\"",
+                "call :log \"Agent update applied; new agent listening and version %EXPECTED% confirmed.\"",
                 "del \"%DIR%\\LabControlAgent.update.cs\" >nul 2>&1",
+                "del \"%DIR%\\update.lock\" >nul 2>&1",
                 "exit /b 0",
                 ":waitstopped",
                 "for /L %%i in (1,1,%~1) do (",
@@ -1674,6 +2200,319 @@ namespace LabControl
                 "  )",
                 ")",
                 "if not defined LISTENING call :checklistening",
+                "exit /b 0",
+                ":waitversion",
+                "set \"VEROK=\"",
+                "for /L %%i in (1,1,%~1) do (",
+                "  if not defined VEROK (",
+                "    findstr /x /c:\"%EXPECTED%\" \"%DIR%\\agent-version.txt\" >nul 2>&1",
+                "    if not errorlevel 1 set \"VEROK=1\"",
+                "    if not defined VEROK ping -n 2 127.0.0.1 >nul",
+                "  )",
+                ")",
+                "exit /b 0",
+                ":log",
+                "echo [%DATE% %TIME%] %~1 >> \"%LOG%\"",
+                "exit /b 0"
+            };
+            StringBuilder sb = new StringBuilder();
+            foreach (string line in lines) sb.AppendLine(line);
+            return sb.ToString();
+        }
+
+        // ---------- pending-update proof + watchdog ----------
+        // After a swap, update-pending.txt remains until the new
+        // agent has stayed up for 60 seconds. Each start of the
+        // new agent counts an attempt; if it keeps crashing
+        // before proving itself (4th start), it hands over to the
+        // restore script, which puts the backup exe back. If the
+        // new agent cannot start at all, the watchdog scheduled
+        // task (every 5 minutes and at boot) notices the marker
+        // with nothing listening and restores the backup. A
+        // failed update therefore never leaves the PC without a
+        // working agent.
+        internal static bool ParsePendingMarker(string text,
+            out string version, out int attempts)
+        {
+            version = "";
+            attempts = 0;
+            if (string.IsNullOrEmpty(text)) return false;
+            foreach (string raw in text.Replace("\r\n", "\n")
+                         .Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("version="))
+                    version = line.Substring(8).Trim();
+                else if (line.StartsWith("attempts="))
+                    int.TryParse(line.Substring(9).Trim(),
+                        out attempts);
+            }
+            return version.Length > 0;
+        }
+
+        private void WriteVersionFile()
+        {
+            try
+            {
+                File.WriteAllText(Path.Combine(
+                    AppDomain.CurrentDomain.BaseDirectory,
+                    "agent-version.txt"),
+                    AgentVersion + Environment.NewLine);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("WARNING: could not write " +
+                    "agent-version.txt: " + ex.Message);
+            }
+        }
+
+        internal static void AfterServiceStart(Config cfg)
+        {
+            try
+            {
+                string dir = AppDomain.CurrentDomain.BaseDirectory;
+                EnsureWatchdog(dir, cfg.Port);
+                string marker = Path.Combine(dir,
+                    "update-pending.txt");
+                if (!File.Exists(marker)) return;
+                string version;
+                int attempts;
+                if (!ParsePendingMarker(
+                        File.ReadAllText(marker),
+                        out version, out attempts))
+                {
+                    try { File.Delete(marker); } catch { }
+                    return;
+                }
+                if (version != AgentVersion)
+                {
+                    // An older agent is running again (rollback
+                    // finished) or a swap is still in flight.
+                    // Only clear a marker that is clearly stale.
+                    double ageMinutes = (DateTime.UtcNow -
+                        File.GetLastWriteTimeUtc(marker))
+                        .TotalMinutes;
+                    if (ageMinutes > 10)
+                    {
+                        Log.Write("Clearing stale pending-update " +
+                            "marker for " + version + " (running " +
+                            AgentVersion + ").");
+                        try { File.Delete(marker); } catch { }
+                    }
+                    return;
+                }
+                attempts++;
+                Log.Write("Pending update to " + version +
+                    ": start attempt " + attempts + ".");
+                if (attempts >= 4)
+                {
+                    Log.Write("New agent did not stay up; " +
+                        "restoring the previous agent.");
+                    string restore = Path.Combine(dir,
+                        "restore-agent.cmd");
+                    WriteIfChanged(restore, RestoreScript(dir));
+                    if (!LaunchDetached(restore, dir))
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo(
+                            "cmd.exe", "/c \"" + restore + "\"");
+                        psi.UseShellExecute = false;
+                        psi.CreateNoWindow = true;
+                        psi.WorkingDirectory = dir;
+                        Process.Start(psi);
+                    }
+                    return;
+                }
+                File.WriteAllText(marker,
+                    "version=" + version + Environment.NewLine +
+                    "attempts=" + attempts + Environment.NewLine);
+                Thread proof = new Thread(new ThreadStart(delegate
+                {
+                    Thread.Sleep(60000);
+                    try
+                    {
+                        string v;
+                        int a;
+                        if (File.Exists(marker) &&
+                            ParsePendingMarker(
+                                File.ReadAllText(marker),
+                                out v, out a) &&
+                            v == AgentVersion)
+                        {
+                            File.Delete(marker);
+                            Log.Write("Update to " + AgentVersion +
+                                " confirmed after 60 s uptime.");
+                        }
+                    }
+                    catch { }
+                }));
+                proof.IsBackground = true;
+                proof.Start();
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Pending-update check failed: " +
+                    ex.Message);
+            }
+        }
+
+        // Writes the watchdog + restore scripts and (re)creates
+        // the watchdog scheduled tasks, so PCs that only ever
+        // update from the app get the safety net without an
+        // installer run. Failures are logged, never fatal.
+        // Rewriting a .cmd file while cmd.exe is running it can
+        // corrupt the run (batch files are read by offset), so
+        // only write when the content actually changed.
+        private static void WriteIfChanged(string path, string text)
+        {
+            try
+            {
+                if (File.Exists(path) &&
+                    File.ReadAllText(path, Encoding.ASCII) == text)
+                    return;
+            }
+            catch { }
+            File.WriteAllText(path, text, Encoding.ASCII);
+        }
+
+        private static void EnsureWatchdog(string dir, int port)
+        {
+            try
+            {
+                WriteIfChanged(Path.Combine(dir, "watchdog.cmd"),
+                    WatchdogScript(dir, port));
+                WriteIfChanged(Path.Combine(dir,
+                    "restore-agent.cmd"), RestoreScript(dir));
+                string watchdog = Path.Combine(dir, "watchdog.cmd");
+                string output;
+                int code = RunProcess("schtasks.exe",
+                    "/create /tn LabControlAgentWatchdog " +
+                    "/tr \"cmd.exe /c " + watchdog + "\" " +
+                    "/sc minute /mo 5 /ru SYSTEM /rl HIGHEST /f",
+                    15000, out output);
+                if (code != 0)
+                    Log.Write("WARNING: watchdog task not created: " +
+                        output);
+                code = RunProcess("schtasks.exe",
+                    "/create /tn LabControlAgentWatchdogBoot " +
+                    "/tr \"cmd.exe /c " + watchdog + "\" " +
+                    "/sc onstart /delay 0002:00 " +
+                    "/ru SYSTEM /rl HIGHEST /f",
+                    15000, out output);
+                if (code != 0)
+                    Log.Write("WARNING: boot watchdog task not " +
+                        "created: " + output);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("WARNING: watchdog setup failed: " +
+                    ex.Message);
+            }
+        }
+
+        private static string WatchdogScript(string dir, int port)
+        {
+            string d = dir.TrimEnd('\\');
+            string[] lines = {
+                "@echo off",
+                "set \"DIR=" + d + "\"",
+                "set \"LOG=%DIR%\\update.log\"",
+                "set \"PORT=" + port + "\"",
+                "rem Only a pending update needs the watchdog.",
+                "if not exist \"%DIR%\\update-pending.txt\" exit /b 0",
+                "rem A swap is still running; never race it.",
+                "if exist \"%DIR%\\update.lock\" exit /b 0",
+                "set \"PENDING=\"",
+                "for /f \"usebackq tokens=1,2 delims==\" %%A in (\"%DIR%\\update-pending.txt\") do if \"%%A\"==\"version\" set \"PENDING=%%B\"",
+                "if \"%PENDING%\"==\"\" exit /b 0",
+                "call :check",
+                "if defined VEROK if defined LISTENING exit /b 0",
+                "rem The service may simply not have started yet",
+                "rem (boot): start it and give it a real chance.",
+                "sc start LabControl >>\"%LOG%\" 2>&1",
+                "ping -n 21 127.0.0.1 >nul",
+                "call :check",
+                "if defined VEROK if defined LISTENING exit /b 0",
+                "if not exist \"%DIR%\\LabControlAgent.bak.exe\" exit /b 0",
+                "call :log \"Watchdog: pending update %PENDING% never came up, restoring the previous agent.\"",
+                "sc stop LabControl >>\"%LOG%\" 2>&1",
+                "call :waitstopped 20",
+                "taskkill /F /IM LabControlAgent.exe >>\"%LOG%\" 2>&1",
+                "ping -n 2 127.0.0.1 >nul",
+                "copy /Y \"%DIR%\\LabControlAgent.bak.exe\" \"%DIR%\\LabControlAgent.exe\" >>\"%LOG%\" 2>&1",
+                "if errorlevel 1 goto restorefailed",
+                AclCmdLine(),
+                "del \"%DIR%\\update-pending.txt\" >nul 2>&1",
+                "del \"%DIR%\\update.lock\" >nul 2>&1",
+                "del \"%DIR%\\agent-version.txt\" >nul 2>&1",
+                "sc start LabControl >>\"%LOG%\" 2>&1",
+                "call :log \"Watchdog: previous agent restored and started.\"",
+                "exit /b 0",
+                ":restorefailed",
+                "call :log \"Watchdog ERROR: restoring the backup exe failed.\"",
+                "sc start LabControl >>\"%LOG%\" 2>&1",
+                "exit /b 1",
+                ":check",
+                "set \"LISTENING=\"",
+                "set \"VEROK=\"",
+                "netstat -an | findstr /C:\":%PORT% \" | findstr /C:\"LISTENING\" >nul 2>&1",
+                "if not errorlevel 1 set \"LISTENING=1\"",
+                "findstr /x /c:\"%PENDING%\" \"%DIR%\\agent-version.txt\" >nul 2>&1",
+                "if not errorlevel 1 set \"VEROK=1\"",
+                "exit /b 0",
+                ":waitstopped",
+                "for /L %%i in (1,1,%~1) do (",
+                "  sc query LabControl | findstr /C:\"STOPPED\" >nul 2>&1",
+                "  if not errorlevel 1 exit /b 0",
+                "  ping -n 2 127.0.0.1 >nul",
+                ")",
+                "exit /b 0",
+                ":log",
+                "echo [%DATE% %TIME%] %~1 >> \"%LOG%\"",
+                "exit /b 0"
+            };
+            StringBuilder sb = new StringBuilder();
+            foreach (string line in lines) sb.AppendLine(line);
+            return sb.ToString();
+        }
+
+        private static string RestoreScript(string dir)
+        {
+            string d = dir.TrimEnd('\\');
+            string[] lines = {
+                "@echo off",
+                "set \"DIR=" + d + "\"",
+                "set \"LOG=%DIR%\\update.log\"",
+                "schtasks /delete /tn LabControlAgentUpdate /f >nul 2>&1",
+                "call :log \"Restoring the previous agent...\"",
+                "ping -n 3 127.0.0.1 >nul",
+                "if not exist \"%DIR%\\LabControlAgent.bak.exe\" goto nobak",
+                "sc stop LabControl >>\"%LOG%\" 2>&1",
+                "call :waitstopped 20",
+                "taskkill /F /IM LabControlAgent.exe >>\"%LOG%\" 2>&1",
+                "ping -n 2 127.0.0.1 >nul",
+                "copy /Y \"%DIR%\\LabControlAgent.bak.exe\" \"%DIR%\\LabControlAgent.exe\" >>\"%LOG%\" 2>&1",
+                "if errorlevel 1 goto restorefailed",
+                AclCmdLine(),
+                "del \"%DIR%\\update-pending.txt\" >nul 2>&1",
+                "del \"%DIR%\\update.lock\" >nul 2>&1",
+                "del \"%DIR%\\agent-version.txt\" >nul 2>&1",
+                "sc start LabControl >>\"%LOG%\" 2>&1",
+                "call :log \"Previous agent restored and started.\"",
+                "exit /b 0",
+                ":nobak",
+                "call :log \"ERROR: no backup agent to restore.\"",
+                "del \"%DIR%\\update-pending.txt\" >nul 2>&1",
+                "exit /b 1",
+                ":restorefailed",
+                "call :log \"ERROR: restoring the backup exe failed.\"",
+                "sc start LabControl >>\"%LOG%\" 2>&1",
+                "exit /b 1",
+                ":waitstopped",
+                "for /L %%i in (1,1,%~1) do (",
+                "  sc query LabControl | findstr /C:\"STOPPED\" >nul 2>&1",
+                "  if not errorlevel 1 exit /b 0",
+                "  ping -n 2 127.0.0.1 >nul",
+                ")",
                 "exit /b 0",
                 ":log",
                 "echo [%DATE% %TIME%] %~1 >> \"%LOG%\"",
@@ -1699,13 +2538,7 @@ namespace LabControl
             {
                 token = ExtractToken(body);
             }
-            if (!Crypto.TokenMatches(token, cfg.TokenHash))
-            {
-                Log.Write("Rejected " + path + " from " + remote + " (wrong token)");
-                Thread.Sleep(1000);
-                SendJson(stream, 401, false, "টোকেন ভুল। মোবাইলে সঠিক টোকেন দিন।");
-                return;
-            }
+            if (!CheckToken(stream, remote, token, path)) return;
 
             if (path == "/files/list")
             {
@@ -1714,6 +2547,12 @@ namespace LabControl
                 if (!SafeBrowsePath(rel, out dirFull, out cleanPath))
                 {
                     SendJson(stream, 400, false, "পথটি ঠিক নয়।");
+                    return;
+                }
+                if (cleanPath.Length > 0 && IsDeniedPath(dirFull))
+                {
+                    SendJson(stream, 403, false,
+                        "এই ফোল্ডারটি খোলা যাবে না।");
                     return;
                 }
                 StringBuilder sb = new StringBuilder();
@@ -1786,6 +2625,7 @@ namespace LabControl
                     Array.Sort(files, StringComparer.OrdinalIgnoreCase);
                     foreach (string d in dirs)
                     {
+                        if (IsDeniedPath(d)) continue;
                         if (entryCount >= MaxListEntries)
                         { truncated = true; break; }
                         try
@@ -1806,6 +2646,7 @@ namespace LabControl
                     }
                     foreach (string f in files)
                     {
+                        if (IsDeniedPath(f)) continue;
                         if (entryCount >= MaxListEntries)
                         { truncated = true; break; }
                         try
@@ -1850,6 +2691,12 @@ namespace LabControl
                     return;
                 }
                 string dirFull = DownloadsFolder();
+                if (IsDeniedPath(dirFull))
+                {
+                    SendJson(stream, 500, false,
+                        "Downloads ফোল্ডারে ফাইল রাখা যায়নি।");
+                    return;
+                }
                 try { Directory.CreateDirectory(dirFull); }
                 catch
                 {
@@ -1888,6 +2735,14 @@ namespace LabControl
                     unreadBodyBytes = chunked ? -1
                         : Math.Max(0, contentLength - leftover.Length);
                 }
+                // Overall transfer deadline sized to the file
+                // (at least ~32 KB/s) so a stalled upload cannot
+                // hold its connection slot forever, while a slow
+                // but real Wi-Fi transfer is never cut off. The
+                // per-read timeout stays 120 s.
+                DateTime transferDeadline = DateTime.UtcNow
+                    .AddSeconds(chunked ? 3600
+                        : 120 + contentLength / 32768);
                 Log.Write("File upload started from " + remote + ": " +
                     name + " to " + dirFull +
                     (chunked ? " (chunked)" :
@@ -1906,7 +2761,8 @@ namespace LabControl
                         if (chunked)
                         {
                             ChunkReader reader =
-                                new ChunkReader(stream, leftover);
+                                new ChunkReader(stream, leftover,
+                                    transferDeadline);
                             while (true)
                             {
                                 string line = reader.ReadLine();
@@ -1926,7 +2782,8 @@ namespace LabControl
                                     while (!string.IsNullOrEmpty(trailer));
                                     break;
                                 }
-                                if (written + size > MaxFileBytes)
+                                if (!ChunkSizeAllowed(size, written,
+                                        MaxFileBytes))
                                     throw new IOException("file too large");
                                 long remaining = size;
                                 while (remaining > 0)
@@ -1954,6 +2811,12 @@ namespace LabControl
                             }
                             while (written < contentLength)
                             {
+                                int remain = RemainingMs(
+                                    transferDeadline);
+                                if (remain <= 0)
+                                    throw new IOException(
+                                        "upload deadline passed");
+                                stream.ReadTimeout = remain;
                                 int n = stream.Read(buf, 0, (int)Math.Min(
                                     buf.Length, contentLength - written));
                                 if (n <= 0) break;
@@ -2006,6 +2869,14 @@ namespace LabControl
                 SendJson(stream, 400, false, "ফাইলের নাম ঠিক নয়।");
                 return;
             }
+            if (IsDeniedPath(full))
+            {
+                Log.Write("File download refused (protected path) " +
+                    "from " + remote + ": " + dlClean);
+                SendJson(stream, 403, false,
+                    "এই ফাইলটি পাঠানো যাবে না।");
+                return;
+            }
             if (!File.Exists(full))
             {
                 SendJson(stream, 404, false, "ফাইলটি পাওয়া যায়নি।");
@@ -2023,13 +2894,22 @@ namespace LabControl
                     "Connection: close\r\n\r\n";
                 byte[] headBytes = Encoding.ASCII.GetBytes(head);
                 stream.Write(headBytes, 0, headBytes.Length);
+                DateTime sendDeadline = DateTime.UtcNow
+                    .AddSeconds(120 + fi.Length / 32768);
                 using (FileStream fs = new FileStream(full, FileMode.Open,
                         FileAccess.Read, FileShare.ReadWrite))
                 {
                     byte[] buf = new byte[65536];
                     int n;
                     while ((n = fs.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        int remain = RemainingMs(sendDeadline);
+                        if (remain <= 0)
+                            throw new IOException(
+                                "download deadline passed");
+                        stream.WriteTimeout = remain;
                         stream.Write(buf, 0, n);
+                    }
                 }
                 stream.Flush();
                 Log.Write("File sent to " + remote + ": " + dlClean +
@@ -2283,10 +3163,37 @@ namespace LabControl
 
     internal static class Unlocker
     {
+        // 1 while an unlock helper is (or may still be) running.
+        // A second helper typing into the same credential box at
+        // the same time garbles the password and can trip the
+        // Windows account-lockout policy, so a new unlock is
+        // refused until the previous helper is known to be gone.
+        private static int helperRunning = 0;
+
         // Called by the service (session 0, LocalSystem). Starts a helper
         // process as SYSTEM inside the interactive console session, on the
         // Winlogon desktop, where it can show the sign-in screen and type.
         public static bool RequestUnlock(Config cfg, out string detail)
+        {
+            detail = "";
+            if (Interlocked.CompareExchange(ref helperRunning, 1, 0)
+                    != 0)
+            {
+                detail = "আগের আনলক এখনো চলছে, একটু পরে আবার চেষ্টা করুন।";
+                return false;
+            }
+            try
+            {
+                return RequestUnlockInner(cfg, out detail);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref helperRunning, 0);
+            }
+        }
+
+        private static bool RequestUnlockInner(Config cfg,
+            out string detail)
         {
             detail = "";
             if (Environment.OSVersion.Platform != PlatformID.Win32NT)
@@ -2361,6 +3268,12 @@ namespace LabControl
                     uint wait = Native.WaitForSingleObject(pi.hProcess, 40000);
                     if (wait != 0)
                     {
+                        // Never leave a timed-out helper typing:
+                        // kill it and confirm it is gone before
+                        // another unlock can start.
+                        Log.Write("Helper timed out; terminating it.");
+                        Native.TerminateProcess(pi.hProcess, 1);
+                        Native.WaitForSingleObject(pi.hProcess, 5000);
                         detail = "Helper timed out";
                         return false;
                     }
@@ -2481,7 +3394,12 @@ namespace LabControl
                     return false;
                 }
 
-                Native.WaitForSingleObject(pi.hProcess, 8000);
+                if (Native.WaitForSingleObject(pi.hProcess, 8000)
+                        != 0)
+                {
+                    Native.TerminateProcess(pi.hProcess, 1);
+                    Native.WaitForSingleObject(pi.hProcess, 5000);
+                }
                 Native.GetExitCodeProcess(pi.hProcess, out exitCode);
                 if (args != "--lockstate")
                     Log.Write("User-session helper " + args + " exit code " + exitCode);
@@ -2856,6 +3774,51 @@ namespace LabControl
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool GetExitCodeProcess(IntPtr h, out uint exitCode);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool TerminateProcess(IntPtr h,
+            uint exitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true,
+            CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateFile(string fileName,
+            uint access, uint share, IntPtr security,
+            uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true,
+            CharSet = CharSet.Unicode)]
+        private static extern uint GetFinalPathNameByHandle(
+            IntPtr file, StringBuilder path, uint size, uint flags);
+
+        // The real path behind junctions, symlinks and subst
+        // drives, or "" when it cannot be resolved (missing path,
+        // no permission). Used by the file-share deny list.
+        public static string ResolveFinalPath(string path)
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+                return "";
+            IntPtr h = CreateFile(path, 0x00000080, // FILE_READ_ATTRIBUTES
+                0x00000007, // share read/write/delete
+                IntPtr.Zero, 3, // OPEN_EXISTING
+                0x02000000, // FILE_FLAG_BACKUP_SEMANTICS (folders)
+                IntPtr.Zero);
+            if (h == new IntPtr(-1)) return "";
+            try
+            {
+                StringBuilder sb = new StringBuilder(1024);
+                uint n = GetFinalPathNameByHandle(h, sb,
+                    (uint)sb.Capacity, 0);
+                if (n == 0 || n >= sb.Capacity) return "";
+                string result = sb.ToString();
+                if (result.StartsWith("\\\\?\\UNC\\"))
+                    result = "\\\\" + result.Substring(8);
+                else if (result.StartsWith("\\\\?\\"))
+                    result = result.Substring(4);
+                return result;
+            }
+            catch { return ""; }
+            finally { CloseHandle(h); }
+        }
+
         [DllImport("advapi32.dll", SetLastError = true)]
         public static extern bool OpenProcessToken(IntPtr process, uint access,
             out IntPtr token);
@@ -3223,27 +4186,41 @@ namespace LabControl
             Console.WriteLine("Use the SAME token on every PC, and this PC's own sign-in PIN or password.");
             Console.WriteLine();
 
+            // A NEW token must be at least 16 characters. The
+            // token already stored on this PC may be re-entered
+            // as-is (older 10-character tokens keep working), so
+            // re-running setup never breaks the other PCs.
+            string existingHash = "";
+            try
+            {
+                if (File.Exists(configPath))
+                    existingHash = Config.Load(configPath).TokenHash;
+            }
+            catch { }
             string token;
             while (true)
             {
-                Console.Write("Secret token (min 10 chars, letters/digits/-/_ only; Enter = generate): ");
+                Console.Write("Secret token (min 16 chars for a new token, letters/digits/-/_ only; Enter = generate): ");
                 token = Console.ReadLine();
                 if (token == null) token = "";
                 token = token.Trim();
                 if (token.Length == 0)
                 {
-                    token = Crypto.RandomToken(16);
+                    token = Crypto.RandomToken(20);
                     Console.WriteLine("Generated token: " + token);
                     Console.WriteLine("Write it down. Use this same token on every PC and in the phone app.");
                     break;
                 }
-                bool valid = token.Length >= 10;
+                bool sameAsExisting = existingHash.Length > 0 &&
+                    Crypto.Sha256Hex(token) == existingHash;
+                bool valid = token.Length >= 16 ||
+                    (sameAsExisting && token.Length >= 10);
                 foreach (char ch in token)
                 {
                     if (!char.IsLetterOrDigit(ch) && ch != '-' && ch != '_') valid = false;
                 }
                 if (valid) break;
-                Console.WriteLine("Invalid token. Try again.");
+                Console.WriteLine("Invalid token. A new token needs at least 16 characters. Try again.");
             }
 
             string password;
@@ -3424,6 +4401,84 @@ namespace LabControl
                 failures.Add("source version parse");
             if (AgentServer.SourceAgentVersion("hello") != "")
                 failures.Add("source version reject");
+
+            // Chunk size guard: overflow and oversize refused.
+            if (AgentServer.ChunkSizeAllowed(long.MaxValue, 1, 65536))
+                failures.Add("chunk overflow");
+            if (AgentServer.ChunkSizeAllowed(1048577, 0,
+                    AgentServer.MaxFileBytes))
+                failures.Add("chunk over 1 MB");
+            if (!AgentServer.ChunkSizeAllowed(1048576, 0,
+                    AgentServer.MaxFileBytes))
+                failures.Add("chunk 1 MB ok");
+            if (AgentServer.ChunkSizeAllowed(100, 65500, 65536))
+                failures.Add("chunk over room");
+            if (!AgentServer.ChunkSizeAllowed(36, 65500, 65536))
+                failures.Add("chunk fits room");
+            if (AgentServer.ChunkSizeAllowed(-1, 0, 65536))
+                failures.Add("chunk negative");
+
+            // Token lockout: 5 failures lock the IP, a correct
+            // token is refused during the lock, success resets.
+            string guardHash = Crypto.Sha256Hex("CorrectToken123456");
+            int lockedSecs;
+            string guardIp = "203.0.113.9";
+            for (int i = 0; i < 4; i++)
+                if (TokenGuard.Check(guardIp, "wrong", guardHash,
+                        out lockedSecs) != TokenGuard.Bad)
+                    failures.Add("lockout early");
+            if (TokenGuard.Check(guardIp, "CorrectToken123456",
+                    guardHash, out lockedSecs) != TokenGuard.Ok)
+                failures.Add("lockout reset by success");
+            int lastResult = TokenGuard.Bad;
+            for (int i = 0; i < 5; i++)
+                lastResult = TokenGuard.Check(guardIp, "wrong",
+                    guardHash, out lockedSecs);
+            if (lastResult != TokenGuard.Locked || lockedSecs <= 0)
+                failures.Add("lockout after 5 failures");
+            if (TokenGuard.Check(guardIp, "CorrectToken123456",
+                    guardHash, out lockedSecs) != TokenGuard.Locked)
+                failures.Add("lockout refuses correct token");
+
+            // File-share deny list.
+            string winDir = Environment.GetFolderPath(
+                Environment.SpecialFolder.Windows);
+            if (winDir.Length > 0 && !AgentServer.IsDeniedPath(
+                    System.IO.Path.Combine(winDir, "System32")))
+                failures.Add("deny windows folder");
+            if (!AgentServer.IsDeniedPath(System.IO.Path.Combine(
+                    AppDomain.CurrentDomain.BaseDirectory,
+                    "config.txt")))
+                failures.Add("deny agent folder");
+            string publicDir = Environment.GetEnvironmentVariable(
+                "PUBLIC");
+            if (string.IsNullOrEmpty(publicDir))
+                publicDir = @"C:\Users\Public";
+            if (AgentServer.IsDeniedPath(System.IO.Path.Combine(
+                    publicDir, "Downloads", "class.pdf")))
+                failures.Add("allow public downloads");
+
+            // Pending-update marker + update lock freshness.
+            string markerVersion;
+            int markerAttempts;
+            if (!AgentServer.ParsePendingMarker(
+                    "version=5.40\r\nattempts=2\r\n",
+                    out markerVersion, out markerAttempts) ||
+                markerVersion != "5.40" || markerAttempts != 2)
+                failures.Add("pending marker parse");
+            if (AgentServer.ParsePendingMarker("garbage",
+                    out markerVersion, out markerAttempts))
+                failures.Add("pending marker reject");
+            DateTime nowUtc = DateTime.UtcNow;
+            if (!AgentServer.IsLockFresh(
+                    nowUtc.AddMinutes(-5), nowUtc))
+                failures.Add("lock fresh");
+            if (AgentServer.IsLockFresh(
+                    nowUtc.AddMinutes(-11), nowUtc))
+                failures.Add("lock stale");
+            if (AgentServer.IsLockFresh(
+                    nowUtc.AddMinutes(30), nowUtc))
+                failures.Add("lock future stale");
             if (failures.Count == 0)
             {
                 Console.WriteLine("SELFTEST OK");
