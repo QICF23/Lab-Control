@@ -2122,9 +2122,6 @@ public class MainActivity extends Activity {
             }
         });
 
-        final Button usePass = softButton(t("এই password ব্যবহার করুন", "Use this password"), 0);
-        box.addView(usePass, lpTop(-1, ROW, 0, 14));
-
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
         AlertDialog.Builder b = new TrackedBuilder(this)
@@ -2155,8 +2152,11 @@ public class MainActivity extends Activity {
                     toast(t("Password কমপক্ষে ৬ অক্ষর হতে হবে", "Password must be at least 6 characters"));
                     return;
                 }
-                usePass.setEnabled(false);
-                usePass.setText(t("অপেক্ষা করুন...", "Please wait..."));
+                final Button saveBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+                if (saveBtn != null) {
+                    saveBtn.setEnabled(false);
+                    saveBtn.setText(t("অপেক্ষা করুন...", "Please wait..."));
+                }
                 pool.execute(new Runnable() {
                     public void run() {
                         String derived = null;
@@ -2165,8 +2165,10 @@ public class MainActivity extends Activity {
                         ui.post(new Runnable() {
                             public void run() {
                                 if (result == null) {
-                                    usePass.setEnabled(true);
-                                    usePass.setText(t("এই password ব্যবহার করুন", "Use this password"));
+                                    if (saveBtn != null) {
+                                        saveBtn.setEnabled(true);
+                                        saveBtn.setText(t("সংরক্ষণ", "Save"));
+                                    }
                                     toast(t("Password সংরক্ষণ করা যায়নি", "Could not save the password"));
                                     return;
                                 }
@@ -2180,9 +2182,6 @@ public class MainActivity extends Activity {
                 });
             }
         };
-        usePass.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { savePassphrase.run(); }
-        });
         dlg.setOnShowListener(new DialogInterface.OnShowListener() {
             public void onShow(DialogInterface di) {
                 dlg.getButton(AlertDialog.BUTTON_POSITIVE)
