@@ -72,6 +72,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import android.content.res.Configuration;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
@@ -124,7 +125,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "5.41";
+    static final String BUNDLED_AGENT_VERSION = "5.42";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -3863,6 +3864,14 @@ public class MainActivity extends Activity {
         // during this window - the two would fight over the
         // service and can leave it stopped.
         final long startedAt = System.currentTimeMillis();
+        // Set by updateOneInner when the update has been sent and
+        // accepted and the wait for the new agent to answer begins.
+        // If that wait passes 60 s with no new version answering,
+        // the ticker switches to a clearer still-waiting message so
+        // the full 150 s wait does not look stuck. It is only a
+        // status note, not a failure: the wait and its final
+        // verdict below are unchanged.
+        final AtomicLong waitSince = new AtomicLong(0);
         final boolean[] tickerOn = new boolean[]{true};
         Thread ticker = new Thread(new Runnable() {
             public void run() {
@@ -3870,15 +3879,26 @@ public class MainActivity extends Activity {
                     try { Thread.sleep(1000); }
                     catch (Exception ignored) {}
                     if (!tickerOn[0]) break;
-                    final long secs = (System.currentTimeMillis()
-                            - startedAt) / 1000;
+                    final long now = System.currentTimeMillis();
+                    final long secs = (now - startedAt) / 1000;
+                    final long waitingSince = waitSince.get();
+                    final boolean longWait = waitingSince > 0
+                            && now - waitingSince >= 60000;
                     ui.post(new Runnable() {
                         public void run() {
-                            status.setText(pc.name + t(
-                                    " আপডেট হচ্ছে, অপেক্ষা করুন... (",
-                                    " updating, please wait... (")
-                                    + secs + t(" সেকেন্ড) পিসিতে installer চালাবেন না, পিসি বন্ধ করবেন না।",
-                                            " s) Do not run the PC installer or switch the PC off."));
+                            if (longWait) {
+                                status.setText(pc.name + t(
+                                        " আপডেটে সময় বেশি লাগছে, তবে এখনো চলছে — অপেক্ষা করুন... (",
+                                        " update is taking longer than usual, but it is still in progress — please keep waiting... (")
+                                        + secs + t(" সেকেন্ড) পিসির এজেন্ট রিস্টার্ট হতে পারে। installer চালাবেন না, পিসি বন্ধ করবেন না।",
+                                                " s) The PC agent may be restarting. Do not run the PC installer or switch the PC off."));
+                            } else {
+                                status.setText(pc.name + t(
+                                        " আপডেট হচ্ছে, অপেক্ষা করুন... (",
+                                        " updating, please wait... (")
+                                        + secs + t(" সেকেন্ড) পিসিতে installer চালাবেন না, পিসি বন্ধ করবেন না।",
+                                                " s) Do not run the PC installer or switch the PC off."));
+                            }
                         }
                     });
                 }
@@ -3888,7 +3908,7 @@ public class MainActivity extends Activity {
         ticker.start();
         try {
             return updateOneInner(pc, source, signature,
-                    targetVersion, cb, status);
+                    targetVersion, cb, status, waitSince);
         } finally {
             tickerOn[0] = false;
         }
@@ -3896,7 +3916,7 @@ public class MainActivity extends Activity {
 
     String updateOneInner(Pc pc, byte[] source, String signature,
             String targetVersion, ProgressCb cb,
-            final TextView status) {
+            final TextView status, AtomicLong waitSince) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL("http://" + pc.ip + ":"
@@ -3971,6 +3991,7 @@ public class MainActivity extends Activity {
         }
         // Accepted: the PC restarts its agent into the new version.
         // Wait until it answers with that version.
+        waitSince.set(System.currentTimeMillis());
         final String pcName = pc.name;
         ui.post(new Runnable() {
             public void run() {

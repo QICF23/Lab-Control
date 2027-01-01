@@ -19,8 +19,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("5.41.0.0")]
-[assembly: AssemblyFileVersion("5.41.0.0")]
+[assembly: AssemblyVersion("5.42.0.0")]
+[assembly: AssemblyFileVersion("5.42.0.0")]
 
 namespace LabControlSetup
 {
@@ -59,9 +59,14 @@ namespace LabControlSetup
         {
             try
             {
-                WindowsPrincipal p = new WindowsPrincipal(
-                    WindowsIdentity.GetCurrent());
-                return p.IsInRole(WindowsBuiltInRole.Administrator);
+                using (WindowsIdentity identity =
+                        WindowsIdentity.GetCurrent())
+                {
+                    WindowsPrincipal p =
+                        new WindowsPrincipal(identity);
+                    return p.IsInRole(
+                        WindowsBuiltInRole.Administrator);
+                }
             }
             catch { return false; }
         }
@@ -69,7 +74,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "5.41";
+        internal const string AgentVersion = "5.42";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -450,51 +455,202 @@ namespace LabControlSetup
         // S-1-5-18 SYSTEM, S-1-5-32-544 Administrators,
         // S-1-5-32-545 Users, S-1-1-0 Everyone,
         // S-1-5-11 Authenticated Users.
-        private void ProtectFolder()
+        // Files this installer/agent own in Dir. A read-only
+        // attribute on any of them makes later writes fail
+        // with "Access denied" even for an elevated
+        // administrator (reported 2027-01-01: the installer
+        // could not rewrite LabControlAgent.cs), so folder
+        // repairs clear it on these known names.
+        private static readonly string[] KnownFiles = {
+            "config.txt", "agent.log", "update.log",
+            "LabControlAgent.exe", "LabControlAgent.bak.exe",
+            "LabControlAgent.new.exe", "LabControlAgent.cs",
+            "LabControlAgent.update.cs", "LabControlSetup.exe",
+            "LabControlSetup.exe.new", "LabControlSetup.exe.bak",
+            "agent-version.txt", "update-pending.txt",
+            "update.lock", "watchdog.cmd", "restore-agent.cmd",
+            "apply-update.cmd"
+        };
+
+        private void ClearReadOnly(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                FileAttributes attr = File.GetAttributes(path);
+                if ((attr & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(path,
+                        attr & ~FileAttributes.ReadOnly);
+            }
+            catch { }
+        }
+
+        // Returns true only when icacls locked the whole tree
+        // to SYSTEM + Administrators. Grant AND deny ACEs for
+        // ordinary users are removed: a leftover deny ACE for
+        // Authenticated Users blocks even an elevated
+        // administrator, which is how the ACL repair itself
+        // could lock the installer out of its own files.
+        private bool ProtectFolder()
         {
             try
             {
                 Directory.CreateDirectory(Dir);
                 Run("icacls.exe", "\"" + Dir +
                     "\" /setowner \"*S-1-5-32-544\" /T /C /Q",
-                    false);
+                    false, 60000);
                 int code = Run("icacls.exe", "\"" + Dir +
                     "\" /inheritance:r " +
                     "/grant:r \"*S-1-5-18:(OI)(CI)F\" " +
                     "\"*S-1-5-32-544:(OI)(CI)F\" " +
                     "/remove:g \"*S-1-5-32-545\" \"*S-1-1-0\" " +
-                    "\"*S-1-5-11\" /T /C /Q", false);
+                    "\"*S-1-5-11\" " +
+                    "/remove:d \"*S-1-5-32-545\" \"*S-1-1-0\" " +
+                    "\"*S-1-5-11\" /T /C /Q", false, 60000);
+                foreach (string name in KnownFiles)
+                    ClearReadOnly(Path.Combine(Dir, name));
                 if (code != 0)
                     Log("WARNING: could not fully lock down " +
                         Dir + " (icacls exit " + code + ").");
+                return code == 0;
             }
             catch (Exception ex)
             {
                 Log("WARNING: could not lock down " + Dir + ": " +
                     ex.Message);
+                return false;
             }
         }
 
-        private void ProtectFile(string path)
+        private bool ProtectFile(string path)
         {
             try
             {
-                if (!File.Exists(path)) return;
+                if (!File.Exists(path)) return false;
+                Run("icacls.exe", "\"" + path +
+                    "\" /setowner \"*S-1-5-32-544\" /C /Q",
+                    false, 30000);
                 int code = Run("icacls.exe", "\"" + path +
                     "\" /inheritance:r " +
                     "/grant:r \"*S-1-5-18:F\" " +
                     "\"*S-1-5-32-544:F\" " +
                     "/remove:g \"*S-1-5-32-545\" \"*S-1-1-0\" " +
-                    "\"*S-1-5-11\" /C /Q", false);
+                    "\"*S-1-5-11\" " +
+                    "/remove:d \"*S-1-5-32-545\" \"*S-1-1-0\" " +
+                    "\"*S-1-5-11\" /C /Q", false, 30000);
+                ClearReadOnly(path);
                 if (code != 0)
                     Log("WARNING: could not lock down " + path +
                         " (icacls exit " + code + ").");
+                return code == 0;
             }
             catch (Exception ex)
             {
                 Log("WARNING: could not lock down " + path + ": " +
                     ex.Message);
+                return false;
             }
+        }
+
+        // Make one existing file in Dir writable by
+        // Administrators again before writing/deleting it:
+        // ownership, explicit full grant, deny ACEs removed,
+        // read-only cleared. Best effort, never throws.
+        private void PrepareWritable(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                Run("icacls.exe", "\"" + path +
+                    "\" /setowner \"*S-1-5-32-544\" /C /Q",
+                    false, 30000);
+                Run("icacls.exe", "\"" + path +
+                    "\" /inheritance:r " +
+                    "/grant:r \"*S-1-5-18:F\" " +
+                    "\"*S-1-5-32-544:F\" " +
+                    "/remove:g \"*S-1-5-32-545\" \"*S-1-1-0\" " +
+                    "\"*S-1-5-11\" " +
+                    "/remove:d \"*S-1-5-32-545\" \"*S-1-1-0\" " +
+                    "\"*S-1-5-11\" /C /Q", false, 30000);
+                ClearReadOnly(path);
+            }
+            catch { }
+        }
+
+        private bool DeleteDirFile(string path)
+        {
+            if (!File.Exists(path)) return true;
+            try
+            {
+                ClearReadOnly(path);
+                File.Delete(path);
+                return !File.Exists(path);
+            }
+            catch { }
+            PrepareWritable(path);
+            try
+            {
+                File.Delete(path);
+                return !File.Exists(path);
+            }
+            catch { return false; }
+        }
+
+        // Write a file in Dir even when an older copy refuses
+        // the write (read-only, SYSTEM owner, deny ACE):
+        // prepare it, write directly, and if that is still
+        // refused write a fresh temp file (it inherits the
+        // locked-down folder ACL) and replace the old one.
+        // Returns the path actually written - normally path
+        // itself; callers that must have the exact name
+        // (config, lock) check the return value.
+        private string WriteDirFile(string path, byte[] data)
+        {
+            Directory.CreateDirectory(Dir);
+            PrepareWritable(path);
+            try
+            {
+                File.WriteAllBytes(path, data);
+                return path;
+            }
+            catch (Exception ex)
+            {
+                Log("Could not write " + Path.GetFileName(path) +
+                    " directly (" + ex.Message +
+                    "); writing a fresh copy instead...");
+            }
+            string tmp = path + ".new-" +
+                Guid.NewGuid().ToString("N").Substring(0, 8);
+            File.WriteAllBytes(tmp, data);
+            ProtectFile(tmp);
+            if (DeleteDirFile(path))
+            {
+                try
+                {
+                    File.Move(tmp, path);
+                    return path;
+                }
+                catch { }
+            }
+            try
+            {
+                string bak = path + ".bak-" +
+                    Guid.NewGuid().ToString("N").Substring(0, 8);
+                PrepareWritable(path);
+                File.Replace(tmp, path, bak);
+                DeleteDirFile(bak);
+                return path;
+            }
+            catch { }
+            Log("WARNING: could not replace " + path +
+                "; using " + tmp + " instead.");
+            return tmp;
+        }
+
+        private string WriteDirText(string path, string text)
+        {
+            return WriteDirFile(path,
+                new UTF8Encoding(false).GetBytes(text));
         }
 
         // Keep a copy of this installer inside the protected agent
@@ -515,13 +671,24 @@ namespace LabControlSetup
                     return;
                 ProtectFolder();
                 string tmp = dest + ".new";
+                DeleteDirFile(tmp);
                 File.Copy(self, tmp, true);
+                ProtectFile(tmp);
                 if (File.Exists(dest))
                 {
                     string bak = dest + ".bak";
-                    try { File.Delete(bak); } catch { }
-                    File.Replace(tmp, dest, bak);
-                    try { File.Delete(bak); } catch { }
+                    DeleteDirFile(bak);
+                    PrepareWritable(dest);
+                    try
+                    {
+                        File.Replace(tmp, dest, bak);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (!DeleteDirFile(dest)) throw;
+                        File.Move(tmp, dest);
+                    }
+                    DeleteDirFile(bak);
                 }
                 else File.Move(tmp, dest);
                 ProtectFile(dest);
@@ -608,17 +775,56 @@ namespace LabControlSetup
             }
             if (token.Length > 0) tokenHash = Sha256Hex(token);
             if (password.Length > 0) passwordEnc = EncryptPassword(password);
+            byte[] oldBytes = null;
+            if (File.Exists(ConfigPath))
+            {
+                try { oldBytes = File.ReadAllBytes(ConfigPath); }
+                catch { }
+            }
             // Lock the folder down BEFORE the config is written,
             // so the file never exists with the readable default
-            // ACL, then set the file ACL explicitly as well.
-            ProtectFolder();
+            // ACL. If the ACL cannot be set, refuse to save:
+            // the old config stays untouched instead of a new
+            // secret landing in a readable file.
+            if (!ProtectFolder())
+                throw new Exception(
+                    "Could not lock down " + Dir +
+                    " (SYSTEM + Administrators only), so the " +
+                    "settings were not saved. Nothing was changed.");
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("# Lab Control config - do not share this file");
             sb.AppendLine("port=8765");
             sb.AppendLine("tokenhash=" + tokenHash);
             sb.AppendLine("passwordenc=" + passwordEnc);
-            File.WriteAllText(ConfigPath, sb.ToString(), Encoding.UTF8);
-            ProtectFile(ConfigPath);
+            string written = WriteDirFile(ConfigPath,
+                Encoding.UTF8.GetBytes(sb.ToString()));
+            if (!string.Equals(written, ConfigPath,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                DeleteDirFile(written);
+                throw new Exception(
+                    "Could not write " + ConfigPath +
+                    ". The previous settings were kept.");
+            }
+            if (!ProtectFile(ConfigPath))
+            {
+                // Post-write ACL failed: restore the previous
+                // config instead of leaving the new secret in
+                // a file whose ACL is not proven.
+                try
+                {
+                    if (oldBytes != null)
+                        WriteDirFile(ConfigPath, oldBytes);
+                    else
+                        DeleteDirFile(ConfigPath);
+                    ProtectFile(ConfigPath);
+                }
+                catch { }
+                throw new Exception(
+                    "Could not lock down " + ConfigPath +
+                    ", so the previous settings were restored " +
+                    "and nothing was changed.");
+            }
         }
 
         private static string Sha256Hex(string text)
@@ -768,6 +974,184 @@ namespace LabControlSetup
                 "running on this PC, so setup did not change " +
                 "anything. Wait a few minutes, check the PC in " +
                 "the app, then run setup again if needed.");
+        }
+
+        // ---------- installer guard (watchdog race) ----------
+        // While this installer stops/replaces/starts the
+        // service, the watchdog task must not act: with a
+        // pending-update marker present it could copy the old
+        // backup exe over the freshly installed one. So,
+        // BEFORE the service is stopped: disable the watchdog
+        // tasks, delete the pending marker (this install puts
+        // a known version in place), and create our own
+        // update.lock so the agent/watchdog treat the exe as
+        // owned. EndInstallGuard always runs (finally): it
+        // removes only our lock, re-enables the watchdog, and
+        // if setup did not finish it restarts the existing
+        // agent and verifies the port - a failed installer
+        // must never leave the PC with the service stopped
+        // (reported 2027-01-01).
+        private static readonly string[] WatchdogTasks = {
+            "LabControlAgentWatchdog",
+            "LabControlAgentWatchdogBoot"
+        };
+
+        private bool WatchdogTaskExists(string name)
+        {
+            return Run("schtasks.exe",
+                "/query /tn " + name, false, 30000) == 0;
+        }
+
+        private void SetWatchdogTasks(bool enabled)
+        {
+            foreach (string name in WatchdogTasks)
+            {
+                try
+                {
+                    if (!WatchdogTaskExists(name)) continue;
+                    int code = Run("schtasks.exe",
+                        "/change /tn " + name +
+                        (enabled ? " /enable" : " /disable"),
+                        false, 30000);
+                    if (code != 0)
+                        Log("WARNING: could not " +
+                            (enabled ? "enable" : "disable") +
+                            " watchdog task " + name + ".");
+                }
+                catch { }
+            }
+        }
+
+        private void DeleteWatchdogTasks()
+        {
+            foreach (string name in WatchdogTasks)
+            {
+                try
+                {
+                    if (!WatchdogTaskExists(name)) continue;
+                    Run("schtasks.exe",
+                        "/delete /tn " + name + " /f",
+                        false, 30000);
+                }
+                catch { }
+            }
+        }
+
+        private string UpdateLockPath()
+        {
+            return Path.Combine(Dir, "update.lock");
+        }
+
+        private void BeginInstallGuard(bool deleteMarker)
+        {
+            Directory.CreateDirectory(Dir);
+            if (!ProtectFolder())
+                throw new Exception(
+                    "Could not lock down " + Dir +
+                    " (SYSTEM + Administrators only), so setup " +
+                    "did not change anything.");
+            SetWatchdogTasks(false);
+            if (deleteMarker)
+                DeleteDirFile(Path.Combine(Dir,
+                    "update-pending.txt"));
+            string written = WriteDirText(UpdateLockPath(),
+                DateTime.UtcNow.ToString(
+                    "yyyy-MM-dd HH:mm:ss") +
+                " UTC installer" + Environment.NewLine);
+            if (!string.Equals(written, UpdateLockPath(),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                DeleteDirFile(written);
+                SetWatchdogTasks(true);
+                throw new Exception(
+                    "Could not create the update lock in " + Dir +
+                    ", so setup did not change anything.");
+            }
+            ProtectFile(UpdateLockPath());
+        }
+
+        // Keep our lock fresh during a long install so the
+        // watchdog/agent never treat it as abandoned.
+        private void TouchUpdateLock()
+        {
+            try
+            {
+                string lockPath = UpdateLockPath();
+                if (File.Exists(lockPath) &&
+                    File.ReadAllText(lockPath)
+                        .IndexOf("installer") >= 0)
+                    File.SetLastWriteTimeUtc(lockPath,
+                        DateTime.UtcNow);
+            }
+            catch { }
+        }
+
+        private void RemoveOwnUpdateLock()
+        {
+            try
+            {
+                string lockPath = UpdateLockPath();
+                if (File.Exists(lockPath) &&
+                    File.ReadAllText(lockPath)
+                        .IndexOf("installer") >= 0)
+                    DeleteDirFile(lockPath);
+            }
+            catch { }
+        }
+
+        private void EndInstallGuard(bool completed,
+            bool reenableWatchdog, bool restartOnFailure)
+        {
+            try
+            {
+                if (!completed && restartOnFailure)
+                    TryRestartExistingService();
+            }
+            catch { }
+            RemoveOwnUpdateLock();
+            if (reenableWatchdog) SetWatchdogTasks(true);
+        }
+
+        // After a failed install/save, put the PC back the way
+        // it was: service running and port answering. Recreates
+        // the service if setup died between delete and create.
+        private void TryRestartExistingService()
+        {
+            if (!File.Exists(ExePath)) return;
+            string state = ServiceState();
+            if (state == "RUNNING" && PortListening()) return;
+            Log("Setup did not finish - restarting the existing " +
+                "Lab Control agent so this PC keeps answering...");
+            if (state.Length == 0 && File.Exists(ConfigPath))
+            {
+                Run("sc.exe",
+                    "create LabControl binPath= \"\"" + ExePath +
+                    "\"\" start= auto obj= LocalSystem " +
+                    "DisplayName= \"Lab Control Agent\"", false);
+                Run("sc.exe", "failure LabControl reset= 86400 " +
+                    "actions= restart/5000/restart/5000/restart/5000",
+                    false);
+                Run("sc.exe", "failureflag LabControl 1", false);
+            }
+            FreePort();
+            Run("sc.exe", "start LabControl", false);
+            bool running = WaitService("RUNNING", 20);
+            bool listening = false;
+            for (int i = 0; i < 20 && running; i++)
+            {
+                if (PortListening()) { listening = true; break; }
+                Thread.Sleep(1000);
+            }
+            if (running && listening)
+                Log("The previous agent is running again and " +
+                    "port 8765 is listening. This PC should " +
+                    "answer the app.");
+            else
+                Log("ERROR: the Lab Control agent could not be " +
+                    "restarted automatically. Restart the PC, " +
+                    "then check the LabControl service in " +
+                    "services.msc (it should be Running), or run " +
+                    "this installer again.");
         }
 
         private string RunCapture(string file, string args)
@@ -1127,8 +1511,27 @@ namespace LabControlSetup
                     "Enable .NET Framework 4.x in Windows Features.");
 
             WaitForUpdateScript();
-            Directory.CreateDirectory(Dir);
-            ProtectFolder();
+            // Before anything is stopped: watchdog tasks off,
+            // pending marker deleted, our update.lock created.
+            // The finally always removes the lock, re-enables
+            // the watchdog and, on failure, restarts the
+            // existing agent.
+            BeginInstallGuard(true);
+            bool completed = false;
+            try
+            {
+                DoInstallGuarded(token, password, csc);
+                completed = true;
+            }
+            finally
+            {
+                EndInstallGuard(completed, true, true);
+            }
+        }
+
+        private void DoInstallGuarded(string token, string password,
+            string csc)
+        {
             SetProgress(5);
             Log("Preparing...");
             RemoveOldService("LabUnlock");
@@ -1152,11 +1555,8 @@ namespace LabControlSetup
             string sourcePath = Path.Combine(Dir, "LabControlAgent.cs");
             string installedVersion;
             byte[] onlineAgent = FetchLatestAgent(out installedVersion);
-            if (onlineAgent != null)
-            {
-                File.WriteAllBytes(sourcePath, onlineAgent);
-            }
-            else
+            byte[] sourceBytes = onlineAgent;
+            if (sourceBytes == null)
             {
                 using (Stream stream = Assembly.GetExecutingAssembly()
                     .GetManifestResourceStream("LabControlAgent.cs"))
@@ -1164,11 +1564,29 @@ namespace LabControlSetup
                     if (stream == null)
                         throw new Exception(
                             "Embedded agent source is missing.");
-                    using (FileStream file = File.Create(sourcePath))
-                        stream.CopyTo(file);
+                    using (MemoryStream ms = new MemoryStream())
+                    {
+                        stream.CopyTo(ms);
+                        sourceBytes = ms.ToArray();
+                    }
                 }
             }
+            // An older LabControlAgent.cs can refuse a direct
+            // write (read-only, SYSTEM owner, deny ACE) even
+            // for an elevated administrator - that stopped the
+            // service and then failed the whole install
+            // (reported 2027-01-01). WriteDirFile prepares the
+            // file and falls back to a fresh copy; compile
+            // from whichever path was actually written.
+            sourcePath = WriteDirFile(sourcePath, sourceBytes);
+            ProtectFile(sourcePath);
+            TouchUpdateLock();
             string newExe = Path.Combine(Dir, "LabControlAgent.new.exe");
+            if (!DeleteDirFile(newExe))
+                newExe = Path.Combine(Dir,
+                    "LabControlAgent.new-" +
+                    Guid.NewGuid().ToString("N").Substring(0, 8) +
+                    ".exe");
             Log("Compiling the agent...");
             int code = Run(csc,
                 "/nologo /target:exe /out:\"" + newExe + "\"" +
@@ -1178,6 +1596,7 @@ namespace LabControlSetup
             {
                 Log("Compile failed once - retrying...");
                 Run("taskkill.exe", "/F /IM LabControlAgent.exe", false);
+                DeleteDirFile(newExe);
                 Thread.Sleep(2000);
                 code = Run(csc,
                     "/nologo /target:exe /out:\"" + newExe + "\"" +
@@ -1193,14 +1612,40 @@ namespace LabControlSetup
             code = Run(newExe, "--selftest", true);
             if (code != 0)
             {
-                try { File.Delete(newExe); } catch { }
+                DeleteDirFile(newExe);
                 throw new Exception("Self-test failed. " +
                     "The old agent was left untouched.");
             }
             SetProgress(50);
 
-            if (File.Exists(ExePath)) File.Delete(ExePath);
-            File.Move(newExe, ExePath);
+            string oldAside = null;
+            if (File.Exists(ExePath) && !DeleteDirFile(ExePath))
+            {
+                // The old exe refuses deletion (read-only / ACL):
+                // rename it aside instead so the new exe can
+                // still take its place.
+                oldAside = Path.Combine(Dir,
+                    "LabControlAgent.old-" +
+                    Guid.NewGuid().ToString("N").Substring(0, 8) +
+                    ".exe");
+                PrepareWritable(ExePath);
+                File.Move(ExePath, oldAside);
+            }
+            try
+            {
+                File.Move(newExe, ExePath);
+            }
+            catch
+            {
+                if (oldAside != null && !File.Exists(ExePath))
+                {
+                    try { File.Move(oldAside, ExePath); }
+                    catch { }
+                }
+                throw;
+            }
+            if (oldAside != null) DeleteDirFile(oldAside);
+            ProtectFile(ExePath);
             Log("Agent " + installedVersion + " installed.");
 
             WriteConfig(token, password);
@@ -1260,14 +1705,11 @@ namespace LabControlSetup
                 false);
             SetProgress(80);
 
-            // This installer puts a known version in place, so a
-            // pending-update marker or lock left by an earlier
-            // app-sent update must not make the watchdog restore
-            // the old backup exe over this install.
-            try { File.Delete(Path.Combine(Dir,
-                "update-pending.txt")); } catch { }
-            try { File.Delete(Path.Combine(Dir,
-                "update.lock")); } catch { }
+            // The pending marker was already deleted and the
+            // watchdog disabled before the service was stopped
+            // (BeginInstallGuard), so nothing can restore the
+            // old backup exe over this install.
+            TouchUpdateLock();
             Log("Starting the Lab Control service...");
             FreePort();
             Run("sc.exe", "start LabControl", false);
@@ -1419,6 +1861,25 @@ namespace LabControlSetup
                     "PIN/password first.", MessageBoxIcon.Information);
                 return;
             }
+            // Same watchdog guard as install, but the pending
+            // marker stays: the exe is not changing, so a
+            // pending update still has to prove itself.
+            BeginInstallGuard(false);
+            bool completed = false;
+            try
+            {
+                DoSaveChangesGuarded(token, password);
+                completed = true;
+            }
+            finally
+            {
+                EndInstallGuard(completed, true, true);
+            }
+        }
+
+        private void DoSaveChangesGuarded(string token,
+            string password)
+        {
             WriteConfig(token, password);
             StoreSelfCopy();
             ProtectFolder();
@@ -1427,8 +1888,18 @@ namespace LabControlSetup
             Run("sc.exe", "stop LabControl", false);
             WaitService("STOPPED", 10);
             FreePort();
+            TouchUpdateLock();
             Run("sc.exe", "start LabControl", false);
             bool running = WaitService("RUNNING", 15);
+            if (!running || !PortListening())
+            {
+                // Never leave the PC with the service stopped
+                // after a save: retry the restart and verify
+                // the port before reporting.
+                TryRestartExistingService();
+                running = ServiceState() == "RUNNING" &&
+                    PortListening();
+            }
             SetProgress(100);
             Log(running
                 ? "Service restarted with the new settings."
@@ -1444,6 +1915,24 @@ namespace LabControlSetup
         private void DoUninstall()
         {
             WaitForUpdateScript();
+            // Watchdog off + marker deleted first, or it could
+            // restore/start the agent again after uninstall.
+            BeginInstallGuard(true);
+            bool completed = false;
+            try
+            {
+                DoUninstallGuarded();
+                completed = true;
+            }
+            finally
+            {
+                EndInstallGuard(completed, false, false);
+                DeleteWatchdogTasks();
+            }
+        }
+
+        private void DoUninstallGuarded()
+        {
             Log("Removing the Lab Control agent...");
             SetProgress(20);
             Run("sc.exe", "stop LabControl", false);
