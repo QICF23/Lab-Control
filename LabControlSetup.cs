@@ -4,6 +4,7 @@
 // LabControl Windows service. Run it, enter the Master password and this PC's
 // sign-in PIN/password, and press Install. Nothing else to unzip.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -21,8 +22,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("7.0.1.0")]
-[assembly: AssemblyFileVersion("7.0.1.0")]
+[assembly: AssemblyVersion("7.1.0.0")]
+[assembly: AssemblyFileVersion("7.1.0.0")]
 
 namespace LabControlSetup
 {
@@ -76,7 +77,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "7.0.1";
+        internal const string AgentVersion = "7.1.0";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -84,6 +85,7 @@ namespace LabControlSetup
             Path.Combine(Dir, "config.txt");
 
         private Label statusLabel;
+        private Label subLabel;
         private Label ipLabel;
         private Label macLabel;
         private Label updateBadge;
@@ -102,6 +104,9 @@ namespace LabControlSetup
         private Button uninstallButton;
         private ProgressBar progress;
         private TextBox logBox;
+        private LinkLabel detailsLink;
+        private readonly List<Button> eyeButtons =
+            new List<Button>();
         private bool busy;
 
         public SetupForm()
@@ -113,6 +118,8 @@ namespace LabControlSetup
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             Font = new Font("Segoe UI", 10f);
+            AutoScaleDimensions = new SizeF(96f, 96f);
+            AutoScaleMode = AutoScaleMode.Dpi;
             BackColor = Color.White;
             try
             {
@@ -139,17 +146,15 @@ namespace LabControlSetup
             title.Location = new Point(22, 10);
             header.Controls.Add(title);
 
-            Label sub = new Label();
-            sub.Text = "PC Setup  \u2022  Agent " + AgentVersion;
-            sub.Font = new Font("Segoe UI", 10f);
-            sub.ForeColor = Color.FromArgb(84, 110, 104);
-            sub.AutoSize = true;
-            int titleWidth;
-            using (Graphics g = CreateGraphics())
-                titleWidth = (int)g.MeasureString(
-                    "Lab Control", title.Font).Width;
-            sub.Location = new Point(22 + titleWidth + 10, 26);
-            header.Controls.Add(sub);
+            subLabel = new Label();
+            subLabel.Text = "PC Setup  \u2022  Agent " + AgentVersion;
+            subLabel.Font = new Font("Segoe UI", 10f);
+            subLabel.ForeColor = Color.FromArgb(84, 110, 104);
+            subLabel.AutoSize = true;
+            int titleWidth = TextRenderer.MeasureText(
+                title.Text, title.Font).Width;
+            subLabel.Location = new Point(22 + titleWidth + 10, 26);
+            header.Controls.Add(subLabel);
 
             // Red badge beside the version, shown only when a newer
             // signed agent is online; the Update button beside it
@@ -162,7 +167,8 @@ namespace LabControlSetup
             updateBadge.AutoSize = true;
             updateBadge.Padding = new Padding(6, 2, 6, 2);
             updateBadge.Location = new Point(
-                22 + titleWidth + 10, 26);
+                subLabel.Left + TextRenderer.MeasureText(
+                    subLabel.Text, subLabel.Font).Width + 8, 24);
             updateBadge.Visible = false;
             header.Controls.Add(updateBadge);
 
@@ -178,7 +184,7 @@ namespace LabControlSetup
             headerUpdateButton.Visible = false;
             headerUpdateButton.Click += delegate
             {
-                if (VerifyCurrentToken()) RunAsync(DoInstall);
+                RunAsync(DoInstall);
             };
             header.Controls.Add(headerUpdateButton);
 
@@ -247,17 +253,16 @@ namespace LabControlSetup
             installButton.FlatStyle = FlatStyle.Flat;
             installButton.FlatAppearance.BorderColor =
                 Color.FromArgb(128, 190, 178);
-            installButton.Click += delegate { if (VerifyCurrentToken()) RunAsync(DoInstall); };
+            installButton.Click += delegate { RunAsync(DoInstall); };
 
             saveButton = AddButton("Save changes", 222, y, 150);
             saveButton.Height = 38;
-            saveButton.Click += delegate { if (VerifyCurrentToken()) RunAsync(DoSaveChanges); };
+            saveButton.Click += delegate { if (VerifyCurrentMasterPassword()) RunAsync(DoSaveChanges); };
 
             uninstallButton = AddButton("Uninstall", 382, y, 142);
             uninstallButton.Height = 38;
             uninstallButton.Click += delegate
             {
-                if (!VerifyCurrentToken()) return;
                 DialogResult r = MessageBox.Show(
                     "Remove the Lab Control agent from this PC?\n" +
                     "Your Master password and PIN/password settings will be kept, " +
@@ -276,6 +281,18 @@ namespace LabControlSetup
             Controls.Add(progress);
             y += 26;
 
+            detailsLink = new LinkLabel();
+            detailsLink.Text = "Show details";
+            detailsLink.AutoSize = true;
+            detailsLink.Location = new Point(22, y);
+            detailsLink.LinkColor = Color.FromArgb(0, 105, 92);
+            detailsLink.Click += delegate
+            {
+                ShowLog(!logBox.Visible);
+            };
+            Controls.Add(detailsLink);
+            y += 24;
+
             logBox = new TextBox();
             logBox.Multiline = true;
             logBox.ReadOnly = true;
@@ -284,7 +301,10 @@ namespace LabControlSetup
             logBox.Width = 502;
             logBox.Height = 96;
             logBox.Font = new Font("Consolas", 8.5f);
+            logBox.Visible = false;
             Controls.Add(logBox);
+            ClientSize = new Size(ClientSize.Width,
+                detailsLink.Bottom + 12);
 
             RefreshStatus();
             CheckOnlineUpdate();
@@ -334,6 +354,7 @@ namespace LabControlSetup
                 eye.Image = EyeIcon(shown);
                 toolTip.SetToolTip(eye, shown ? "Hide" : "Show");
             };
+            eyeButtons.Add(eye);
             Controls.Add(eye);
             return box;
         }
@@ -488,22 +509,13 @@ namespace LabControlSetup
                     BeginInvoke(new Action(delegate
                     {
                         updateBadge.Text = "Update " + latest;
-                        int subW;
-                        using (Graphics g = CreateGraphics())
-                            subW = (int)g.MeasureString(
-                                "PC Setup  \u2022  Agent " +
-                                AgentVersion,
-                                new Font("Segoe UI", 10f)).Width;
-                        int titleW;
-                        using (Graphics g = CreateGraphics())
-                            titleW = (int)g.MeasureString(
-                                "Lab Control",
-                                new Font("Segoe UI", 22f,
-                                    FontStyle.Bold)).Width;
+                        int subW = TextRenderer.MeasureText(
+                            subLabel.Text, subLabel.Font).Width;
                         updateBadge.Location = new Point(
-                            22 + titleW + 10 + subW + 10, 24);
+                            subLabel.Left + subW + 8, 24);
                         updateBadge.Visible = true;
                         headerUpdateButton.Visible = true;
+                        headerUpdateButton.Enabled = !busy;
                     }));
                 }
                 catch { }
@@ -523,13 +535,14 @@ namespace LabControlSetup
             else if (installed)
                 text = "Status: installed, service is " +
                     (state.Length > 0 ? state.ToLowerInvariant() : "not running") +
-                    ". Press Install to repair.";
+                    ". Press Setup again to repair.";
             else
                 text = "Status: not installed on this PC yet.";
             statusLabel.Text = text;
             installButton.Text = installed ? "Setup again" : "Install";
             saveButton.Enabled = config && !busy;
             uninstallButton.Enabled = installed && !busy;
+            SetButtonsEnabled(!busy);
             NetworkInfo(out ipValue, out macValue);
             if (ipLabel != null)
             {
@@ -539,7 +552,9 @@ namespace LabControlSetup
                 using (Graphics g = CreateGraphics())
                     ipW = (int)g.MeasureString(
                         ipLabel.Text, ipLabel.Font).Width;
-                copyIpButton.Location = new Point(24 + ipW + 2, 79);
+                copyIpButton.Location = new Point(24 + ipW + 2,
+                    ipLabel.Top + (ipLabel.Height -
+                        copyIpButton.Height) / 2);
                 macLabel.Text = "MAC: " +
                     (macValue.Length > 0 ? macValue : "-");
                 macLabel.Location =
@@ -548,8 +563,10 @@ namespace LabControlSetup
                 using (Graphics g = CreateGraphics())
                     macW = (int)g.MeasureString(
                         macLabel.Text, macLabel.Font).Width;
-                copyMacButton.Location =
-                    new Point(24 + ipW + 36 + macW + 2, 79);
+                copyMacButton.Location = new Point(
+                    24 + ipW + 36 + macW + 2,
+                    macLabel.Top + (macLabel.Height -
+                        copyMacButton.Height) / 2);
             }
             if (config)
             {
@@ -581,6 +598,7 @@ namespace LabControlSetup
                 BeginInvoke(new Action<string>(Log), message);
                 return;
             }
+            if (message.StartsWith("ERROR")) ShowLog(true);
             logBox.AppendText(message + Environment.NewLine);
         }
 
@@ -594,13 +612,57 @@ namespace LabControlSetup
             progress.Value = Math.Max(0, Math.Min(100, percent));
         }
 
+        // While work runs, every button is disabled: Setup
+        // again, Save changes, Uninstall, the header Update,
+        // the copy icons and the eye icons. Re-enabling leaves
+        // Save/Uninstall to RefreshStatus, which knows whether
+        // this PC is set up at all.
+        private void SetButtonsEnabled(bool enabled)
+        {
+            if (installButton != null)
+                installButton.Enabled = enabled;
+            if (headerUpdateButton != null)
+                headerUpdateButton.Enabled = enabled;
+            if (copyIpButton != null)
+                copyIpButton.Enabled = enabled;
+            if (copyMacButton != null)
+                copyMacButton.Enabled = enabled;
+            foreach (Button eye in eyeButtons)
+                eye.Enabled = enabled;
+            if (!enabled)
+            {
+                if (saveButton != null) saveButton.Enabled = false;
+                if (uninstallButton != null)
+                    uninstallButton.Enabled = false;
+            }
+        }
+
+        // The log box stays collapsed behind the "Show
+        // details" link until the user asks for it, work
+        // starts, or something goes wrong.
+        private void ShowLog(bool show)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action<bool>(ShowLog), show);
+                return;
+            }
+            if (logBox == null || detailsLink == null) return;
+            logBox.Visible = show;
+            detailsLink.Text = show ? "Hide details"
+                : "Show details";
+            // Heights come from the controls' current bounds,
+            // so they stay right after DPI auto-scaling.
+            ClientSize = new Size(ClientSize.Width,
+                (show ? logBox.Bottom : detailsLink.Bottom) + 12);
+        }
+
         private void RunAsync(Action work)
         {
             if (busy) return;
             busy = true;
-            installButton.Enabled = false;
-            saveButton.Enabled = false;
-            uninstallButton.Enabled = false;
+            SetButtonsEnabled(false);
+            ShowLog(true);
             progress.Value = 0;
             Thread t = new Thread(new ThreadStart(delegate()
             {
@@ -615,7 +677,7 @@ namespace LabControlSetup
                 BeginInvoke(new Action(delegate
                 {
                     busy = false;
-                    installButton.Enabled = true;
+                    SetButtonsEnabled(true);
                     RefreshStatus();
                 }));
             }));
@@ -627,22 +689,24 @@ namespace LabControlSetup
         {
             BeginInvoke(new Action(delegate
             {
+                if (icon == MessageBoxIcon.Error) ShowLog(true);
                 MessageBox.Show(text, "Lab Control PC Setup",
                     MessageBoxButtons.OK, icon);
             }));
         }
 
 
-        // ---------- current-token gate ----------
-        // Once this PC is set up, the stored token and PIN/password
-        // are never shown anywhere in this installer: the boxes stay
-        // empty and empty means "keep current". Changing the token
-        // or PIN/password, repairing, and uninstalling all require
-        // typing the CURRENT token first, so someone who merely
-        // opens this exe on the PC cannot see, change, or remove
-        // anything. Only the token's SHA-256 hash is stored, so the
-        // check compares hashes; the token itself is never read
-        // back. Administrator rights (UAC) are still required too.
+        // ---------- current Master password gate ----------
+        // Once this PC is set up, the stored Master password and
+        // PIN/password are never shown anywhere in this installer:
+        // the boxes stay empty and empty means "keep current".
+        // Only Save changes asks for the CURRENT Master password
+        // first, so the stored secrets cannot be replaced without
+        // knowing it. Setup again, the header Update and
+        // Uninstall do not ask: administrator rights (UAC) are
+        // the gate there. Only the Master password's derived
+        // hash is stored, so the check compares hashes; the
+        // secret itself is never read back.
         private string StoredTokenHash()
         {
             try
@@ -659,7 +723,7 @@ namespace LabControlSetup
             return null;
         }
 
-        private bool VerifyCurrentToken()
+        private bool VerifyCurrentMasterPassword()
         {
             // Repair a broken ACL BEFORE reading config: an
             // unreadable config must never look like first setup
@@ -2232,7 +2296,7 @@ namespace LabControlSetup
             Log("Agent " + installedVersion + " installed.");
 
             WriteConfig(token, password);
-            Log("Token and PIN/password saved (encrypted).");
+            Log("Master password and PIN/password saved (encrypted).");
             SetProgress(60);
 
             // Allow the service/helper to show the sign-in screen (SAS).
@@ -2357,7 +2421,7 @@ namespace LabControlSetup
                 "later update arrives from the phone app; a red badge " +
                 "on the menu shows when one is available.\n\n" +
                 "On the phone (same Wi-Fi) open the Lab Control app, " +
-                "enter the same token, then tap Discover to add this PC." +
+                "enter the same Master password, then tap Discover to add this PC." +
                 (ips.Length > 0 ? "\n\nThis PC: " + ips : ""),
                 MessageBoxIcon.Information);
         }
@@ -2545,7 +2609,7 @@ namespace LabControlSetup
                 ? "Service restarted with the new settings."
                 : "WARNING: service did not restart. Press Setup again.");
             ShowMessage(running
-                ? "Saved. Remember to use the same token in the phone app."
+                ? "Saved. Remember to use the same Master password in the phone app."
                 : "Saved, but the service did not restart. " +
                   "Press Setup again.",
                 running ? MessageBoxIcon.Information
@@ -2608,7 +2672,7 @@ namespace LabControlSetup
             Log("Service, firewall rule and SAS setting removed. " +
                 "Settings in " + Dir + " were kept.");
             ShowMessage("Lab Control has been removed from this PC.\n" +
-                "Your token and password settings were kept, so " +
+                "Your Master password and PIN/password settings were kept, so " +
                 "installing again later is easy.",
                 MessageBoxIcon.Information);
         }

@@ -113,6 +113,11 @@ public class MainActivity extends Activity {
 
     int BG, SURFACE, INK, MUTED, LINE, ACCENT, ACCENT_SOFT, NEUTRAL_SOFT,
             OK, OK_SOFT, BAD, BAD_SOFT, WARN, WARN_SOFT, FIELD_BG, FIELD_BORDER;
+    // Text-safe variants: status/accent wording uses these instead of the
+    // graphic colours above so small text stays readable in both modes.
+    // BADGE is the red update-count badge; ON_ACCENT is the tick/icon
+    // colour drawn on a solid ACCENT fill.
+    int ACCENT_TEXT, OK_TEXT, BAD_TEXT, WARN_TEXT, BADGE, ON_ACCENT;
     int TOUCH, ROW, SMALL; // tap-target sizes, set once density is known
     static final String TOKEN_KEY_ALIAS = "labcontrol_token_key";
     int filterStatus = 0;          // 0 all, 1 online, 2 offline
@@ -127,7 +132,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "7.0.1";
+    static final String BUNDLED_AGENT_VERSION = "7.1.0";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -273,6 +278,8 @@ public class MainActivity extends Activity {
         t.setTextSize(sp);
         t.setTextColor(color);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        // Bengali glyphs need a little more vertical room than Latin.
+        if (!I18n.isEnglish(this)) t.setLineSpacing(0, 1.2f);
         return t;
     }
 
@@ -411,18 +418,26 @@ public class MainActivity extends Activity {
         });
     }
 
-    Button filledButton(String label, int iconRes) {
-        Button b = baseButton(label, ACCENT, ACCENT_SOFT, false);
+    // The one primary-button style: soft accent fill, accent-text wording.
+    Button softButton(String label, int iconRes) {
+        Button b = baseButton(label, ACCENT_TEXT, ACCENT_SOFT, false);
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        if (iconRes != 0) setIconLabel(b, label, iconRes, ACCENT, 18);
+        if (iconRes != 0) setIconLabel(b, label, iconRes, ACCENT_TEXT, 18);
         return b;
     }
 
-    Button softButton(String label, int iconRes) {
-        Button b = baseButton(label, ACCENT, ACCENT_SOFT, false);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        if (iconRes != 0) setIconLabel(b, label, iconRes, ACCENT, 18);
-        return b;
+    // Thin section divider.
+    View divider() {
+        View v = new View(this);
+        v.setBackgroundColor(LINE);
+        return v;
+    }
+
+    // ACCENT tint for every progress bar (fill, track and spinner).
+    void tintProgress(ProgressBar bar) {
+        bar.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(NEUTRAL_SOFT));
+        bar.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
     }
 
     Button neutralButton(String label, int iconRes) {
@@ -476,9 +491,15 @@ public class MainActivity extends Activity {
         e.setTextSize(15);
         e.setTextColor(INK);
         e.setHintTextColor(MUTED);
-        GradientDrawable bg = bordered(FIELD_BG, 11);
+        final GradientDrawable bg = bordered(FIELD_BG, 11);
         bg.setStroke(dp(1), FIELD_BORDER);
         e.setBackground(bg);
+        e.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            public void onFocusChange(View v, boolean hasFocus) {
+                if (hasFocus) bg.setStroke(dp(2), ACCENT);
+                else bg.setStroke(dp(1), FIELD_BORDER);
+            }
+        });
         e.setPadding(dp(13), dp(11), dp(13), dp(11));
         e.setSingleLine(true);
         if (password) e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -620,11 +641,11 @@ public class MainActivity extends Activity {
         menuWrap.addView(menuBtn, new android.widget.FrameLayout.LayoutParams(TOUCH, TOUCH));
         menuBadge = text("", 10, Color.WHITE, true);
         menuBadge.setGravity(Gravity.CENTER);
-        menuBadge.setPadding(dp(4), 0, dp(4), 0);
-        menuBadge.setBackground(rounded(0xFFE53935, 9));
+        menuBadge.setPadding(dp(6), dp(1), dp(6), dp(1));
+        menuBadge.setBackground(rounded(BADGE, 9));
         menuBadge.setVisibility(View.GONE);
         android.widget.FrameLayout.LayoutParams mbp =
-                new android.widget.FrameLayout.LayoutParams(-2, dp(16));
+                new android.widget.FrameLayout.LayoutParams(-2, dp(18));
         mbp.gravity = Gravity.TOP | Gravity.END;
         mbp.topMargin = dp(2);
         menuWrap.addView(menuBadge, mbp);
@@ -734,7 +755,7 @@ public class MainActivity extends Activity {
         // (2) section label for the bulk actions
         root.addView(text(t("দ্রুত অ্যাকশন (সব পিসি)", "Quick actions (all PCs)"), 13, MUTED, true), lpTop(-1, -2, 0, 0));
 
-        headline = filledButton(t("সব চালু ও আনলক", "Turn on & unlock all"), R.drawable.ic_power);
+        headline = softButton(t("সব চালু ও আনলক", "Turn on & unlock all"), R.drawable.ic_power);
         headline.setTextSize(16);
         headline.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { bulkWakeClick(); }
@@ -748,9 +769,9 @@ public class MainActivity extends Activity {
         allUnlock.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { bulkClick("unlock"); } });
         allLock = neutralButton(t("সব লক", "Lock all"), R.drawable.ic_lock);
         allLock.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { bulkClick("lock"); } });
-        allOff = baseButton(t("সব বন্ধ", "Shut down all"), BAD, BAD_SOFT, false);
+        allOff = baseButton(t("সব বন্ধ", "Shut down all"), BAD_TEXT, BAD_SOFT, false);
         allOff.setTypeface(Typeface.DEFAULT_BOLD);
-        setIconLabel(allOff, t("সব বন্ধ", "Shut down all"), R.drawable.ic_power, BAD, 18);
+        setIconLabel(allOff, t("সব বন্ধ", "Shut down all"), R.drawable.ic_power, BAD_TEXT, 18);
         allOff.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { bulkClick("shutdown"); } });
         fitQuickRow(new Button[]{allUnlock, allLock, allOff},
                 new String[]{t("সব আনলক", "Unlock all"), t("সব লক", "Lock all"),
@@ -761,19 +782,30 @@ public class MainActivity extends Activity {
         row1.addView(gap(8), lp(dp(8), 1, 0));
         row1.addView(allOff, lp(0, ROW, 1));
 
-        android.widget.FrameLayout discoverWrap = new android.widget.FrameLayout(this);
-        discoverBtn = neutralButton(t("নেটওয়ার্কে পিসি খুঁজুন", "Find PCs on the network"), R.drawable.ic_search);
+        // Label and spinner sit side by side in one centred row, so the
+        // spinner always follows the label in either language instead of
+        // sitting at a hard-coded offset from the centre.
+        discoverBtn = new LinearLayout(this);
+        discoverBtn.setOrientation(LinearLayout.HORIZONTAL);
+        discoverBtn.setGravity(Gravity.CENTER);
+        discoverBtn.setBackground(ripple(bordered(SURFACE, 12)));
+        discoverBtn.setClickable(true);
+        discoverBtn.setContentDescription(t("নেটওয়ার্কে পিসি খুঁজুন", "Find PCs on the network"));
         discoverBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { discover(); } });
+        ImageView discoverIcon = new ImageView(this);
+        discoverIcon.setImageDrawable(icon(R.drawable.ic_search, MUTED, 18));
+        discoverBtn.addView(discoverIcon, lp(dp(18), dp(18), 0));
+        discoverLabel = text(t("নেটওয়ার্কে পিসি খুঁজুন", "Find PCs on the network"), 14, INK, false);
+        LinearLayout.LayoutParams dlp = lp(-2, -2, 0);
+        dlp.leftMargin = dp(8);
+        discoverBtn.addView(discoverLabel, dlp);
         discoverSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
-        discoverSpinner.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+        tintProgress(discoverSpinner);
         discoverSpinner.setVisibility(View.GONE);
-        discoverWrap.addView(discoverBtn, new android.widget.FrameLayout.LayoutParams(-1, ROW));
-        android.widget.FrameLayout.LayoutParams dsp =
-                new android.widget.FrameLayout.LayoutParams(dp(20), dp(20));
-        dsp.gravity = Gravity.CENTER;
-        discoverSpinner.setTranslationX(dp(82)); // just right of the centred label
-        discoverWrap.addView(discoverSpinner, dsp);
-        root.addView(discoverWrap, lpTop(-1, ROW, 0, 8));
+        LinearLayout.LayoutParams dsp = lp(dp(20), dp(20), 0);
+        dsp.leftMargin = dp(8);
+        discoverBtn.addView(discoverSpinner, dsp);
+        root.addView(discoverBtn, lpTop(-1, ROW, 0, 8));
 
         LinearLayout listHeader = new LinearLayout(this);
         listHeader.setOrientation(LinearLayout.HORIZONTAL);
@@ -1005,10 +1037,12 @@ public class MainActivity extends Activity {
         final EditText pinF = field(t("PIN দিন", "Enter PIN"), false);
         pinF.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         pinF.setGravity(Gravity.CENTER);
+        pinF.setTextSize(22);
+        pinF.setLetterSpacing(0.3f);
         row.addView(pinRow(pinF, ROW), lp(0, ROW, 1));
         if (biometricAvailable()) {
             ImageButton finger = new ImageButton(this);
-            finger.setImageDrawable(icon(R.drawable.ic_fingerprint, Color.WHITE, 26));
+            finger.setImageDrawable(icon(R.drawable.ic_fingerprint, ON_ACCENT, 26));
             finger.setBackground(ripple(rounded(ACCENT, 12)));
             finger.setContentDescription(t("ফিঙ্গারপ্রিন্ট দিয়ে আনলক", "Unlock with fingerprint"));
             finger.setOnClickListener(new View.OnClickListener() {
@@ -1020,7 +1054,7 @@ public class MainActivity extends Activity {
         }
         v.addView(row, lpTop(-1, -2, 0, 18));
 
-        Button go = filledButton(t("আনলক", "Unlock"), 0);
+        Button go = softButton(t("আনলক", "Unlock"), 0);
         go.setOnClickListener(new View.OnClickListener() {
             public void onClick(View vv) {
                 String val = pinF.getText().toString().trim();
@@ -1355,8 +1389,8 @@ public class MainActivity extends Activity {
                 if (upd > 0) {
                     TextView badge = text(String.valueOf(upd), 11, Color.WHITE, true);
                     badge.setGravity(Gravity.CENTER);
-                    badge.setPadding(dp(7), dp(1), dp(7), dp(1));
-                    badge.setBackground(rounded(0xFFE53935, 10));
+                    badge.setPadding(dp(9), dp(3), dp(9), dp(3));
+                    badge.setBackground(rounded(BADGE, 10));
                     LinearLayout.LayoutParams bpp = lp(-2, -2, 0);
                     bpp.leftMargin = dp(10);
                     row.addView(badge, bpp);
@@ -1377,6 +1411,12 @@ public class MainActivity extends Activity {
                 }
             });
             panel.addView(row, lp(-1, dp(52), 0));
+            if (i < labels.length - 1) {
+                LinearLayout.LayoutParams dvp = lp(-1, Math.max(1, dp(1)), 0);
+                dvp.leftMargin = dp(54);
+                dvp.rightMargin = dp(16);
+                panel.addView(divider(), dvp);
+            }
         }
         View footLine = new View(this);
         footLine.setBackgroundColor(LINE);
@@ -1387,7 +1427,7 @@ public class MainActivity extends Activity {
                 + t("\nডেভেলপার: Rahmatullah Borhan", "\nDeveloper: Rahmatullah Borhan"),
                 12, MUTED, false);
         footer.setPadding(dp(20), dp(10), dp(20), dp(4));
-        footer.setLineSpacing(0, 1.25f);
+        footer.setLineSpacing(0, 1.2f);
         panel.addView(footer, lp(-1, -2, 0));
         ScrollView menuScroll = new ScrollView(this);
         menuScroll.setBackgroundColor(SURFACE);
@@ -1521,9 +1561,9 @@ public class MainActivity extends Activity {
         LinearLayout box = dialogBox();
         TextView msg = text(t("পিসিতে agent বসানোর LabControlSetup.exe ফাইলটি ফোনে ডাউনলোড করে পিসিতে নিতে পারেন, ", "You can download LabControlSetup.exe for installing the agent on the PC to your phone and take it to the PC, ")
                 + t("অথবা লিংকটি কপি/শেয়ার করে সরাসরি পিসিতে পাঠাতে পারেন।", "or copy/share the link to send it straight to the PC."), 14, INK, false);
-        msg.setLineSpacing(0, 1.3f);
+        msg.setLineSpacing(0, 1.2f);
         box.addView(msg);
-        TextView link = text(SETUP_PAGE, 14, ACCENT, false);
+        TextView link = text(SETUP_PAGE, 14, ACCENT_TEXT, false);
         box.addView(link, lpTop(-1, -2, 0, 12));
         final AlertDialog dlg = new TrackedBuilder(this)
                 .setTitle(t("পিসি সেটআপ ফাইল", "PC setup file"))
@@ -1537,7 +1577,7 @@ public class MainActivity extends Activity {
         String dlLabel = t("ডাউনলোড", "Download");
         Button copy = neutralButton(copyLabel, 0);
         Button share = neutralButton(shareLabel, 0);
-        Button dl = filledButton(dlLabel, 0);
+        Button dl = softButton(dlLabel, 0);
         Button[] btns = {copy, share, dl};
         for (Button b : btns) {
             b.setTextSize(12);
@@ -1587,7 +1627,7 @@ public class MainActivity extends Activity {
                     (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
             if (am != null && !am.canScheduleExactAlarms()) {
                 TextView warn = text(t("সতর্কতা: Alarms অনুমতি দেওয়া নেই, তাই সময়সূচি ঠিক সময়ে নাও চলতে পারে। সময়সূচি চালু করলে অনুমতি চাওয়া হবে।", "Warning: the Alarms permission is not granted, so the schedule may not run on time. Permission will be asked when you turn a schedule on."),
-                        12, 0xFFB3261E, false);
+                        12, WARN_TEXT, false);
                 box.addView(warn, lpTop(-1, -2, 0, 0));
             }
         }
@@ -1619,13 +1659,18 @@ public class MainActivity extends Activity {
         info.addView(labelView);
         final boolean enabled = prefs.getBoolean(key + "_enabled", false);
         final TextView state = text(enabled ? t("চালু আছে", "On") : t("বন্ধ আছে", "Off"),
-                12, enabled ? ACCENT : MUTED, false);
+                12, enabled ? ACCENT_TEXT : MUTED, false);
         info.addView(state);
         row.addView(info, lp(0, -2, 1));
 
         android.widget.Switch sw = new android.widget.Switch(this);
         sw.setChecked(enabled);
         sw.setShowText(false);
+        int[][] swStates = {{android.R.attr.state_checked}, {}};
+        sw.setThumbTintList(new ColorStateList(swStates,
+                new int[]{ACCENT, MUTED}));
+        sw.setTrackTintList(new ColorStateList(swStates,
+                new int[]{ACCENT_SOFT, NEUTRAL_SOFT}));
         LinearLayout.LayoutParams swp = lp(-2, -2, 0);
         swp.leftMargin = dp(6);
         row.addView(sw, swp);
@@ -1658,7 +1703,7 @@ public class MainActivity extends Activity {
         colon.setPadding(dp(3), 0, dp(3), 0);
         timeRow.addView(colon, lp(-2, -2, 0));
         timeRow.addView(minF, lp(dp(48), ROW, 0));
-        final TextView ampm = text(pm[0] ? "PM" : "AM", 13, ACCENT, true);
+        final TextView ampm = text(pm[0] ? "PM" : "AM", 13, ACCENT_TEXT, true);
         ampm.setGravity(Gravity.CENTER);
         ampm.setPadding(dp(6), dp(8), dp(6), dp(8));
         ampm.setBackground(ripple(rounded(SURFACE, 10)));
@@ -1718,7 +1763,7 @@ public class MainActivity extends Activity {
                 ScheduleReceiver.arm(MainActivity.this);
                 if (now) ensureExactAlarmPermission();
                 state.setText(now ? t("চালু আছে", "On") : t("বন্ধ আছে", "Off"));
-                state.setTextColor(now ? ACCENT : MUTED);
+                state.setTextColor(now ? ACCENT_TEXT : MUTED);
             }
         });
 
@@ -1732,7 +1777,7 @@ public class MainActivity extends Activity {
             final int day = order[i];
             final TextView chip = text(dayNames[i], 12, INK, false);
             chip.setGravity(Gravity.CENTER);
-            chip.setPadding(dp(2), dp(6), dp(2), dp(6));
+            chip.setPadding(dp(4), dp(8), dp(4), dp(8));
             styleDayChip(chip, scheduleDayEnabled(key, day));
             chip.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
@@ -1751,8 +1796,13 @@ public class MainActivity extends Activity {
     }
 
     void styleDayChip(TextView chip, boolean on) {
-        chip.setTextColor(on ? Color.WHITE : MUTED);
-        chip.setBackground(ripple(rounded(on ? ACCENT : SURFACE, 10)));
+        // Soft selection, like the filter chips: accent-soft fill with
+        // accent-text wording and an accent border, no solid fill.
+        chip.setTextColor(on ? ACCENT_TEXT : MUTED);
+        chip.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        GradientDrawable bg = on ? rounded(ACCENT_SOFT, 10) : bordered(SURFACE, 10);
+        if (on) bg.setStroke(dp(1), ACCENT);
+        chip.setBackground(ripple(bg));
     }
 
     boolean scheduleDayEnabled(String key, int day) {
@@ -1787,46 +1837,90 @@ public class MainActivity extends Activity {
         }
     }
 
+    // One setup-guide block: a numbered circle for the steps (null for
+    // the plain sections), then the title and body beside it.
+    View guideBlock(String number, String title, String bodyText) {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams bp = lpTop(-1, -2, 0, 16);
+        block.setLayoutParams(bp);
+        block.addView(divider(), lp(-1, Math.max(1, dp(1)), 0));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.TOP);
+        if (number != null) {
+            TextView circle = text(number, 14, ACCENT_TEXT, true);
+            circle.setGravity(Gravity.CENTER);
+            GradientDrawable oval = new GradientDrawable();
+            oval.setShape(GradientDrawable.OVAL);
+            oval.setColor(ACCENT_SOFT);
+            oval.setStroke(dp(1), ACCENT);
+            circle.setBackground(oval);
+            LinearLayout.LayoutParams cp = lp(dp(28), dp(28), 0);
+            cp.rightMargin = dp(10);
+            cp.topMargin = dp(12);
+            row.addView(circle, cp);
+        }
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(text(title, 14, INK, true), lpTop(-1, -2, 0, 12));
+        texts.addView(text(bodyText, 14, INK, false), lpTop(-1, -2, 0, 4));
+        row.addView(texts, lp(0, -2, 1));
+        block.addView(row);
+        return block;
+    }
+
     void setupGuideDialog() {
         LinearLayout box = dialogBox();
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
-        TextView body = text(
-            t("Lab Control দিয়ে ফোন থেকে ল্যাবের সব পিসি অন, আনলক, লক ও বন্ধ করা যায়।\n\n", "With Lab Control you can turn on, unlock, lock and shut down all the lab PCs from your phone.\n\n")
-            + t("যা যা লাগবে\n", "What you need\n")
-            + t("• প্রতিটি পিসিতে Lab Control agent (একবার সেটআপ)\n", "• The Lab Control agent on each PC (one-time setup)\n")
+        // Same guide content, laid out as one block per step with a
+        // numbered circle, instead of one long wall of text.
+        LinearLayout guide = new LinearLayout(this);
+        guide.setOrientation(LinearLayout.VERTICAL);
+        guide.addView(text(
+            t("Lab Control দিয়ে ফোন থেকে ল্যাবের সব পিসি অন, আনলক, লক ও বন্ধ করা যায়।", "With Lab Control you can turn on, unlock, lock and shut down all the lab PCs from your phone."),
+            14, INK, false));
+        guide.addView(guideBlock(null,
+            t("যা যা লাগবে", "What you need"),
+            t("• প্রতিটি পিসিতে Lab Control agent (একবার সেটআপ)\n", "• The Lab Control agent on each PC (one-time setup)\n")
             + t("• ফোন ও পিসি একই Wi-Fi / নেটওয়ার্কে\n", "• Phone and PCs on the same Wi-Fi / network\n")
-            + t("• পিসি অন করতে LAN কেবল লাগানো থাকা ভালো\n\n", "• A LAN cable should be connected to turn a PC on\n\n")
-            + t("ধাপ ১: পিসিতে সেটআপ (প্রতিটি পিসিতে একবার)\n", "Step 1: Set up the PC (once on each PC)\n")
-            + t("মেনু থেকে \"পিসি সেটআপ ফাইল\" ডাউনলোড করে LabControlSetup.exe ফাইলটি পিসিতে নিন। ", "From the menu, download the \"PC setup file\" and take LabControlSetup.exe to the PC. ")
+            + t("• পিসি অন করতে LAN কেবল লাগানো থাকা ভালো", "• A LAN cable should be connected to turn a PC on")));
+        guide.addView(guideBlock(t("১", "1"),
+            t("পিসিতে সেটআপ (প্রতিটি পিসিতে একবার)", "Set up the PC (once on each PC)"),
+            t("মেনু থেকে \"পিসি সেটআপ ফাইল\" ডাউনলোড করে LabControlSetup.exe ফাইলটি পিসিতে নিন। ", "From the menu, download the \"PC setup file\" and take LabControlSetup.exe to the PC. ")
             + t("LabControlSetup.exe চালান। নীল সতর্কবার্তা (Windows protected your PC) এলে প্রথমে More info চাপুন, তারপর Run anyway বোতাম আসবে, সেটা চাপুন। এরপর Windows অনুমতি চাইলে Yes দিন। ", "Run LabControlSetup.exe. If the blue warning (Windows protected your PC) appears, first tap More info, then a Run anyway button will appear - tap that. Then choose Yes if Windows asks for permission. ")
             + t("নিজের পছন্দের Master password লিখুন (সব পিসি ও ফোনে একই), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিয়ে Install চাপুন, ", "Type your own Master password (the same on every PC and the phone), then that PC's sign-in PIN or password and press Install, ")
-            + t("লক স্ক্রিনে যেটা চায় ঠিক সেটাই। এই সেটআপ প্রতিটি পিসিতে একবারই করতে হবে; এরপরের সব আপডেট অ্যাপ থেকেই যাবে, exe আর চালাতে হবে না।\n\n", "exactly what the lock screen asks for. This setup is done only once on each PC; every later update comes from the app, so you never need to run the exe again.\n\n")
-            + t("ধাপ ২: ফোনে Master password\n", "Step 2: Master password on the phone\n")
-            + t("অ্যাপের মেনু থেকে মাস্টার পাসওয়ার্ডে গিয়ে একই password লিখুন।\n\n", "Go to Master password in the app menu and type the same password.\n\n")
-            + t("ধাপ ৩: পিসি খোঁজা\n", "Step 3: Find the PCs\n")
-            + t("ফোন ল্যাবের Wi-Fi-তে যুক্ত করে \"নেটওয়ার্কে পিসি খুঁজুন\" চাপুন। ", "Join the lab Wi-Fi on your phone and tap \"Find PCs on the network\". ")
+            + t("লক স্ক্রিনে যেটা চায় ঠিক সেটাই। এই সেটআপ প্রতিটি পিসিতে একবারই করতে হবে; এরপরের সব আপডেট অ্যাপ থেকেই যাবে, exe আর চালাতে হবে না।", "exactly what the lock screen asks for. This setup is done only once on each PC; every later update comes from the app, so you never need to run the exe again.")));
+        guide.addView(guideBlock(t("২", "2"),
+            t("ফোনে Master password", "Master password on the phone"),
+            t("অ্যাপের মেনু থেকে মাস্টার পাসওয়ার্ডে গিয়ে একই password লিখুন।", "Go to Master password in the app menu and type the same password.")));
+        guide.addView(guideBlock(t("৩", "3"),
+            t("পিসি খোঁজা", "Find the PCs"),
+            t("ফোন ল্যাবের Wi-Fi-তে যুক্ত করে \"নেটওয়ার্কে পিসি খুঁজুন\" চাপুন। ", "Join the lab Wi-Fi on your phone and tap \"Find PCs on the network\". ")
             + t("চালু পিসিগুলো নাম, IP ও MACসহ তালিকায় আসবে। ", "PCs that are on will appear in the list with their name, IP and MAC. ")
-            + t("যে Wi-Fi-তে থাকবেন, শুধু সেই Wi-Fi-র পিসিই দেখাবে।\n\n", "Only the PCs of the Wi-Fi you are on will be shown.\n\n")
-            + t("ধাপ ৪: ব্যবহার\n", "Step 4: Use\n")
-            + t("\"সব চালু ও আনলক\" চাপলে বন্ধ পিসি অন হয়ে আনলক হবে, কয়েক মিনিট লাগতে পারে। ", "Tap \"Turn on & unlock all\" and PCs that are off will turn on and unlock; it may take a few minutes. ")
+            + t("যে Wi-Fi-তে থাকবেন, শুধু সেই Wi-Fi-র পিসিই দেখাবে।", "Only the PCs of the Wi-Fi you are on will be shown.")));
+        guide.addView(guideBlock(t("৪", "4"),
+            t("ব্যবহার", "Use"),
+            t("\"সব চালু ও আনলক\" চাপলে বন্ধ পিসি অন হয়ে আনলক হবে, কয়েক মিনিট লাগতে পারে। ", "Tap \"Turn on & unlock all\" and PCs that are off will turn on and unlock; it may take a few minutes. ")
             + t("একটি পিসির কার্ড থেকেও আলাদা করে অন, আনলক, লক, স্লিপ, রিস্টার্ট, বন্ধ করা যায়। ", "From a PC's card you can also turn it on, unlock, lock, sleep, restart or shut it down individually. ")
-            + t("পিসির কার্ডে লম্বা চাপ দিলে একসঙ্গে অনেক পিসি নির্বাচন করে কাজ করা, গ্রুপের নাম দেওয়া বা মুছে ফেলা যায়।\n\n", "Long-press a PC's card to select several PCs at once and act on them, set a group name, or remove them.\n\n")
-            + t("পিসি অন না হলে\n", "If a PC does not turn on\n")
-            + t("• LAN কেবল ও বিদ্যুৎ সংযোগ আছে কি না দেখুন\n", "• Check the LAN cable and power connection\n")
+            + t("পিসির কার্ডে লম্বা চাপ দিলে একসঙ্গে অনেক পিসি নির্বাচন করে কাজ করা, গ্রুপের নাম দেওয়া বা মুছে ফেলা যায়।", "Long-press a PC's card to select several PCs at once and act on them, set a group name, or remove them.")));
+        guide.addView(guideBlock(null,
+            t("পিসি অন না হলে", "If a PC does not turn on"),
+            t("• LAN কেবল ও বিদ্যুৎ সংযোগ আছে কি না দেখুন\n", "• Check the LAN cable and power connection\n")
             + t("• পিসিতে LabControlSetup.exe আবার administrator হিসেবে চালান (Wake-on-LAN সেটিং ইনস্টলের সময়ই চালু হয়)\n", "• Run LabControlSetup.exe again on the PC as administrator (Wake-on-LAN settings are turned on during install)\n")
             + t("• তবু না হলে BIOS সেটআপে Wake on LAN / Power On by PCI-E চালু করুন\n", "• If it still does not work, turn on Wake on LAN / Power On by PCI-E in the BIOS setup\n")
-            + t("• Wi-Fi দিয়ে বন্ধ পিসি জাগানো বেশিরভাগ ক্ষেত্রে কাজ করে না\n\n", "• Waking a PC that is off over Wi-Fi usually does not work\n\n")
-            + t("সমস্যা হলে\n", "If something goes wrong\n")
-            + t("• পিসি পাওয়া যাচ্ছে না: পিসি চালু ও একই Wi-Fi-তে আছে কি না, agent চলছে কি না দেখুন\n", "• PC not found: check the PC is on, on the same Wi-Fi, and the agent is running\n")
+            + t("• Wi-Fi দিয়ে বন্ধ পিসি জাগানো বেশিরভাগ ক্ষেত্রে কাজ করে না", "• Waking a PC that is off over Wi-Fi usually does not work")));
+        guide.addView(guideBlock(null,
+            t("সমস্যা হলে", "If something goes wrong"),
+            t("• পিসি পাওয়া যাচ্ছে না: পিসি চালু ও একই Wi-Fi-তে আছে কি না, agent চলছে কি না দেখুন\n", "• PC not found: check the PC is on, on the same Wi-Fi, and the agent is running\n")
             + t("• Password ভুল দেখালে: ফোন ও পিসিতে একই Master password লেখা হয়েছে কি না মিলিয়ে নিন\n", "• If it says the password is wrong: check the same Master password was typed on the phone and the PC\n")
             + t("• আনলক না হলে: পিসির PIN/পাসওয়ার্ড বদলে থাকলে পিসিতে LabControlSetup.exe খুলে Save changes দিয়ে হালনাগাদ করুন\n", "• If it does not unlock: if the PC's PIN/password has changed, open LabControlSetup.exe on the PC and use Save changes to update it\n")
-            + t("• পিসির IP বদলে গেলে আবার \"নেটওয়ার্কে পিসি খুঁজুন\" চাপুন, রাউটারে DHCP reservation করে রাখলে IP বদলাবে না\n\n", "• If a PC's IP changes, tap \"Find PCs on the network\" again; a DHCP reservation on the router keeps the IP fixed\n\n")
-            + t("নিরাপত্তা\n", "Security\n")
-            + t("Master password কারও সঙ্গে শেয়ার করবেন না। অ্যাপটি শুধু নিজের নেটওয়ার্কে কাজ করে, ", "Do not share the Master password with anyone. The app works only on your own network; ")
-            + t("রাউটারে port forwarding করবেন না। অ্যাপ লক চালু করে রাখলে অন্য কেউ ফোন হাতে পেলেও পিসি নিয়ন্ত্রণ করতে পারবে না।", "do not set up port forwarding on the router. With app lock on, someone else holding your phone still cannot control the PCs."),
-            14, INK, false);
-        body.setLineSpacing(0, 1.3f);
-        scroll.addView(body);
+            + t("• পিসির IP বদলে গেলে আবার \"নেটওয়ার্কে পিসি খুঁজুন\" চাপুন, রাউটারে DHCP reservation করে রাখলে IP বদলাবে না", "• If a PC's IP changes, tap \"Find PCs on the network\" again; a DHCP reservation on the router keeps the IP fixed")));
+        guide.addView(guideBlock(null,
+            t("নিরাপত্তা", "Security"),
+            t("Master password কারও সঙ্গে শেয়ার করবেন না। অ্যাপটি শুধু নিজের নেটওয়ার্কে কাজ করে, ", "Do not share the Master password with anyone. The app works only on your own network; ")
+            + t("রাউটারে port forwarding করবেন না। অ্যাপ লক চালু করে রাখলে অন্য কেউ ফোন হাতে পেলেও পিসি নিয়ন্ত্রণ করতে পারবে না।", "do not set up port forwarding on the router. With app lock on, someone else holding your phone still cannot control the PCs.")));
+        scroll.addView(guide);
         box.addView(scroll, lp(-1, dialogScrollHeight(480), 0));
         final AlertDialog guideDlg = new TrackedBuilder(this)
                 .setTitle(t("সেটআপ নির্দেশিকা", "Setup guide"))
@@ -1842,7 +1936,7 @@ public class MainActivity extends Activity {
         String okLabel = t("ঠিক আছে", "OK");
         Button dl = neutralButton(dlLabel, 0);
         Button wiz = neutralButton(wizLabel, 0);
-        Button ok = filledButton(okLabel, 0);
+        Button ok = softButton(okLabel, 0);
         Button[] guideBtns = {dl, wiz, ok};
         for (Button b : guideBtns) {
             b.setTextSize(12);
@@ -1966,93 +2060,27 @@ public class MainActivity extends Activity {
         box.addView(text(t("নিজের পছন্দের password, সব পিসি ও ফোনে একই। কমপক্ষে ৬ অক্ষর, লম্বা হলে শক্তিশালী।",
                 "Your own password, the same on every PC and the phone. At least 6 characters; longer is stronger."),
                 12, MUTED, false), lpTop(-1, -2, 0, 6));
-        final Button usePass = filledButton(t("এই password ব্যবহার করুন", "Use this password"), 0);
+        final Button usePass = softButton(t("এই password ব্যবহার করুন", "Use this password"), 0);
         box.addView(usePass, lpTop(-1, ROW, 0, 10));
+
+        // Divider between the two sections: set/change the password
+        // on this phone above, change it on every PC below.
+        LinearLayout.LayoutParams dvp = lpTop(-1, Math.max(1, dp(1)), 0, 18);
+        box.addView(divider(), dvp);
 
         // Change the Master password on every PC from here, so the
         // owner does not walk to 20 PCs. The current password must
-        // already work; a forgotten password is reset from here
-        // (that PC's Windows administrator sign-in password).
-        box.addView(text(t("সব পিসিতে password বদলান", "Change password on all PCs"), 13, INK, true), lpTop(-1, -2, 0, 18));
+        // already work on each PC for the change to go through.
+        box.addView(text(t("সব পিসিতে password বদলান", "Change password on all PCs"), 13, INK, true), lpTop(-1, -2, 0, 16));
         final EditText newPassF = field(t("নতুন Master password", "New Master password"), true);
         box.addView(eyeRow(newPassF, t("password দেখুন", "Show password"),
                 t("password লুকান", "Hide password")), lpTop(-1, -2, 0, 6));
-        box.addView(text(t("আগে সব পিসি অন করে নিন। বন্ধ পিসিতে বদল হবে না, সেটিতে পরে PC setup থেকে reset করতে হবে।",
-                "Turn all PCs on first. A PC that is off will not change; reset it later from Forgot password below."),
+        box.addView(text(t("আগে সব পিসি অন করে নিন। বন্ধ পিসিতে বদল হবে না; ওই পিসি অন করে আবার চেষ্টা করতে হবে।",
+                "Turn all PCs on first. A PC that is off will not change; turn it on and try again."),
                 12, MUTED, false), lpTop(-1, -2, 0, 6));
         final Button changeAllBtn = neutralButton(
                 t("সব পিসিতে বদলান", "Change on all PCs"), 0);
         box.addView(changeAllBtn, lpTop(-1, ROW, 0, 8));
-
-        // Forgot Master password: reset from the phone. The chosen
-        // PC itself verifies its Windows administrator sign-in
-        // password; a standard student account cannot pass.
-        box.addView(text(t("Master password ভুলে গেছেন?",
-                "Forgot Master password?"), 13, INK, true),
-                lpTop(-1, -2, 0, 18));
-        box.addView(text(t("সতর্কতা: এই password ল্যাবের Wi-Fi দিয়ে এনক্রিপশন ছাড়া যায়। শুধু বিশ্বস্ত ল্যাব নেটওয়ার্কে reset করুন।",
-                "Warning: this password travels over the lab Wi-Fi without encryption. Reset only on a trusted lab network."),
-                12, WARN, false), lpTop(-1, -2, 0, 6));
-        box.addView(text(t("পিসি বেছে সেই পিসির Windows administrator account-এর sign-in password দিন। যাচাই হলে নতুন Master password বসবে।",
-                "Choose a PC and give that PC's Windows administrator sign-in password. If it verifies, the new Master password is set."),
-                12, MUTED, false), lpTop(-1, -2, 0, 6));
-        final Pc[] resetPc = new Pc[1];
-        final Button choosePcBtn = neutralButton(
-                t("পিসি বাছুন", "Choose a PC"), 0);
-        box.addView(choosePcBtn, lpTop(-1, ROW, 0, 8));
-        final EditText winUserF = field(
-                t("Windows administrator user name",
-                        "Windows administrator user name"), false);
-        box.addView(winUserF, lpTop(-1, -2, 0, 8));
-        final EditText winPassF = field(
-                t("Windows sign-in password",
-                        "Windows sign-in password"), true);
-        box.addView(eyeRow(winPassF,
-                t("password দেখুন", "Show password"),
-                t("password লুকান", "Hide password")),
-                lpTop(-1, -2, 0, 8));
-        final EditText resetNewF = field(
-                t("নতুন Master password", "New Master password"), true);
-        box.addView(eyeRow(resetNewF,
-                t("password দেখুন", "Show password"),
-                t("password লুকান", "Hide password")),
-                lpTop(-1, -2, 0, 8));
-        final Button resetBtn = neutralButton(
-                t("Password reset করুন", "Reset password"), 0);
-        box.addView(resetBtn, lpTop(-1, ROW, 0, 8));
-        choosePcBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                final List<Pc> list = currentPcs();
-                if (list.isEmpty()) {
-                    toast(t("এই Wi-Fi-তে কোনো পিসি যুক্ত নেই",
-                            "No PCs are added on this Wi-Fi"));
-                    return;
-                }
-                String[] names = new String[list.size()];
-                for (int i = 0; i < list.size(); i++)
-                    names[i] = list.get(i).name + "  (" +
-                            list.get(i).ip + ")";
-                new TrackedBuilder(MainActivity.this)
-                        .setTitle(t("পিসি বাছুন", "Choose a PC"))
-                        .setItems(names,
-                            new DialogInterface.OnClickListener() {
-                            public void onClick(DialogInterface di,
-                                    int which) {
-                                resetPc[0] = list.get(which);
-                                choosePcBtn.setText(
-                                        list.get(which).name);
-                            }
-                        }).show();
-            }
-        });
-        resetBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                resetPasswordOnPc(resetPc[0],
-                        winUserF.getText().toString(),
-                        winPassF.getText().toString(),
-                        resetNewF.getText().toString(), dlgHolder[0]);
-            }
-        });
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
@@ -2131,117 +2159,11 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
-    // Forgot Master password reset from the phone: the PC
-    // verifies its own Windows administrator sign-in password
-    // (agent lockout applies), then stores the new derived hash.
-    void resetPasswordOnPc(final Pc pc, String rawUser,
-            final String winPass, String rawNew,
-            final AlertDialog parent) {
-        final String user = rawUser == null ? "" : rawUser.trim();
-        final String phrase = normalizePassphrase(rawNew);
-        if (pc == null) {
-            toast(t("আগে পিসি বাছুন", "Choose a PC first"));
-            return;
-        }
-        if (user.isEmpty() || winPass == null || winPass.isEmpty()) {
-            toast(t("Windows administrator user name ও sign-in password দিন",
-                    "Give the Windows administrator user name and sign-in password"));
-            return;
-        }
-        if (phrase.length() < 6) {
-            toast(t("নতুন password কমপক্ষে ৬ অক্ষর হতে হবে",
-                    "New password must be at least 6 characters"));
-            return;
-        }
-        pool.execute(new Runnable() {
-            public void run() {
-                String derived = null;
-                try { derived = deriveToken(phrase); }
-                catch (Exception ignored) { }
-                final String newToken = derived;
-                String result = null;
-                if (newToken != null) {
-                    HttpURLConnection conn = null;
-                    try {
-                        URL url = new URL("http://" + pc.ip + ":" +
-                                PORT + "/password/reset");
-                        conn = (HttpURLConnection)
-                                url.openConnection();
-                        conn.setRequestMethod("POST");
-                        conn.setConnectTimeout(5000);
-                        conn.setReadTimeout(10000);
-                        conn.setDoOutput(true);
-                        conn.setRequestProperty("Content-Type",
-                                "application/json");
-                        JSONObject body = new JSONObject();
-                        body.put("username", user);
-                        body.put("windowsPassword", winPass);
-                        body.put("newToken", newToken);
-                        byte[] bytes = body.toString().getBytes(
-                                Charset.forName("UTF-8"));
-                        OutputStream os = conn.getOutputStream();
-                        os.write(bytes);
-                        os.close();
-                        int code = conn.getResponseCode();
-                        InputStream is = code >= 400
-                                ? conn.getErrorStream()
-                                : conn.getInputStream();
-                        StringBuilder sb = new StringBuilder();
-                        if (is != null) {
-                            BufferedReader br = new BufferedReader(
-                                new InputStreamReader(is,
-                                    Charset.forName("UTF-8")));
-                            String line;
-                            while ((line = br.readLine()) != null)
-                                sb.append(line);
-                            br.close();
-                        }
-                        JSONObject json =
-                                new JSONObject(sb.toString());
-                        if (code == 200 &&
-                                json.optBoolean("ok", false))
-                            result = "";
-                        else
-                            result = json.optString("message",
-                                    t("Reset হয়নি", "Reset failed"));
-                    } catch (Exception e) {
-                        result = t("পিসিতে সাড়া পাওয়া যায়নি। পিসি অন আছে তো?",
-                                "The PC did not answer. Is it on?");
-                    } finally {
-                        if (conn != null) conn.disconnect();
-                    }
-                }
-                final String outcome = result;
-                ui.post(new Runnable() {
-                    public void run() {
-                        if (newToken == null) {
-                            toast(t("Password তৈরি করা যায়নি",
-                                    "Could not prepare the password"));
-                            return;
-                        }
-                        if (outcome != null && outcome.isEmpty()) {
-                            saveToken(newToken);
-                            toast(t("Master password reset হয়েছে, ফোনে সংরক্ষিত হয়েছে",
-                                    "Master password reset and saved on the phone"));
-                            if (parent != null) dismissSafe(parent);
-                            refreshAll();
-                        } else {
-                            toast(outcome == null
-                                    ? t("Reset হয়নি", "Reset failed")
-                                    : outcome);
-                        }
-                    }
-                });
-            }
-        });
-    }
-
     // Change the Master password on every PC on this Wi-Fi from the
     // phone. Each PC first proves the current password (agent
     // lockout applies), then stores only the new derived hash.
-    // PCs that are off or unreachable keep the old password; they
-    // are named in the result and can be reset from the phone
-    // (that PC's Windows administrator sign-in password).
+    // PCs that are off or unreachable keep the old password and
+    // are named in the result.
     void changePasswordOnAllPcs(String rawNew, final AlertDialog parent) {
         final String phrase = normalizePassphrase(rawNew);
         if (token().isEmpty()) {
@@ -2299,8 +2221,8 @@ public class MainActivity extends Activity {
                                                 msg.append(failed.get(i));
                                             }
                                             msg.append("\n").append(t(
-                                                    "ওই পিসিগুলো অন করে আবার চেষ্টা করুন, অথবা নিচের Forgot password থেকে reset করুন।",
-                                                    "Turn those PCs on and try again, or reset them from Forgot password."));
+                                                    "ওই পিসিগুলো অন করে আবার চেষ্টা করুন।",
+                                                    "Turn those PCs on and try again."));
                                         }
                                         if (!done.isEmpty()) {
                                             saveToken(newToken);
@@ -2609,6 +2531,17 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Same states as statusColor, but the text-safe *_TEXT tokens.
+    int statusTextColor(int status, Boolean locked) {
+        switch (status) {
+            case 1:  return locked != null && locked ? BAD_TEXT : OK_TEXT;
+            case 2:  return BAD_TEXT;
+            case 3:  return WARN_TEXT;
+            case 4:  return BAD_TEXT;
+            default: return MUTED;
+        }
+    }
+
     View statusDot(int status, Boolean locked) {
         View dot = new View(this);
         GradientDrawable g = new GradientDrawable();
@@ -2672,7 +2605,7 @@ public class MainActivity extends Activity {
         if (stLabel != null) {
             LinearLayout.LayoutParams lblLp = lp(-2, -2, 0);
             lblLp.leftMargin = dp(6);
-            nameRow.addView(text(stLabel, 11, statusColor(st, lk), true), lblLp);
+            nameRow.addView(text(stLabel, 11, statusTextColor(st, lk), true), lblLp);
         }
         if (!pc.group.isEmpty()) {
             LinearLayout.LayoutParams glp = lp(-2, -2, 0);
@@ -2731,7 +2664,7 @@ public class MainActivity extends Activity {
         c.addView(top);
 
         if (pc.mac.isEmpty()) {
-            c.addView(text(t("অন করতে MAC ঠিকানা লাগবে। সম্পাদনা থেকে যোগ করুন।", "A MAC address is needed to turn it on. Add it from Edit."), 11, WARN, false),
+            c.addView(text(t("অন করতে MAC ঠিকানা লাগবে। সম্পাদনা থেকে যোগ করুন।", "A MAC address is needed to turn it on. Add it from Edit."), 11, WARN_TEXT, false),
                     lpTop(-1, -2, 0, 8));
         }
         // Hide the message once a PC is stably online: the dot, the lock
@@ -2740,7 +2673,7 @@ public class MainActivity extends Activity {
         // a job is in progress (e.g. t("...পাঠানো হচ্ছে", "...sending")) or when something
         // needs attention (offline, busy result, wrong token).
         if (!pc.msg.isEmpty() && !(pc.status == 1 && !busy)) {
-            c.addView(text(pc.msg, 12, (pc.status == 2 || pc.status == 4) && !busy ? BAD : MUTED, false),
+            c.addView(text(pc.msg, 12, (pc.status == 2 || pc.status == 4) && !busy ? BAD_TEXT : MUTED, false),
                     lpTop(-1, -2, 0, 8));
         }
 
@@ -2753,7 +2686,7 @@ public class MainActivity extends Activity {
         lock.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { actionTap(pc, "lock", false); }
         });
-        Button unlock = filledButton(t("আনলক", "Unlock"), R.drawable.ic_unlock);
+        Button unlock = softButton(t("আনলক", "Unlock"), R.drawable.ic_unlock);
         styleRunning(unlock, busy && job.action.equals("unlock"), busy, others);
         unlock.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { actionTap(pc, "unlock", false); }
@@ -2769,7 +2702,7 @@ public class MainActivity extends Activity {
         String[] acts = {"sleep", "restart", "shutdown"};
         String[] actLabels = {t("স্লিপ", "Sleep"), t("রিস্টার্ট", "Restart"), t("বন্ধ", "Shut down")};
         int[] actIcons = {R.drawable.ic_moon, R.drawable.ic_restart, R.drawable.ic_power};
-        int[] actFg = {MUTED, MUTED, BAD};
+        int[] actFg = {MUTED, MUTED, BAD_TEXT};
         int[] actBg = {NEUTRAL_SOFT, NEUTRAL_SOFT, BAD_SOFT};
         for (int i = 0; i < acts.length; i++) {
             final String action = acts[i];
@@ -2795,9 +2728,9 @@ public class MainActivity extends Activity {
         edit.setTextSize(12);
         setIconLabel(edit, t("সম্পাদনা", "Edit"), R.drawable.ic_edit, MUTED, 15);
         edit.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { editDialog(pc); } });
-        Button remove = baseButton(t("মুছুন", "Delete"), BAD, 0x00000000, false);
+        Button remove = baseButton(t("মুছুন", "Delete"), BAD_TEXT, 0x00000000, false);
         remove.setTextSize(12);
-        setIconLabel(remove, t("মুছুন", "Delete"), R.drawable.ic_trash, BAD, 15);
+        setIconLabel(remove, t("মুছুন", "Delete"), R.drawable.ic_trash, BAD_TEXT, 15);
         remove.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             AlertDialog.Builder b = new TrackedBuilder(MainActivity.this)
                 .setMessage(pc.name + t(" তালিকা থেকে মুছবেন?", " — remove from the list?"));
@@ -2806,10 +2739,10 @@ public class MainActivity extends Activity {
             });
             b.setNegativeButton(t("বাতিল", "Cancel"), null).show();
         }});
-        Button files = baseButton(t("ফাইল", "Files"), ACCENT, 0x00000000, false);
+        Button files = baseButton(t("ফাইল", "Files"), ACCENT_TEXT, 0x00000000, false);
         files.setTextSize(12);
         files.setTypeface(Typeface.DEFAULT_BOLD);
-        setIconLabel(files, t("ফাইল", "Files"), R.drawable.ic_file, ACCENT, 15);
+        setIconLabel(files, t("ফাইল", "Files"), R.drawable.ic_file, ACCENT_TEXT, 15);
         files.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { filesDialog(pc); }
         });
@@ -2829,7 +2762,7 @@ public class MainActivity extends Activity {
         if (mine) {
             b.setText(t("থামান", "Stop"));
             b.setCompoundDrawables(null, null, null, null);
-            b.setTextColor(BAD);
+            b.setTextColor(BAD_TEXT);
             b.setBackground(ripple(bordered(BAD_SOFT, 12)));
         } else if (busy) {
             others.add(b);
@@ -3341,6 +3274,7 @@ public class MainActivity extends Activity {
         box.addView(status);
         final ProgressBar bar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
+        tintProgress(bar);
         bar.setMax(100);
         bar.setProgress(0);
         bar.setVisibility(View.GONE);
@@ -3350,9 +3284,10 @@ public class MainActivity extends Activity {
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
         box.addView(scroll, lpTop(-1, dialogScrollHeight(380), 0, 10));
+        box.addView(divider(), lpTop(-1, Math.max(1, dp(1)), 0, 10));
         final TextView folderNote = text(t(
-                "পিসির সব ড্রাইভ ও ফোল্ডার দেখা যাবে। ফাইল চাপলে ফোনের Downloads ফোল্ডারে আসবে। ফোন থেকে পাঠানো ফাইল পিসির Downloads ফোল্ডারে যাবে।",
-                "All drives and folders on the PC are shown. Tap a file to bring it to the phone's Downloads folder. Files sent from the phone go to the PC's Downloads folder."),
+                "পিসির সব ড্রাইভ ও ফোল্ডার দেখা যাবে। ফাইল চাপলে ফোনের Downloads ফোল্ডারে আসবে।\nফোন থেকে পাঠানো ফাইল পিসির Downloads ফোল্ডারে যাবে।",
+                "All drives and folders on the PC are shown. Tap a file to bring it to the phone's Downloads folder.\nFiles sent from the phone go to the PC's Downloads folder."),
                 12, MUTED, false);
         box.addView(folderNote, lpTop(-1, -2, 0, 8));
         final Runnable[] loadRefHolder = new Runnable[1];
@@ -3365,7 +3300,7 @@ public class MainActivity extends Activity {
         String upLabel = t("ফাইল পাঠান", "Send a file");
         String refLabel = t("রিফ্রেশ", "Refresh");
         String closeLabel = t("বন্ধ করুন", "Close");
-        Button up = filledButton(upLabel, 0);
+        Button up = softButton(upLabel, 0);
         Button ref = neutralButton(refLabel, 0);
         Button close = neutralButton(closeLabel, 0);
         Button[] btns = {up, ref, close};
@@ -3472,7 +3407,7 @@ public class MainActivity extends Activity {
                                             NEUTRAL_SOFT, 12)));
                                     back.setLayoutParams(lpTop(-1, -2, 0, 0));
                                     back.addView(text(t("← উপরে যান", "← Go up"),
-                                            13, ACCENT, true), lp(0, -2, 1));
+                                            13, ACCENT_TEXT, true), lp(0, -2, 1));
                                     back.setOnClickListener(
                                             new View.OnClickListener() {
                                         public void onClick(View v) {
@@ -3779,6 +3714,7 @@ public class MainActivity extends Activity {
         box.addView(status);
         final ProgressBar bar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
+        tintProgress(bar);
         bar.setMax(100);
         bar.setProgress(0);
         box.addView(bar, lpTop(-1, -2, 0, 10));
@@ -4176,15 +4112,15 @@ public class MainActivity extends Activity {
     void pcUpdateDialog() {
         LinearLayout box = dialogBox();
         final TextView summary = text("", 14, INK, true);
-        summary.setLineSpacing(0, 1.3f);
+        summary.setLineSpacing(0, 1.2f);
         box.addView(summary);
         final LinearLayout listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
         ScrollView listScroll = new ScrollView(this);
         listScroll.addView(listBox, new ViewGroup.LayoutParams(-1, -2));
         box.addView(listScroll, lp(-1, dialogScrollHeight(320), 0));
-        final TextView result = text("", 13, ACCENT, true);
-        result.setLineSpacing(0, 1.3f);
+        final TextView result = text("", 13, ACCENT_TEXT, true);
+        result.setLineSpacing(0, 1.2f);
         result.setVisibility(View.GONE);
         box.addView(result, lpTop(-1, -2, 0, 14));
         final AlertDialog dlg = new TrackedBuilder(this)
@@ -4194,7 +4130,7 @@ public class MainActivity extends Activity {
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         final Button check = neutralButton(t("যাচাই করুন", "Check now"), R.drawable.ic_refresh);
-        final Button all = filledButton(t("সব আপডেট করুন", "Update all"), R.drawable.ic_update);
+        final Button all = softButton(t("সব আপডেট করুন", "Update all"), R.drawable.ic_update);
         final Runnable[] fill = new Runnable[1];
         fill[0] = new Runnable() {
             public void run() {
@@ -4226,28 +4162,35 @@ public class MainActivity extends Activity {
                 listBox.removeAllViews();
                 for (Pc pc : current) {
                     String state;
-                    if (pc.status == 4)
+                    int stateColor = MUTED;
+                    if (pc.status == 4) {
                         state = t("Master password মেলেনি", "Master password rejected");
-                    else if (pc.agentNoVersion)
+                        stateColor = BAD_TEXT;
+                    }
+                    else if (pc.agentNoVersion) {
+                        stateColor = WARN_TEXT;
                         state = t("এজেন্ট অনেক পুরনো (সংস্করণ জানায় না) → ",
                                 "very old agent (reports no version) → ")
                                 + targetAgentVersion()
                                 + t(", একবার LabControlSetup.exe লাগবে", ", needs LabControlSetup.exe once");
-                    else if (pc.agentVersion.isEmpty())
+                    } else if (pc.agentVersion.isEmpty())
                         state = t("সংস্করণ জানা নেই", "version unknown");
-                    else if (needsAgentUpdate(pc))
+                    else if (needsAgentUpdate(pc)) {
+                        stateColor = WARN_TEXT;
                         state = t("এজেন্ট ", "agent ") + pc.agentVersion
                                 + " → " + targetAgentVersion()
                                 + (safeToUpdateFromApp(pc) ? ""
                                     : t(", একবার LabControlSetup.exe লাগবে", ", needs LabControlSetup.exe once"));
-                    else
+                    } else {
+                        stateColor = OK_TEXT;
                         state = t("এজেন্ট ", "agent ") + pc.agentVersion
                                 + t(" • হালনাগাদ", " • up to date");
+                    }
                     if (pc.status == 2)
                         state += t(" • সাড়া দেয়নি", " • no response");
                     else if (pc.status != 1 && pc.status != 4)
                         state += t(" • অফলাইন", " • offline");
-                    listBox.addView(text(pc.name + " — " + state, 13, MUTED, false),
+                    listBox.addView(text(pc.name + " — " + state, 13, stateColor, false),
                             lpTop(-1, -2, 0, 8));
                 }
                 all.setVisibility(updatablePcs(current).isEmpty()
@@ -4339,6 +4282,7 @@ public class MainActivity extends Activity {
         box.addView(status);
         final ProgressBar bar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
+        tintProgress(bar);
         bar.setMax(100);
         bar.setProgress(0);
         box.addView(bar, lpTop(-1, -2, 0, 10));
@@ -5058,7 +5002,7 @@ public class MainActivity extends Activity {
         if (myIp == null || !validIp(myIp)) {
             toast(t("Wi-Fi সংযোগ পাওয়া যাচ্ছে না। ল্যাবের Wi-Fi-তে যুক্ত হয়ে আবার চেষ্টা করুন।", "No Wi-Fi connection found. Join the lab Wi-Fi and try again."));
             if (discoverSpinner != null) discoverSpinner.setVisibility(View.GONE);
-            if (discoverBtn != null) discoverBtn.setEnabled(true);
+            if (discoverBtn != null) { discoverBtn.setEnabled(true); discoverBtn.setAlpha(1f); }
             return;
         }
         discovering = true;
@@ -5067,8 +5011,9 @@ public class MainActivity extends Activity {
                 if (discoverSpinner != null) discoverSpinner.setVisibility(View.VISIBLE);
                 if (discoverBtn != null) {
                     discoverBtn.setEnabled(false);
-                    discoverBtn.setText(t("খোঁজা হচ্ছে...", "Searching..."));
-                    discoverBtn.setCompoundDrawables(null, null, null, null);
+                    discoverBtn.setAlpha(0.6f);
+                    if (discoverLabel != null)
+                        discoverLabel.setText(t("খোঁজা হচ্ছে...", "Searching..."));
                 }
             }
         });
@@ -5149,7 +5094,9 @@ public class MainActivity extends Activity {
                         if (discoverSpinner != null) discoverSpinner.setVisibility(View.GONE);
                         if (discoverBtn != null) {
                             discoverBtn.setEnabled(true);
-                            setIconLabel(discoverBtn, t("নেটওয়ার্কে পিসি খুঁজুন", "Find PCs on the network"), R.drawable.ic_search, MUTED, 18);
+                            discoverBtn.setAlpha(1f);
+                            if (discoverLabel != null)
+                                discoverLabel.setText(t("নেটওয়ার্কে পিসি খুঁজুন", "Find PCs on the network"));
                         }
                     }
                 });
@@ -5171,17 +5118,25 @@ public class MainActivity extends Activity {
             LINE = 0xFF2C333B; ACCENT = 0xFF4FB3BC; ACCENT_SOFT = 0xFF1E3A3D; NEUTRAL_SOFT = 0xFF262C34;
             OK = 0xFF5CC495; OK_SOFT = 0xFF1D3A2D; BAD = 0xFFE57B78; BAD_SOFT = 0xFF3D2427;
             WARN = 0xFFE0A85A; WARN_SOFT = 0xFF3A3020;
-            FIELD_BG = 0xFF262C34; FIELD_BORDER = 0xFF3A424C;
+            FIELD_BG = 0xFF262C34; FIELD_BORDER = 0xFF717B8A;
+            ACCENT_TEXT = 0xFF6EC6CE; OK_TEXT = 0xFF6FD3A7;
+            BAD_TEXT = 0xFFF09A97; WARN_TEXT = 0xFFF0BE7A;
+            BADGE = 0xFFC62828; ON_ACCENT = 0xFF121417;
         } else {
-            BG = 0xFFF7F8FA; SURFACE = 0xFFFFFFFF; INK = 0xFF1F2733; MUTED = 0xFF75808E;
+            BG = 0xFFF7F8FA; SURFACE = 0xFFFFFFFF; INK = 0xFF1F2733; MUTED = 0xFF66707D;
             LINE = 0xFFE7EAF0; ACCENT = 0xFF0E7C86; ACCENT_SOFT = 0xFFE6F2F3; NEUTRAL_SOFT = 0xFFF1F4F7;
             OK = 0xFF2E8B62; OK_SOFT = 0xFFEAF5EF; BAD = 0xFFC0504D; BAD_SOFT = 0xFFFBEDED;
             WARN = 0xFFB7791F; WARN_SOFT = 0xFFFBF3E2;
-            FIELD_BG = 0xFFFBFCFD; FIELD_BORDER = LINE;
+            FIELD_BG = 0xFFFBFCFD; FIELD_BORDER = 0xFF8C96A3;
+            ACCENT_TEXT = 0xFF0B6F78; OK_TEXT = 0xFF1F7A50;
+            BAD_TEXT = 0xFFA8393A; WARN_TEXT = 0xFF8F5A12;
+            BADGE = 0xFFC62828; ON_ACCENT = 0xFFFFFFFF;
         }
     }
     boolean nightMode = false;
-    Button headline, allUnlock, allLock, allOff, discoverBtn;
+    Button headline, allUnlock, allLock, allOff;
+    LinearLayout discoverBtn;
+    TextView discoverLabel;
     ProgressBar discoverSpinner;
     LinearLayout pullBar;
     ImageView pullIcon;
@@ -5190,16 +5145,16 @@ public class MainActivity extends Activity {
 
     void refreshBulkLabels() {
         if (headline == null) return;
-        setBulk(headline, bulkRunning("wake"), t("সব চালু ও আনলক", "Turn on & unlock all"), R.drawable.ic_power, ACCENT, ACCENT);
-        setBulk(allUnlock, bulkRunning("unlock"), t("সব আনলক", "Unlock all"), R.drawable.ic_unlock, ACCENT, ACCENT);
+        setBulk(headline, bulkRunning("wake"), t("সব চালু ও আনলক", "Turn on & unlock all"), R.drawable.ic_power, ACCENT_TEXT, ACCENT_TEXT);
+        setBulk(allUnlock, bulkRunning("unlock"), t("সব আনলক", "Unlock all"), R.drawable.ic_unlock, ACCENT_TEXT, ACCENT_TEXT);
         setBulk(allLock, bulkRunning("lock"), t("সব লক", "Lock all"), R.drawable.ic_lock, MUTED, INK);
-        setBulk(allOff, bulkRunning("shutdown"), t("সব বন্ধ", "Shut down all"), R.drawable.ic_power, BAD, BAD);
+        setBulk(allOff, bulkRunning("shutdown"), t("সব বন্ধ", "Shut down all"), R.drawable.ic_power, BAD_TEXT, BAD_TEXT);
     }
 
     void setBulk(Button b, boolean running, String label, int icon, int iconTint, int textColor) {
         if (running) {
             b.setText(t("থামান", "Stop"));
-            b.setTextColor(BAD);
+            b.setTextColor(BAD_TEXT);
         } else {
             setIconLabel(b, label, icon, iconTint, 18);
             b.setTextColor(textColor);
@@ -5282,7 +5237,7 @@ public class MainActivity extends Activity {
             ImageView iv = new ImageView(this);
             iv.setImageDrawable(icon(iconsArr[i], selected ? ACCENT : MUTED, 22));
             row.addView(iv, lp(dp(22), dp(22), 0));
-            TextView label = text(names[i], 15, selected ? ACCENT : INK, selected);
+            TextView label = text(names[i], 15, selected ? ACCENT_TEXT : INK, selected);
             LinearLayout.LayoutParams llp = lp(0, -2, 1);
             llp.leftMargin = dp(14);
             row.addView(label, llp);
@@ -5336,7 +5291,7 @@ public class MainActivity extends Activity {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(18), dp(12), dp(18), dp(12));
             row.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT)));
-            TextView label = text(names[i], 15, selected ? ACCENT : INK, selected);
+            TextView label = text(names[i], 15, selected ? ACCENT_TEXT : INK, selected);
             row.addView(label, lp(0, -2, 1));
             if (selected) {
                 ImageView check = new ImageView(this);
@@ -5423,11 +5378,11 @@ public class MainActivity extends Activity {
 
     TextView chip(String label, boolean isSelected, Runnable onTap) {
         final Runnable tap = onTap;
-        TextView t = text(label, 13, isSelected ? ACCENT : INK, isSelected);
+        TextView t = text(label, 13, isSelected ? ACCENT_TEXT : INK, isSelected);
         t.setGravity(Gravity.CENTER);
         t.setMinHeight(SMALL);
         t.setMinimumHeight(SMALL);
-        t.setPadding(dp(16), 0, dp(16), 0);
+        t.setPadding(dp(18), dp(2), dp(18), dp(2));
         GradientDrawable chipBg = isSelected ? rounded(ACCENT_SOFT, 24) : bordered(SURFACE, 24);
         if (isSelected) chipBg.setStroke(dp(1), ACCENT);
         t.setBackground(ripple(chipBg));
@@ -5465,7 +5420,7 @@ public class MainActivity extends Activity {
     }
 
     View wifiBanner() {                                                     // (10)
-        TextView t = text(t("Wi-Fi সংযোগ নেই। ল্যাবের Wi-Fi-তে যুক্ত হলে পিসি খোঁজা ও অন করা যাবে।", "No Wi-Fi connection. Join the lab Wi-Fi to find and turn on PCs."), 13, WARN, false);
+        TextView t = text(t("Wi-Fi সংযোগ নেই। ল্যাবের Wi-Fi-তে যুক্ত হলে পিসি খোঁজা ও অন করা যাবে।", "No Wi-Fi connection. Join the lab Wi-Fi to find and turn on PCs."), 13, WARN_TEXT, false);
         t.setPadding(dp(14), dp(10), dp(14), dp(10));
         t.setBackground(rounded(WARN_SOFT, 12));
         LinearLayout.LayoutParams p = lpTop(-1, -2, 0, 0);
@@ -5558,9 +5513,9 @@ public class MainActivity extends Activity {
                         + fmt.format(new Date(o.optLong("t"))), 12, MUTED, false);
                 second.addView(when, lp(0, -2, 1));
 
-                TextView pill = text(ok ? t("সফল", "Success") : t("ব্যর্থ", "Failed"), 11, ok ? OK : BAD, true);
+                TextView pill = text(ok ? t("সফল", "Success") : t("ব্যর্থ", "Failed"), 11, ok ? OK_TEXT : BAD_TEXT, true);
                 pill.setSingleLine(true);
-                pill.setPadding(dp(6), dp(2), dp(6), dp(2));
+                pill.setPadding(dp(9), dp(4), dp(9), dp(4));
                 pill.setBackground(rounded(ok ? OK_SOFT : BAD_SOFT, 10));
                 LinearLayout.LayoutParams pp = lp(-2, -2, 0);
                 pp.leftMargin = dp(6);
@@ -5614,9 +5569,9 @@ public class MainActivity extends Activity {
             second.setGravity(Gravity.CENTER_VERTICAL);
             String detail = (r[2] == null) ? "" : r[2];
             second.addView(text(detail, 12, MUTED, false), lp(0, -2, 1));
-            TextView pill = text(r[1], 11, ok ? OK : (cancelled ? MUTED : BAD), true);
+            TextView pill = text(r[1], 11, ok ? OK_TEXT : (cancelled ? MUTED : BAD_TEXT), true);
             pill.setSingleLine(true);
-            pill.setPadding(dp(6), dp(2), dp(6), dp(2));
+            pill.setPadding(dp(9), dp(4), dp(9), dp(4));
             pill.setBackground(ripple(rounded(ok ? OK_SOFT : (cancelled ? SURFACE : BAD_SOFT), 10)));
             LinearLayout.LayoutParams pp = lp(-2, -2, 0);
             pp.leftMargin = dp(6);
@@ -5732,7 +5687,7 @@ public class MainActivity extends Activity {
         g.setStroke(dp(2), allSelected ? ACCENT : MUTED);
         g.setColor(allSelected ? ACCENT : SURFACE);
         selectAllBox.setBackground(ripple(g));
-        selectAllBox.setImageDrawable(allSelected ? icon(R.drawable.ic_check, Color.WHITE, 12) : null);
+        selectAllBox.setImageDrawable(allSelected ? icon(R.drawable.ic_check, ON_ACCENT, 12) : null);
     }
 
     // Tapping the header tick box: start selection with everything checked,
@@ -5781,13 +5736,13 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams bp = lpTop(-1, -2, 0, 0);
         bp.bottomMargin = dp(10);
         bar.setLayoutParams(bp);
-        bar.addView(text(selected.size() + t(" টি পিসি নির্বাচিত", " PCs selected"), 14, ACCENT, true));
+        bar.addView(text(selected.size() + t(" টি পিসি নির্বাচিত", " PCs selected"), 14, ACCENT_TEXT, true));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER);
         bar.addView(row, lpTop(-1, -2, 0, 8));
-        ImageButton b1 = colorIconButton(R.drawable.ic_unlock, Color.WHITE, ACCENT, t("আনলক", "Unlock"));
+        ImageButton b1 = colorIconButton(R.drawable.ic_unlock, ON_ACCENT, ACCENT, t("আনলক", "Unlock"));
         b1.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { selectedAction("unlock"); } });
         ImageButton b2 = colorIconButton(R.drawable.ic_lock, INK, NEUTRAL_SOFT, t("লক", "Lock"));
         b2.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { selectedAction("lock"); } });
@@ -5795,7 +5750,7 @@ public class MainActivity extends Activity {
         b3.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { selectedAction("sleep"); } });
         ImageButton b4 = colorIconButton(R.drawable.ic_restart, MUTED, NEUTRAL_SOFT, t("রিস্টার্ট", "Restart"));
         b4.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { selectedAction("restart"); } });
-        ImageButton b5 = colorIconButton(R.drawable.ic_power, BAD, BAD_SOFT, t("বন্ধ", "Shut down"));
+        ImageButton b5 = colorIconButton(R.drawable.ic_power, BAD_TEXT, BAD_SOFT, t("বন্ধ", "Shut down"));
         b5.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { selectedAction("shutdown"); } });
         ImageButton b6 = colorIconButton(R.drawable.ic_close, MUTED, NEUTRAL_SOFT, t("বাতিল", "Cancel"));
         b6.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { exitSelect(); } });
@@ -5822,9 +5777,9 @@ public class MainActivity extends Activity {
         groupBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { groupSelectedDialog(); }
         });
-        Button deleteBtn = baseButton(t("মুছুন", "Delete"), BAD, BAD_SOFT, false);
+        Button deleteBtn = baseButton(t("মুছুন", "Delete"), BAD_TEXT, BAD_SOFT, false);
         deleteBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        setIconLabel(deleteBtn, t("মুছুন", "Delete"), R.drawable.ic_trash, BAD, 18);
+        setIconLabel(deleteBtn, t("মুছুন", "Delete"), R.drawable.ic_trash, BAD_TEXT, 18);
         deleteBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { deleteSelected(); }
         });
@@ -5917,7 +5872,7 @@ public class MainActivity extends Activity {
         g.setColor(sel ? ACCENT : SURFACE);
         box.setBackground(g);
         box.setPadding(dp(2), dp(2), dp(2), dp(2));
-        if (sel) box.setImageDrawable(icon(R.drawable.ic_check, Color.WHITE, 13));
+        if (sel) box.setImageDrawable(icon(R.drawable.ic_check, ON_ACCENT, 13));
         LinearLayout.LayoutParams bxp = lp(dp(22), dp(22), 0);
         bxp.rightMargin = dp(12);
         c.addView(box, bxp);
