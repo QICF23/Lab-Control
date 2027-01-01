@@ -383,12 +383,18 @@ namespace LabControl
         // Pure check used by --selftest and after every reset:
         // exactly SYSTEM + Administrators allow Full Control,
         // no deny ACE, nobody else mentioned.
-        internal static bool SecurityIsLockedDown(
+        // Returns "" when locked down, otherwise exactly
+        // what is wrong (expected vs found), so a self-test
+        // or ACL-reset failure is diagnosable from the log
+        // alone instead of a generic "failed".
+        internal static string SecurityLockdownProblem(
             FileSystemSecurity sec)
         {
             try
             {
-                if (!sec.AreAccessRulesProtected) return false;
+                if (!sec.AreAccessRulesProtected)
+                    return "access rules are not protected " +
+                        "(inheritance still on)";
                 bool system = false, admins = false;
                 foreach (FileSystemAccessRule rule in
                     sec.GetAccessRules(true, false,
@@ -397,18 +403,37 @@ namespace LabControl
                     string sid = rule.IdentityReference.Value;
                     if (rule.AccessControlType !=
                             AccessControlType.Allow)
-                        return false;
+                        return "deny ACE present for " + sid;
                     if ((rule.FileSystemRights &
                             FileSystemRights.FullControl) !=
                         FileSystemRights.FullControl)
-                        return false;
+                        return "rights for " + sid + " are " +
+                            rule.FileSystemRights +
+                            ", expected FullControl";
                     if (sid == "S-1-5-18") system = true;
                     else if (sid == "S-1-5-32-544") admins = true;
-                    else return false;
+                    else return "unexpected ACE for " + sid +
+                        " (only SYSTEM S-1-5-18 and " +
+                        "Administrators S-1-5-32-544 allowed)";
                 }
-                return system && admins;
+                if (!system)
+                    return "SYSTEM (S-1-5-18) ACE missing";
+                if (!admins)
+                    return "Administrators (S-1-5-32-544) " +
+                        "ACE missing";
+                return "";
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                return "could not read access rules: " +
+                    ex.Message;
+            }
+        }
+
+        internal static bool SecurityIsLockedDown(
+            FileSystemSecurity sec)
+        {
+            return SecurityLockdownProblem(sec).Length == 0;
         }
 
         private static bool CanReadFile(string path)
@@ -831,7 +856,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.43";
+        internal const string AgentVersion = "5.44";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -5149,11 +5174,18 @@ namespace LabControl
             // Pending-update marker + update lock freshness.
             string markerVersion;
             int markerAttempts;
+            // Version-agnostic on purpose: a release version
+            // bump must never break this test (5.43 shipped
+            // with input 5.42 but expected 5.43, so every
+            // self-test failed and no update could install).
             if (!AgentServer.ParsePendingMarker(
-                    "version=5.42\r\nattempts=2\r\n",
+                    "version=9.9\r\nattempts=2\r\n",
                     out markerVersion, out markerAttempts) ||
-                markerVersion != "5.43" || markerAttempts != 2)
-                failures.Add("pending marker parse");
+                markerVersion != "9.9" || markerAttempts != 2)
+                failures.Add("pending marker parse (expected " +
+                    "version=9.9 attempts=2, got version=" +
+                    markerVersion + " attempts=" +
+                    markerAttempts + ")");
             if (AgentServer.ParsePendingMarker("garbage",
                     out markerVersion, out markerAttempts))
                 failures.Add("pending marker reject");
@@ -5204,12 +5236,17 @@ namespace LabControl
             // no Users/Everyone/Authenticated Users.
             try
             {
-                if (!AclGuard.SecurityIsLockedDown(
-                        AclGuard.BuildDirSecurity()))
-                    failures.Add("acl dir security");
-                if (!AclGuard.SecurityIsLockedDown(
-                        AclGuard.BuildFileSecurity()))
-                    failures.Add("acl file security");
+                string aclProblem =
+                    AclGuard.SecurityLockdownProblem(
+                        AclGuard.BuildDirSecurity());
+                if (aclProblem.Length > 0)
+                    failures.Add("acl dir security: " +
+                        aclProblem);
+                aclProblem = AclGuard.SecurityLockdownProblem(
+                    AclGuard.BuildFileSecurity());
+                if (aclProblem.Length > 0)
+                    failures.Add("acl file security: " +
+                        aclProblem);
                 DirectorySecurity bad = AclGuard.BuildDirSecurity();
                 bad.AddAccessRule(new FileSystemAccessRule(
                     new SecurityIdentifier("S-1-5-32-545"),

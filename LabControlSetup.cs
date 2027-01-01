@@ -20,8 +20,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("5.43.0.0")]
-[assembly: AssemblyFileVersion("5.43.0.0")]
+[assembly: AssemblyVersion("5.44.0.0")]
+[assembly: AssemblyFileVersion("5.44.0.0")]
 
 namespace LabControlSetup
 {
@@ -75,7 +75,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "5.43";
+        internal const string AgentVersion = "5.44";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -560,12 +560,18 @@ namespace LabControlSetup
         // Pure check used by --selftest and after every reset:
         // exactly SYSTEM + Administrators allow Full Control,
         // no deny ACE, nobody else mentioned.
-        private static bool SecurityIsLockedDown(
+        // Returns "" when locked down, otherwise exactly
+        // what is wrong (expected vs found), so a self-test
+        // or ACL-reset failure is diagnosable from the log
+        // alone instead of a generic "failed".
+        private static string SecurityLockdownProblem(
             FileSystemSecurity sec)
         {
             try
             {
-                if (!sec.AreAccessRulesProtected) return false;
+                if (!sec.AreAccessRulesProtected)
+                    return "access rules are not protected " +
+                        "(inheritance still on)";
                 bool system = false, admins = false;
                 foreach (FileSystemAccessRule rule in
                     sec.GetAccessRules(true, false,
@@ -574,18 +580,37 @@ namespace LabControlSetup
                     string sid = rule.IdentityReference.Value;
                     if (rule.AccessControlType !=
                             AccessControlType.Allow)
-                        return false;
+                        return "deny ACE present for " + sid;
                     if ((rule.FileSystemRights &
                             FileSystemRights.FullControl) !=
                         FileSystemRights.FullControl)
-                        return false;
+                        return "rights for " + sid + " are " +
+                            rule.FileSystemRights +
+                            ", expected FullControl";
                     if (sid == "S-1-5-18") system = true;
                     else if (sid == "S-1-5-32-544") admins = true;
-                    else return false;
+                    else return "unexpected ACE for " + sid +
+                        " (only SYSTEM S-1-5-18 and " +
+                        "Administrators S-1-5-32-544 allowed)";
                 }
-                return system && admins;
+                if (!system)
+                    return "SYSTEM (S-1-5-18) ACE missing";
+                if (!admins)
+                    return "Administrators (S-1-5-32-544) " +
+                        "ACE missing";
+                return "";
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                return "could not read access rules: " +
+                    ex.Message;
+            }
+        }
+
+        private static bool SecurityIsLockedDown(
+            FileSystemSecurity sec)
+        {
+            return SecurityLockdownProblem(sec).Length == 0;
         }
 
         private static bool CanReadFile(string path)
@@ -1817,12 +1842,21 @@ namespace LabControlSetup
             SetProgress(40);
 
             Log("Running the agent self-test...");
-            code = Run(newExe, "--selftest", true);
-            if (code != 0)
+            string selfTestOutput = RunCapture(newExe,
+                "--selftest");
+            foreach (string line in selfTestOutput
+                    .Replace("\r\n", "\n").Split('\n'))
+                if (line.Trim().Length > 0)
+                    Log("Self-test: " + line.Trim());
+            if (selfTestOutput.IndexOf("SELFTEST OK") < 0)
             {
                 DeleteDirFile(newExe);
-                throw new Exception("Self-test failed. " +
-                    "The old agent was left untouched.");
+                string detail = selfTestOutput.Trim();
+                if (detail.Length == 0)
+                    detail = "no output from the self-test";
+                throw new Exception("Self-test failed: " +
+                    detail + " The old agent was left " +
+                    "untouched and keeps running.");
             }
             SetProgress(50);
 
