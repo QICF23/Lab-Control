@@ -11,9 +11,14 @@ h2{font-size:19px;margin:30px 0 8px}
 p,li{font-size:16px}
 .date{color:#5a6a78;margin:0 0 24px}
 a{color:#0e7c86}
+.langbar{display:flex;gap:8px;justify-content:flex-end;margin:0 0 18px}
+.langbar button{border:1px solid #0e7c86;background:#fff;color:#0e7c86;border-radius:999px;padding:6px 16px;font-size:15px;font-weight:700;cursor:pointer}
+.langbar button.active{background:#0e7c86;color:#fff}
 </style>
 </head>
 <body>
+<div class="langbar"><button type="button" data-setlang="bn">বাংলা</button><button type="button" data-setlang="en">English</button></div>
+<div data-lang="en">
 <h1>Privacy Policy - Lab Control</h1>
 <p class="date">Effective date: 2 January 2027</p>
 
@@ -53,7 +58,9 @@ a{color:#0e7c86}
 <h2>Contact</h2>
 <p>Questions about this policy: <a href="mailto:borhanvai973@gmail.com">borhanvai973@gmail.com</a></p>
 
-<hr>
+</div>
+<div data-lang="bn">
+
 <h1>গোপনীয়তা নীতি - Lab Control</h1>
 <p class="date">কার্যকর তারিখ: ২ জানুয়ারি ২০২৭</p>
 
@@ -92,5 +99,12 @@ a{color:#0e7c86}
 
 <h2>যোগাযোগ</h2>
 <p>এই নীতি নিয়ে প্রশ্ন: <a href="mailto:borhanvai973@gmail.com">borhanvai973@gmail.com</a></p>
+</div>
+<script>
+function setLang(l){document.querySelectorAll('[data-lang]').forEach(function(e){e.style.display=e.getAttribute('data-lang')===l?'':'none'});document.querySelectorAll('[data-setlang]').forEach(function(b){b.classList.toggle('active',b.getAttribute('data-setlang')===l)});document.documentElement.lang=l;try{localStorage.setItem('lc-lang',l)}catch(e){}}
+document.querySelectorAll('[data-setlang]').forEach(function(b){b.addEventListener('click',function(){setLang(b.getAttribute('data-setlang'))})});
+var saved='bn';try{saved=localStorage.getItem('lc-lang')||'bn'}catch(e){}
+setLang(saved==='en'?'en':'bn');
+</script>
 </body>
 </html>
