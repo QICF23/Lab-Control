@@ -1636,21 +1636,24 @@ public class MainActivity extends Activity {
                 box.addView(warn, lpTop(-1, -2, 0, 0));
             }
         }
-        box.addView(scheduleBlock(t("সব চালু ও আনলক", "Turn on & unlock all"), "sched_on", 8, 0), lpTop(-1, -2, 0, 10));
+        box.addView(scheduleBlock(t("সব চালু ও আনলক", "Turn on & unlock all"), "sched_on", 8, 0), lpTop(-1, -2, 0, 8));
         box.addView(scheduleBlock(t("সব বন্ধ", "Shut down all"), "sched_off", 17, 0), lpTop(-1, -2, 0, 10));
-        box.addView(text(t("প্রতিদিন এই সময়ে চলবে। ফোন ও পিসি একই Wi-Fi-তে থাকতে হবে।", "Runs daily at this time. Phone and PCs must be on the same Wi-Fi."),
-                12, MUTED, false), lpTop(-1, -2, 0, 12));
+        box.addView(text(t("প্রতিদিন এই সময়ে চলবে • ফোন ও পিসি একই Wi-Fi-তে থাকতে হবে।",
+                "Runs daily • Phone and PCs must share the same Wi-Fi."),
+                12, MUTED, false), lpTop(-1, -2, 0, 10));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
         new TrackedBuilder(this)
                 .setTitle(t("সময়সূচি", "Schedule"))
-                .setView(box)
+                .setView(scroll)
                 .setPositiveButton(t("ঠিক আছে", "OK"), null).show();
     }
 
     View scheduleBlock(final String label, final String key, int defH, int defM) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(10), dp(10), dp(10), dp(12));
-        card.setBackground(rounded(NEUTRAL_SOFT, 12));
+        card.setPadding(dp(12), dp(12), dp(12), dp(12));
+        card.setBackground(bordered(SURFACE, 14));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1660,27 +1663,57 @@ public class MainActivity extends Activity {
         TextView labelView = text(label, 14, INK, true);
         labelView.setSingleLine(true);
         info.addView(labelView);
-        final boolean enabled = prefs.getBoolean(key + "_enabled", false);
-        final TextView state = text(enabled ? t("চালু আছে", "On") : t("বন্ধ আছে", "Off"),
-                12, enabled ? ACCENT_TEXT : MUTED, false);
+        final boolean[] isOn = {prefs.getBoolean(key + "_enabled", false)};
+        final TextView state = text(isOn[0] ? t("চালু আছে", "On") : t("বন্ধ আছে", "Off"),
+                12, isOn[0] ? ACCENT_TEXT : MUTED, false);
         info.addView(state);
         row.addView(info, lp(0, -2, 1));
 
-        android.widget.Switch sw = new android.widget.Switch(this);
-        sw.setChecked(enabled);
-        sw.setShowText(false);
-        int[][] swStates = {{android.R.attr.state_checked}, {}};
-        sw.setThumbTintList(new ColorStateList(swStates,
-                new int[]{ACCENT, MUTED}));
-        sw.setTrackTintList(new ColorStateList(swStates,
-                new int[]{ACCENT_SOFT, NEUTRAL_SOFT}));
-        LinearLayout.LayoutParams swp = lp(-2, -2, 0);
-        swp.leftMargin = dp(6);
-        row.addView(sw, swp);
+        // Clear pill toggle switch (visible track + crisp circular thumb in both modes)
+        final int swW = dp(48);
+        final int swH = dp(28);
+        final int thumbSz = dp(22);
+        final int thumbPad = dp(3);
+        final android.widget.FrameLayout swWrap = new android.widget.FrameLayout(this);
+        swWrap.setClickable(true);
+        swWrap.setFocusable(true);
+        final View thumb = new View(this);
+        final android.widget.FrameLayout.LayoutParams thumbLp =
+                new android.widget.FrameLayout.LayoutParams(thumbSz, thumbSz);
+        thumbLp.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
+        thumb.setLayoutParams(thumbLp);
+        swWrap.addView(thumb);
+
+        final Runnable paintSwitch = new Runnable() {
+            public void run() {
+                GradientDrawable track = new GradientDrawable();
+                track.setCornerRadius(swH / 2f);
+                if (isOn[0]) {
+                    track.setColor(ACCENT);
+                } else {
+                    track.setColor(nightMode ? 0xFF3F4854 : 0xFFC5CCD6);
+                    track.setStroke(Math.max(1, dp(1)), nightMode ? 0xFF566171 : 0xFFB0B8C4);
+                }
+                swWrap.setBackground(track);
+
+                GradientDrawable knob = new GradientDrawable();
+                knob.setShape(GradientDrawable.OVAL);
+                knob.setColor(isOn[0] ? (nightMode ? INK : Color.WHITE) : Color.WHITE);
+                if (!isOn[0]) knob.setStroke(Math.max(1, dp(1)), nightMode ? 0xFF6B7785 : 0xFFB8C0CC);
+                thumb.setBackground(knob);
+                thumbLp.leftMargin = isOn[0] ? (swW - thumbSz - thumbPad) : thumbPad;
+                thumb.setLayoutParams(thumbLp);
+                swWrap.setContentDescription(label + ": " + (isOn[0] ? t("চালু", "On") : t("বন্ধ", "Off")));
+            }
+        };
+        paintSwitch.run();
+
+        LinearLayout.LayoutParams swp = lp(swW, swH, 0);
+        swp.leftMargin = dp(8);
+        row.addView(swWrap, swp);
         card.addView(row);
 
-        // direct time input on its own row: hour : minute with AM/PM toggle,
-        // so the label above always stays on one line
+        // direct time input on its own row: hour : minute with AM/PM toggle
         LinearLayout timeRow = new LinearLayout(this);
         timeRow.setOrientation(LinearLayout.HORIZONTAL);
         timeRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1688,13 +1721,13 @@ public class MainActivity extends Activity {
         final boolean[] pm = {storedH >= 12};
         int hour12 = storedH % 12;
         if (hour12 == 0) hour12 = 12;
-        final EditText hourF = field(t("ঘণ্টা", "Hour"), false);
+        final EditText hourF = field(t("ঘণ্টা", "HH"), false);
         hourF.setInputType(InputType.TYPE_CLASS_NUMBER);
         hourF.setGravity(Gravity.CENTER);
         hourF.setPadding(dp(4), dp(8), dp(4), dp(8));
         hourF.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2)});
         hourF.setText(String.format(Locale.US, "%02d", hour12));
-        final EditText minF = field(t("মিনিট", "Minute"), false);
+        final EditText minF = field(t("মিনিট", "MM"), false);
         minF.setInputType(InputType.TYPE_CLASS_NUMBER);
         minF.setGravity(Gravity.CENTER);
         minF.setPadding(dp(4), dp(8), dp(4), dp(8));
@@ -1703,17 +1736,17 @@ public class MainActivity extends Activity {
         timeRow.addView(text(t("সময়", "Time"), 13, MUTED, false), lp(0, -2, 1));
         timeRow.addView(hourF, lp(dp(48), ROW, 0));
         TextView colon = text(":", 16, INK, true);
-        colon.setPadding(dp(3), 0, dp(3), 0);
+        colon.setPadding(dp(4), 0, dp(4), 0);
         timeRow.addView(colon, lp(-2, -2, 0));
         timeRow.addView(minF, lp(dp(48), ROW, 0));
         final TextView ampm = text(pm[0] ? "PM" : "AM", 13, ACCENT_TEXT, true);
         ampm.setGravity(Gravity.CENTER);
         ampm.setPadding(dp(6), dp(8), dp(6), dp(8));
-        ampm.setBackground(ripple(rounded(SURFACE, 10)));
-        LinearLayout.LayoutParams amp = lp(dp(46), ROW, 0);
+        ampm.setBackground(ripple(rounded(ACCENT_SOFT, 10)));
+        LinearLayout.LayoutParams amp = lp(dp(48), ROW, 0);
         amp.leftMargin = dp(6);
         timeRow.addView(ampm, amp);
-        card.addView(timeRow, lpTop(-1, -2, 0, 8));
+        card.addView(timeRow, lpTop(-1, -2, 0, 10));
 
         final boolean[] timeValid = {true};
         Runnable saveTime = new Runnable() {
@@ -1753,15 +1786,19 @@ public class MainActivity extends Activity {
                 saveTime.run();
             }
         });
-        sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            public void onCheckedChanged(android.widget.CompoundButton b, boolean now) {
+        swWrap.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean now = !isOn[0];
                 saveTime.run();
                 if (now && !timeValid[0]) {
-                    b.setChecked(false);
+                    isOn[0] = false;
+                    paintSwitch.run();
                     state.setText(t("বন্ধ আছে", "Off"));
                     state.setTextColor(MUTED);
                     return;
                 }
+                isOn[0] = now;
+                paintSwitch.run();
                 prefs.edit().putBoolean(key + "_enabled", now).apply();
                 ScheduleReceiver.arm(MainActivity.this);
                 if (now) ensureExactAlarmPermission();
@@ -1770,7 +1807,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        // day chips inside the same gray card, Saturday first
+        // day chips inside the card, Saturday first
         LinearLayout days = new LinearLayout(this);
         days.setOrientation(LinearLayout.HORIZONTAL);
         days.setGravity(Gravity.CENTER);
@@ -1803,7 +1840,7 @@ public class MainActivity extends Activity {
         // accent-text wording and an accent border, no solid fill.
         chip.setTextColor(on ? ACCENT_TEXT : MUTED);
         chip.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        GradientDrawable bg = on ? rounded(ACCENT_SOFT, 10) : bordered(SURFACE, 10);
+        GradientDrawable bg = on ? rounded(ACCENT_SOFT, 10) : rounded(NEUTRAL_SOFT, 10);
         if (on) bg.setStroke(dp(1), ACCENT);
         chip.setBackground(ripple(bg));
     }
@@ -2051,39 +2088,42 @@ public class MainActivity extends Activity {
     }
 
     void tokenDialogThen(final Runnable after) {
-        final AlertDialog[] dlgHolder = new AlertDialog[1];
         LinearLayout box = dialogBox();
 
-        // Primary path: the owner's own Master password, same on
-        // every PC. Nothing is generated for them.
+        // Single Master password field (same on every PC and the phone)
         box.addView(text(t("মাস্টার পাসওয়ার্ড", "Master password"), 13, INK, true));
         final EditText passF = field(t("যেমন: amar lab pc 2027", "e.g. amar lab pc 2027"), true);
         box.addView(eyeRow(passF, t("password দেখুন", "Show password"),
                 t("password লুকান", "Hide password")), lpTop(-1, -2, 0, 6));
-        box.addView(text(t("সব পিসি ও ফোনে একই। কমপক্ষে ৬ অক্ষর।",
-                "Same on every PC and phone. At least 6 characters."),
+        box.addView(text(t("সব পিসি ও ফোনে একই • কমপক্ষে ৬ অক্ষর।",
+                "Same on all PCs & phone • at least 6 characters."),
                 12, MUTED, false), lpTop(-1, -2, 0, 6));
+
+        // Checkbox: when checked, saving also updates all PCs on this Wi-Fi
+        final android.widget.CheckBox changeAllCheck = new android.widget.CheckBox(this);
+        changeAllCheck.setText(t("সব পিসিতে বদলান", "Change on all PCs"));
+        changeAllCheck.setTextSize(14);
+        changeAllCheck.setTextColor(INK);
+        changeAllCheck.setButtonTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{ACCENT, MUTED}));
+        changeAllCheck.setPadding(dp(4), dp(4), dp(4), dp(4));
+        box.addView(changeAllCheck, lpTop(-1, -2, 0, 14));
+
+        final TextView checkHint = text(t("আগে সব পিসি চালু রাখুন। বন্ধ পিসি বদলাবে না।",
+                "Keep all PCs on first. Off PCs will not change."),
+                12, MUTED, false);
+        checkHint.setVisibility(View.GONE);
+        box.addView(checkHint, lpTop(-1, -2, 0, 2));
+
+        changeAllCheck.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                checkHint.setVisibility(isChecked ? View.VISIBLE : View.GONE);
+            }
+        });
+
         final Button usePass = softButton(t("এই password ব্যবহার করুন", "Use this password"), 0);
-        box.addView(usePass, lpTop(-1, ROW, 0, 10));
-
-        // Divider between the two sections: set/change the password
-        // on this phone above, change it on every PC below.
-        LinearLayout.LayoutParams dvp = lpTop(-1, Math.max(1, dp(1)), 0, 18);
-        box.addView(divider(), dvp);
-
-        // Change the Master password on every PC from here, so the
-        // owner does not walk to 20 PCs. The current password must
-        // already work on each PC for the change to go through.
-        box.addView(text(t("সব পিসিতে password বদলান", "Change password on all PCs"), 13, INK, true), lpTop(-1, -2, 0, 16));
-        final EditText newPassF = field(t("নতুন Master password", "New Master password"), true);
-        box.addView(eyeRow(newPassF, t("password দেখুন", "Show password"),
-                t("password লুকান", "Hide password")), lpTop(-1, -2, 0, 6));
-        box.addView(text(t("আগে সব পিসি অন করুন। বন্ধ পিসি বদলাবে না।",
-                "Turn all PCs on first. PCs that are off will not change."),
-                12, MUTED, false), lpTop(-1, -2, 0, 6));
-        final Button changeAllBtn = neutralButton(
-                t("সব পিসিতে বদলান", "Change on all PCs"), 0);
-        box.addView(changeAllBtn, lpTop(-1, ROW, 0, 8));
+        box.addView(usePass, lpTop(-1, ROW, 0, 14));
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
@@ -2102,11 +2142,15 @@ public class MainActivity extends Activity {
             });
         }
         final AlertDialog dlg = b.create();
-        dlgHolder[0] = dlg;
 
         final Runnable savePassphrase = new Runnable() {
             public void run() {
-                final String phrase = normalizePassphrase(passF.getText().toString());
+                String raw = passF.getText().toString();
+                if (changeAllCheck.isChecked()) {
+                    changePasswordOnAllPcs(raw, dlg);
+                    return;
+                }
+                final String phrase = normalizePassphrase(raw);
                 if (phrase.length() < 6) {
                     toast(t("Password কমপক্ষে ৬ অক্ষর হতে হবে", "Password must be at least 6 characters"));
                     return;
@@ -2138,12 +2182,6 @@ public class MainActivity extends Activity {
         };
         usePass.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { savePassphrase.run(); }
-        });
-        changeAllBtn.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                changePasswordOnAllPcs(
-                        newPassF.getText().toString(), dlg);
-            }
         });
         dlg.setOnShowListener(new DialogInterface.OnShowListener() {
             public void onShow(DialogInterface di) {
@@ -2291,17 +2329,27 @@ public class MainActivity extends Activity {
 
     void manualAddDialog() {
         LinearLayout box = dialogBox();
-        final EditText nameF = field(t("পিসির নাম", "PC name"), false);
-        final EditText ipF = field(t("IP ঠিকানা", "IP address"), false);
-        final EditText macF = field(t("MAC (ঐচ্ছিক)", "MAC (optional)"), false);
-        final EditText groupF = field(t("গ্রুপ (ঐচ্ছিক)", "Group (optional)"), false);
-        box.addView(nameF);
-        box.addView(ipF, lpTop(-1, -2, 0, 8));
-        box.addView(macF, lpTop(-1, -2, 0, 8));
-        box.addView(groupF, lpTop(-1, -2, 0, 8));
+        box.addView(text(t("পিসির নাম", "PC name"), 13, INK, true));
+        final EditText nameF = field(t("যেমন: PC-01", "e.g. PC-01"), false);
+        box.addView(nameF, lpTop(-1, -2, 0, 5));
+
+        box.addView(text(t("IP ঠিকানা", "IP address"), 13, INK, true), lpTop(-1, -2, 0, 12));
+        final EditText ipF = field(t("যেমন: 192.168.0.101", "e.g. 192.168.0.101"), false);
+        box.addView(ipF, lpTop(-1, -2, 0, 5));
+
+        box.addView(text(t("MAC ঠিকানা (ঐচ্ছিক)", "MAC address (optional)"), 13, INK, true), lpTop(-1, -2, 0, 12));
+        final EditText macF = field(t("যেমন: AA:BB:CC:DD:EE:FF", "e.g. AA:BB:CC:DD:EE:FF"), false);
+        box.addView(macF, lpTop(-1, -2, 0, 5));
+
+        box.addView(text(t("গ্রুপ (ঐচ্ছিক)", "Group (optional)"), 13, INK, true), lpTop(-1, -2, 0, 12));
+        final EditText groupF = field(t("যেমন: Lab-1", "e.g. Lab-1"), false);
+        box.addView(groupF, lpTop(-1, -2, 0, 5));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
         final AlertDialog addDlg = new TrackedBuilder(this)
                 .setTitle(t("পিসি যোগ করুন", "Add a PC"))
-                .setView(box)
+                .setView(scroll)
                 .setPositiveButton(t("যোগ করুন", "Add"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null).show();
         addDlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
