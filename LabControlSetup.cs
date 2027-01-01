@@ -22,8 +22,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("7.2.0.0")]
-[assembly: AssemblyFileVersion("7.2.0.0")]
+[assembly: AssemblyVersion("7.2.1.0")]
+[assembly: AssemblyFileVersion("7.2.1.0")]
 
 namespace LabControlSetup
 {
@@ -77,224 +77,284 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "7.2.0";
+        internal const string AgentVersion = "7.2.1";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
         private static readonly string ConfigPath =
             Path.Combine(Dir, "config.txt");
 
-        private Label statusLabel;
-        private Label statusRightLabel;
-        private Label statusDotLabel;
-        private Panel statusBanner;
-        private Label versionPill;
-        private Label pcNameLabel;
+        // Brand palette (#4A6FA5 steel blue)
+        private static readonly Color BrandBlue = Color.FromArgb(74, 111, 165);
+        private static readonly Color BrandBlueDark = Color.FromArgb(37, 62, 99);
+        private static readonly Color PageBg = Color.FromArgb(241, 245, 249);
+        private static readonly Color CardBg = Color.White;
+        private static readonly Color CardBorder = Color.FromArgb(226, 232, 240);
+        private static readonly Color InputBorder = Color.FromArgb(203, 213, 225);
+        private static readonly Color TextPrimary = Color.FromArgb(15, 23, 42);
+        private static readonly Color TextSecondary = Color.FromArgb(71, 85, 105);
+        private static readonly Color TextMuted = Color.FromArgb(100, 116, 139);
+        private static readonly Color DangerBg = Color.FromArgb(254, 242, 242);
+        private static readonly Color DangerText = Color.FromArgb(185, 28, 28);
+        private static readonly Color DangerBorder = Color.FromArgb(252, 165, 165);
+
+        private Panel header;
+        private PictureBox logoBox;
+        private Label titleLabel;
         private Label subLabel;
-        private Label ipLabel;
-        private Label macLabel;
+        private Label versionPill;
+        private Panel statusPill;
+        private Label statusDotLabel;
+        private Label statusLabel;
         private Label updateBadge;
         private Button headerUpdateButton;
+
+        private Panel infoCard;
+        private Label pcNameLabel;
+        private Button copyPcButton;
+        private Label ipLabel;
         private Button copyIpButton;
+        private Label macLabel;
         private Button copyMacButton;
+
+        private Panel securityCard;
+        private PictureBox lockIconBox;
+        private Label secTitleLabel;
+        private Label masterLabel;
+        private Panel passphraseWrap;
+        private TextBox passphraseBox;
+        private Label masterHelperLabel;
+        private Label pinLabel;
+        private Panel passwordWrap;
+        private TextBox passwordBox;
+        private Label confirmLabel;
+        private Panel confirmWrap;
+        private TextBox confirmBox;
+
+        private Panel buttonRow;
+        private Button installButton;
+        private Button saveButton;
+        private Button uninstallButton;
+
+        private LinkLabel detailsLink;
+        private ProgressBar progress;
+        private TextBox logBox;
+
         private string latestOnlineVersion = "";
         private string ipValue = "";
         private string macValue = "";
         private ToolTip toolTip;
-        private TextBox passphraseBox;
-        private TextBox passwordBox;
-        private TextBox confirmBox;
-        private Button installButton;
-        private Button saveButton;
-        private Button uninstallButton;
-        private ProgressBar progress;
-        private TextBox logBox;
-        private LinkLabel detailsLink;
-        private readonly List<Button> eyeButtons =
-            new List<Button>();
+        private readonly List<Button> eyeButtons = new List<Button>();
+        private readonly List<Panel> roundedControls = new List<Panel>();
         private bool busy;
+        private bool detailsExpanded;
 
         public SetupForm()
         {
             Text = "Lab Control PC Setup";
-            Width = 640;
-            Height = 660;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
-            Font = new Font("Segoe UI", 10f);
+            Font = new Font("Segoe UI", 9.5f);
             AutoScaleDimensions = new SizeF(96f, 96f);
             AutoScaleMode = AutoScaleMode.Dpi;
-            BackColor = Color.FromArgb(238, 242, 247);
+            BackColor = PageBg;
+            DoubleBuffered = true;
+            ClientSize = new Size(640, 520);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch { }
             toolTip = new ToolTip();
 
-            // Header: dark blue gradient, icon, title, PC Setup
-            // and Agent version pill.
-            Panel header = new Panel();
-            header.Dock = DockStyle.Top;
-            header.Height = 98;
+            // ---------- Header (#4A6FA5 gradient) ----------
+            header = new Panel();
+            header.Location = new Point(0, 0);
+            header.Size = new Size(640, 102);
             header.Paint += delegate(object sender, PaintEventArgs e)
             {
+                if (header.ClientRectangle.Width <= 0 || header.ClientRectangle.Height <= 0)
+                    return;
                 using (System.Drawing.Drawing2D.LinearGradientBrush b =
                     new System.Drawing.Drawing2D.LinearGradientBrush(
                         header.ClientRectangle,
-                        Color.FromArgb(47, 78, 121),
-                        Color.FromArgb(74, 111, 165),
+                        BrandBlue,
+                        BrandBlueDark,
                         System.Drawing.Drawing2D.LinearGradientMode.Horizontal))
+                {
                     e.Graphics.FillRectangle(b, header.ClientRectangle);
+                }
+                using (Pen bottomLine = new Pen(Color.FromArgb(30, 51, 84), 1f))
+                {
+                    e.Graphics.DrawLine(bottomLine, 0, header.Height - 1, header.Width, header.Height - 1);
+                }
             };
             Controls.Add(header);
 
-            PictureBox logo = new PictureBox();
-            logo.Image = MonitorIcon();
-            logo.Size = new Size(46, 46);
-            logo.Location = new Point(26, 26);
-            logo.BackColor = Color.Transparent;
-            header.Controls.Add(logo);
+            logoBox = new PictureBox();
+            logoBox.Image = MonitorIcon(); // Original Lab Control logo kept unchanged
+            logoBox.SizeMode = PictureBoxSizeMode.Zoom;
+            logoBox.Size = new Size(46, 46);
+            logoBox.BackColor = Color.Transparent;
+            header.Controls.Add(logoBox);
 
-            Label title = new Label();
-            title.Text = "Lab Control";
-            title.Font = new Font("Segoe UI", 21f, FontStyle.Bold);
-            title.ForeColor = Color.White;
-            title.BackColor = Color.Transparent;
-            title.AutoSize = true;
-            title.Location = new Point(86, 18);
-            header.Controls.Add(title);
+            titleLabel = new Label();
+            titleLabel.Text = "Lab Control";
+            titleLabel.Font = new Font("Segoe UI", 20f, FontStyle.Bold);
+            titleLabel.ForeColor = Color.White;
+            titleLabel.BackColor = Color.Transparent;
+            titleLabel.AutoSize = true;
+            header.Controls.Add(titleLabel);
 
             subLabel = new Label();
             subLabel.Text = "PC Setup";
-            subLabel.Font = new Font("Segoe UI", 11f);
-            subLabel.ForeColor = Color.FromArgb(220, 230, 242);
+            subLabel.Font = new Font("Segoe UI", 10.5f, FontStyle.Regular);
+            subLabel.ForeColor = Color.FromArgb(219, 232, 248);
             subLabel.BackColor = Color.Transparent;
             subLabel.AutoSize = true;
-            subLabel.Location = new Point(88, 56);
             header.Controls.Add(subLabel);
 
             versionPill = new Label();
             versionPill.Text = "Agent " + AgentVersion;
-            versionPill.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            versionPill.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
             versionPill.ForeColor = Color.White;
-            versionPill.BackColor = Color.FromArgb(91, 127, 174);
+            versionPill.BackColor = Color.FromArgb(95, 130, 178);
             versionPill.AutoSize = true;
-            versionPill.Padding = new Padding(8, 2, 8, 2);
-            versionPill.Location = new Point(168, 56);
+            versionPill.Padding = new Padding(8, 3, 8, 3);
+            versionPill.Resize += delegate { RoundControl(versionPill, 10); };
             header.Controls.Add(versionPill);
 
+            // Agent Running / Stopped status pill right inside the header
+            statusPill = new Panel();
+            statusPill.BackColor = Color.FromArgb(32, 54, 86);
+            statusPill.Height = 28;
+            statusPill.Width = 156;
+            statusPill.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(0, 0, statusPill.Width - 1, statusPill.Height - 1);
+                using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRect(r, 14))
+                using (Pen pen = new Pen(Color.FromArgb(115, 146, 189), 1f))
+                {
+                    e.Graphics.DrawPath(pen, path);
+                }
+            };
+            statusPill.Resize += delegate { RoundControl(statusPill, 14); };
+            header.Controls.Add(statusPill);
+
+            statusDotLabel = new Label();
+            statusDotLabel.Text = "\u25CF";
+            statusDotLabel.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+            statusDotLabel.ForeColor = Color.FromArgb(251, 191, 36);
+            statusDotLabel.BackColor = Color.Transparent;
+            statusDotLabel.AutoSize = true;
+            statusPill.Controls.Add(statusDotLabel);
+
+            statusLabel = new Label();
+            statusLabel.Text = "Checking...";
+            statusLabel.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            statusLabel.ForeColor = Color.White;
+            statusLabel.BackColor = Color.Transparent;
+            statusLabel.AutoSize = true;
+            statusPill.Controls.Add(statusLabel);
+
             updateBadge = new Label();
-            updateBadge.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            updateBadge.Font = new Font("Segoe UI", 8f, FontStyle.Bold);
             updateBadge.ForeColor = Color.White;
-            updateBadge.BackColor = Color.FromArgb(198, 40, 40);
+            updateBadge.BackColor = Color.FromArgb(220, 38, 38);
             updateBadge.AutoSize = true;
             updateBadge.Padding = new Padding(7, 2, 7, 2);
             updateBadge.Visible = false;
+            updateBadge.Resize += delegate { RoundControl(updateBadge, 9); };
             header.Controls.Add(updateBadge);
 
-            headerUpdateButton = AddButton("Update", 516, 30, 84);
-            Controls.Remove(headerUpdateButton);
-            headerUpdateButton.BackColor = Color.FromArgb(198, 40, 40);
+            headerUpdateButton = new Button();
+            headerUpdateButton.Text = "Update";
+            headerUpdateButton.FlatStyle = FlatStyle.Flat;
+            headerUpdateButton.FlatAppearance.BorderSize = 0;
+            headerUpdateButton.BackColor = Color.FromArgb(220, 38, 38);
             headerUpdateButton.ForeColor = Color.White;
-            headerUpdateButton.FlatAppearance.BorderColor = Color.FromArgb(160, 30, 30);
-            headerUpdateButton.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+            headerUpdateButton.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+            headerUpdateButton.Cursor = Cursors.Hand;
+            headerUpdateButton.Size = new Size(74, 26);
             headerUpdateButton.Visible = false;
+            headerUpdateButton.Resize += delegate { RoundButton(headerUpdateButton, 6); };
             headerUpdateButton.Click += delegate { RunAsync(DoInstall); };
             header.Controls.Add(headerUpdateButton);
 
-            // PC info card: PC, IP, MAC in one row, copy icons.
-            Panel info = Card(22, 114, 580, 48);
-            Controls.Add(info);
-            pcNameLabel = InfoLabel(info, "PC:  " + Environment.MachineName, 16, true);
-            Button copyPc = IconButton(CopyIcon(), "Copy PC name");
-            copyPc.Size = new Size(24, 24);
-            copyPc.Location = new Point(16 + TextRenderer.MeasureText(pcNameLabel.Text, pcNameLabel.Font).Width + 2, 12);
-            copyPc.Click += delegate { CopyText(Environment.MachineName); };
-            info.Controls.Add(copyPc);
-            ipLabel = InfoLabel(info, "IP:", 205, false);
+            // ---------- PC Info Card (single clean row) ----------
+            infoCard = Card();
+            Controls.Add(infoCard);
+
+            pcNameLabel = InfoLabel(infoCard, "PC: " + Environment.MachineName, true);
+            copyPcButton = IconButton(CopyIcon(), "Copy PC name");
+            copyPcButton.Size = new Size(22, 22);
+            copyPcButton.Click += delegate { CopyText(Environment.MachineName); };
+            infoCard.Controls.Add(copyPcButton);
+
+            ipLabel = InfoLabel(infoCard, "IP: -", false);
             copyIpButton = IconButton(CopyIcon(), "Copy IP address");
-            copyIpButton.Size = new Size(24, 24);
+            copyIpButton.Size = new Size(22, 22);
             copyIpButton.Click += delegate { CopyText(ipValue); };
-            info.Controls.Add(copyIpButton);
-            macLabel = InfoLabel(info, "MAC:", 395, false);
+            infoCard.Controls.Add(copyIpButton);
+
+            macLabel = InfoLabel(infoCard, "MAC: -", false);
             copyMacButton = IconButton(CopyIcon(), "Copy MAC address");
-            copyMacButton.Size = new Size(24, 24);
+            copyMacButton.Size = new Size(22, 22);
             copyMacButton.Click += delegate { CopyText(macValue); };
-            info.Controls.Add(copyMacButton);
+            infoCard.Controls.Add(copyMacButton);
 
-            // Status banner: amber stopped, green running.
-            statusBanner = Card(22, 174, 580, 42);
-            Controls.Add(statusBanner);
-            statusDotLabel = new Label();
-            statusDotLabel.Text = "\u25CF";
-            statusDotLabel.Font = new Font("Segoe UI", 10f);
-            statusDotLabel.AutoSize = true;
-            statusDotLabel.Location = new Point(14, 11);
-            statusBanner.Controls.Add(statusDotLabel);
-            statusLabel = new Label();
-            statusLabel.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
-            statusLabel.AutoSize = true;
-            statusLabel.Location = new Point(36, 11);
-            statusBanner.Controls.Add(statusLabel);
-            statusRightLabel = new Label();
-            statusRightLabel.Font = new Font("Segoe UI", 9.5f);
-            statusRightLabel.AutoSize = true;
-            statusBanner.Controls.Add(statusRightLabel);
+            // ---------- Security & Sign-in Card ----------
+            securityCard = Card();
+            Controls.Add(securityCard);
 
-            // Security & Sign-in card.
-            Panel card = Card(22, 228, 580, 252);
-            Controls.Add(card);
-            PictureBox lockIcon = new PictureBox();
-            lockIcon.Image = LockIcon();
-            lockIcon.Size = new Size(20, 20);
-            lockIcon.Location = new Point(18, 16);
-            card.Controls.Add(lockIcon);
-            Label secTitle = new Label();
-            secTitle.Text = "Security & Sign-in";
-            secTitle.Font = new Font("Segoe UI", 12f, FontStyle.Bold);
-            secTitle.ForeColor = Color.FromArgb(30, 41, 59);
-            secTitle.AutoSize = true;
-            secTitle.Location = new Point(44, 15);
-            card.Controls.Add(secTitle);
+            lockIconBox = new PictureBox();
+            lockIconBox.Image = LockIcon();
+            lockIconBox.SizeMode = PictureBoxSizeMode.Zoom;
+            lockIconBox.Size = new Size(18, 18);
+            lockIconBox.BackColor = Color.Transparent;
+            securityCard.Controls.Add(lockIconBox);
 
-            int y = 52;
-            CardLabel(card, "Master password", y); y += 24;
-            passphraseBox = AddPasswordBox(card, 18, y, 544); y += 38;
-            Label helper = new Label();
-            helper.Text = "Same on every PC and the phone app (min. 6 characters)";
-            helper.Font = new Font("Segoe UI", 9f);
-            helper.ForeColor = Color.FromArgb(100, 116, 139);
-            helper.AutoSize = true;
-            helper.Location = new Point(18, y);
-            card.Controls.Add(helper);
-            y += 28;
-            CardLabel(card, "This PC's sign-in PIN / password", y); y += 24;
-            passwordBox = AddPasswordBox(card, 18, y, 544); y += 44;
-            CardLabel(card, "Confirm PIN / password", y); y += 24;
-            confirmBox = AddPasswordBox(card, 18, y, 544);
+            secTitleLabel = new Label();
+            secTitleLabel.Text = "Security & Sign-in";
+            secTitleLabel.Font = new Font("Segoe UI", 11.5f, FontStyle.Bold);
+            secTitleLabel.ForeColor = TextPrimary;
+            secTitleLabel.BackColor = Color.Transparent;
+            secTitleLabel.AutoSize = true;
+            securityCard.Controls.Add(secTitleLabel);
 
-            int by = 496;
-            installButton = AddButton("Install", 22, by, 128);
-            installButton.Height = 38;
-            installButton.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
-            installButton.BackColor = Color.FromArgb(74, 111, 165);
-            installButton.ForeColor = Color.White;
-            installButton.FlatAppearance.BorderColor = Color.FromArgb(74, 111, 165);
+            masterLabel = CardLabel(securityCard, "Master password");
+            passphraseWrap = CreatePasswordField(securityCard, out passphraseBox);
+
+            masterHelperLabel = new Label();
+            masterHelperLabel.Text = "Same on every PC and the phone app (min. 6 characters)";
+            masterHelperLabel.Font = new Font("Segoe UI", 8.5f);
+            masterHelperLabel.ForeColor = TextMuted;
+            masterHelperLabel.BackColor = Color.Transparent;
+            masterHelperLabel.AutoSize = true;
+            securityCard.Controls.Add(masterHelperLabel);
+
+            pinLabel = CardLabel(securityCard, "This PC's sign-in PIN / password");
+            passwordWrap = CreatePasswordField(securityCard, out passwordBox);
+
+            confirmLabel = CardLabel(securityCard, "Confirm PIN / password");
+            confirmWrap = CreatePasswordField(securityCard, out confirmBox);
+
+            // ---------- Action Buttons Row ----------
+            buttonRow = new Panel();
+            buttonRow.BackColor = Color.Transparent;
+            Controls.Add(buttonRow);
+
+            installButton = CreateStyledButton(
+                "Install", BrandBlue, Color.White, BrandBlue, true);
             installButton.Click += delegate { RunAsync(DoInstall); };
-            RoundButton(installButton);
+            buttonRow.Controls.Add(installButton);
 
-            saveButton = AddButton("Save changes", 162, by, 128);
-            saveButton.Height = 38;
-            saveButton.BackColor = Color.White;
-            saveButton.ForeColor = Color.FromArgb(51, 65, 85);
-            saveButton.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            saveButton = CreateStyledButton(
+                "Save changes", Color.White, Color.FromArgb(51, 65, 85), InputBorder, false);
             saveButton.Click += delegate { if (VerifyCurrentMasterPassword()) RunAsync(DoSaveChanges); };
-            RoundButton(saveButton);
+            buttonRow.Controls.Add(saveButton);
 
-            uninstallButton = AddButton("Uninstall", 302, by, 112);
-            uninstallButton.Height = 38;
-            uninstallButton.BackColor = Color.FromArgb(254, 242, 242);
-            uninstallButton.ForeColor = Color.FromArgb(185, 28, 28);
-            uninstallButton.FlatAppearance.BorderColor = Color.FromArgb(254, 202, 202);
+            uninstallButton = CreateStyledButton(
+                "Uninstall", DangerBg, DangerText, DangerBorder, false);
             uninstallButton.Click += delegate
             {
                 DialogResult r = MessageBox.Show(
@@ -305,53 +365,239 @@ namespace LabControlSetup
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (r == DialogResult.Yes) RunAsync(DoUninstall);
             };
-            RoundButton(uninstallButton);
+            buttonRow.Controls.Add(uninstallButton);
 
-            progress = new ProgressBar();
-            progress.Location = new Point(22, by + 50);
-            progress.Width = 580;
-            progress.Height = 14;
-            progress.Style = ProgressBarStyle.Continuous;
-            progress.Visible = false;
-            Controls.Add(progress);
-
+            // ---------- Collapsible Footer (details & logs) ----------
             detailsLink = new LinkLabel();
             detailsLink.Text = "\u25B8  Show details & logs";
             detailsLink.AutoSize = true;
-            detailsLink.Location = new Point(22, by + 52);
-            detailsLink.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
-            detailsLink.LinkColor = Color.FromArgb(51, 65, 85);
-            detailsLink.Click += delegate { ShowLog(!logBox.Visible); };
+            detailsLink.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+            detailsLink.LinkColor = TextSecondary;
+            detailsLink.ActiveLinkColor = BrandBlue;
+            detailsLink.VisitedLinkColor = TextSecondary;
+            detailsLink.LinkBehavior = LinkBehavior.HoverUnderline;
+            detailsLink.BackColor = Color.Transparent;
+            detailsLink.Click += delegate { ShowLog(!detailsExpanded); };
             Controls.Add(detailsLink);
+
+            progress = new ProgressBar();
+            progress.Height = 10;
+            progress.Style = ProgressBarStyle.Continuous;
+            progress.Visible = false;
+            Controls.Add(progress);
 
             logBox = new TextBox();
             logBox.Multiline = true;
             logBox.ReadOnly = true;
             logBox.ScrollBars = ScrollBars.Vertical;
-            logBox.Location = new Point(22, by + 82);
-            logBox.Width = 580;
-            logBox.Height = 96;
             logBox.Font = new Font("Consolas", 8.5f);
+            logBox.BackColor = Color.White;
+            logBox.ForeColor = TextPrimary;
+            logBox.BorderStyle = BorderStyle.FixedSingle;
             logBox.Visible = false;
             Controls.Add(logBox);
-            ClientSize = new Size(624, detailsLink.Bottom + 16);
+
+            Load += delegate { LayoutAll(); };
 
             RefreshStatus();
+            LayoutAll();
             CheckOnlineUpdate();
         }
 
-        private Panel Card(int x, int y, int w, int h)
+        // Dynamic DPI-safe layout engine so nothing clips or overlaps at 100%, 125%, 150%
+        private void LayoutAll()
+        {
+            if (header == null || infoCard == null || securityCard == null) return;
+
+            float scale = 1f;
+            using (Graphics g = CreateGraphics())
+            {
+                scale = g.DpiX / 96f;
+            }
+            if (scale < 1f) scale = 1f;
+
+            int pad = (int)Math.Round(22 * scale);
+            int gap = (int)Math.Round(14 * scale);
+            int cardW = (int)Math.Round(604 * scale);
+            int formW = cardW + pad * 2;
+
+            // Header
+            int headerH = (int)Math.Round(102 * scale);
+            header.SetBounds(0, 0, formW, headerH);
+
+            int logoSize = (int)Math.Round(46 * scale);
+            logoBox.SetBounds(pad, (headerH - logoSize) / 2, logoSize, logoSize);
+
+            int textX = logoBox.Right + (int)Math.Round(16 * scale);
+            titleLabel.Location = new Point(textX, (int)Math.Round(18 * scale));
+            subLabel.Location = new Point(textX + 1, titleLabel.Bottom - (int)Math.Round(2 * scale));
+            versionPill.Location = new Point(subLabel.Right + (int)Math.Round(10 * scale),
+                subLabel.Top + (subLabel.Height - versionPill.Height) / 2);
+            RoundControl(versionPill, (int)Math.Round(10 * scale));
+
+            LayoutHeaderRight(formW, pad, scale);
+
+            // PC Info card (single row, evenly spaced, copy icon beside each)
+            int infoH = (int)Math.Round(50 * scale);
+            infoCard.SetBounds(pad, header.Bottom + gap, cardW, infoH);
+            LayoutInfoRow(scale);
+            infoCard.Invalidate();
+
+            // Security & Sign-in card
+            int cardPadX = (int)Math.Round(20 * scale);
+            int innerW = cardW - cardPadX * 2;
+            int cy = (int)Math.Round(18 * scale);
+
+            int lockSz = (int)Math.Round(18 * scale);
+            lockIconBox.SetBounds(cardPadX, cy + (int)Math.Round(2 * scale), lockSz, lockSz);
+            secTitleLabel.Location = new Point(lockIconBox.Right + (int)Math.Round(8 * scale), cy);
+            cy = Math.Max(lockIconBox.Bottom, secTitleLabel.Bottom) + (int)Math.Round(16 * scale);
+
+            int inputH = (int)Math.Round(36 * scale);
+            int lblGap = (int)Math.Round(5 * scale);
+            int fieldGap = (int)Math.Round(14 * scale);
+
+            masterLabel.Location = new Point(cardPadX, cy);
+            cy = masterLabel.Bottom + lblGap;
+            passphraseWrap.SetBounds(cardPadX, cy, innerW, inputH);
+            LayoutPasswordField(passphraseWrap, passphraseBox, scale);
+            cy = passphraseWrap.Bottom + (int)Math.Round(4 * scale);
+
+            masterHelperLabel.Location = new Point(cardPadX, cy);
+            cy = masterHelperLabel.Bottom + fieldGap;
+
+            pinLabel.Location = new Point(cardPadX, cy);
+            cy = pinLabel.Bottom + lblGap;
+            passwordWrap.SetBounds(cardPadX, cy, innerW, inputH);
+            LayoutPasswordField(passwordWrap, passwordBox, scale);
+            cy = passwordWrap.Bottom + fieldGap;
+
+            confirmLabel.Location = new Point(cardPadX, cy);
+            cy = confirmLabel.Bottom + lblGap;
+            confirmWrap.SetBounds(cardPadX, cy, innerW, inputH);
+            LayoutPasswordField(confirmWrap, confirmBox, scale);
+            cy = confirmWrap.Bottom + (int)Math.Round(20 * scale);
+
+            securityCard.SetBounds(pad, infoCard.Bottom + gap, cardW, cy);
+            securityCard.Invalidate();
+
+            // Action Buttons Row
+            int btnH = (int)Math.Round(38 * scale);
+            int btnGap = (int)Math.Round(12 * scale);
+            int installW = (int)Math.Round(142 * scale);
+            int saveW = (int)Math.Round(138 * scale);
+            int uninstallW = (int)Math.Round(112 * scale);
+
+            buttonRow.SetBounds(pad, securityCard.Bottom + gap + (int)Math.Round(2 * scale), cardW, btnH);
+            installButton.SetBounds(0, 0, installW, btnH);
+            saveButton.SetBounds(installButton.Right + btnGap, 0, saveW, btnH);
+            uninstallButton.SetBounds(saveButton.Right + btnGap, 0, uninstallW, btnH);
+
+            RoundButton(installButton, (int)Math.Round(8 * scale));
+            RoundButton(saveButton, (int)Math.Round(8 * scale));
+            RoundButton(uninstallButton, (int)Math.Round(8 * scale));
+
+            // Collapsible Footer (stacked cleanly, zero overlap)
+            int fy = buttonRow.Bottom + (int)Math.Round(16 * scale);
+            detailsLink.Location = new Point(pad, fy);
+
+            int progH = (int)Math.Round(10 * scale);
+            progress.SetBounds(pad, detailsLink.Bottom + (int)Math.Round(10 * scale), cardW, progH);
+
+            int logH = (int)Math.Round(108 * scale);
+            logBox.SetBounds(pad, progress.Bottom + (int)Math.Round(8 * scale), cardW, logH);
+
+            int bottomPad = (int)Math.Round(18 * scale);
+            int targetH = (detailsExpanded ? logBox.Bottom : detailsLink.Bottom) + bottomPad;
+            ClientSize = new Size(formW, targetH);
+        }
+
+        private void LayoutHeaderRight(int formW, int pad, float scale)
+        {
+            if (statusPill == null) return;
+            int dotPadL = (int)Math.Round(12 * scale);
+            int dotGap = (int)Math.Round(6 * scale);
+            int dotPadR = (int)Math.Round(13 * scale);
+            int pillH = (int)Math.Round(28 * scale);
+
+            Size dotSz = TextRenderer.MeasureText(statusDotLabel.Text, statusDotLabel.Font);
+            Size txtSz = TextRenderer.MeasureText(statusLabel.Text, statusLabel.Font);
+            int pillW = dotPadL + dotSz.Width + dotGap + txtSz.Width + dotPadR;
+            int pillX = formW - pad - pillW;
+            int pillY = updateBadge.Visible
+                ? (int)Math.Round(18 * scale)
+                : (header.Height - pillH) / 2;
+
+            statusPill.SetBounds(pillX, pillY, pillW, pillH);
+            statusDotLabel.Location = new Point(dotPadL, (pillH - statusDotLabel.Height) / 2 - 1);
+            statusLabel.Location = new Point(statusDotLabel.Right + (int)Math.Round(4 * scale),
+                (pillH - statusLabel.Height) / 2);
+            RoundControl(statusPill, pillH / 2);
+            statusPill.Invalidate();
+
+            // Update badge + Update button sit cleanly below the status pill when an update exists
+            if (updateBadge.Visible && headerUpdateButton.Visible)
+            {
+                int rowY = statusPill.Bottom + (int)Math.Round(8 * scale);
+                int btnW = (int)Math.Round(72 * scale);
+                int btnH = (int)Math.Round(26 * scale);
+                headerUpdateButton.SetBounds(formW - pad - btnW, rowY, btnW, btnH);
+                RoundButton(headerUpdateButton, (int)Math.Round(6 * scale));
+
+                updateBadge.Location = new Point(
+                    headerUpdateButton.Left - updateBadge.Width - (int)Math.Round(8 * scale),
+                    rowY + (btnH - updateBadge.Height) / 2);
+                RoundControl(updateBadge, (int)Math.Round(9 * scale));
+            }
+        }
+
+        private void LayoutInfoRow(float scale)
+        {
+            if (infoCard == null || pcNameLabel == null) return;
+            int cardW = infoCard.Width;
+            int cardH = infoCard.Height;
+            int sidePad = (int)Math.Round(16 * scale);
+            int iconSz = (int)Math.Round(22 * scale);
+            int iconGap = (int)Math.Round(3 * scale);
+
+            int pcW = pcNameLabel.PreferredWidth + iconGap + iconSz;
+            int ipW = ipLabel.PreferredWidth + iconGap + iconSz;
+            int macW = macLabel.PreferredWidth + iconGap + iconSz;
+            int avail = cardW - sidePad * 2 - (pcW + ipW + macW);
+            int spaceBetween = avail / 2;
+            if (spaceBetween < (int)Math.Round(8 * scale))
+                spaceBetween = (int)Math.Round(8 * scale);
+
+            int x = sidePad;
+            pcNameLabel.Location = new Point(x, (cardH - pcNameLabel.Height) / 2);
+            copyPcButton.SetBounds(pcNameLabel.Right + iconGap, (cardH - iconSz) / 2, iconSz, iconSz);
+
+            x = copyPcButton.Right + spaceBetween;
+            ipLabel.Location = new Point(x, (cardH - ipLabel.Height) / 2);
+            copyIpButton.SetBounds(ipLabel.Right + iconGap, (cardH - iconSz) / 2, iconSz, iconSz);
+
+            x = copyIpButton.Right + spaceBetween;
+            // Align MAC group neatly to the right edge when room permits
+            int rightAlignedX = cardW - sidePad - macW;
+            if (rightAlignedX > copyIpButton.Right + (int)Math.Round(8 * scale))
+                x = rightAlignedX;
+            macLabel.Location = new Point(x, (cardH - macLabel.Height) / 2);
+            copyMacButton.SetBounds(macLabel.Right + iconGap, (cardH - iconSz) / 2, iconSz, iconSz);
+        }
+
+        private Panel Card()
         {
             Panel p = new Panel();
-            p.Location = new Point(x, y);
-            p.Size = new Size(w, h);
-            p.BackColor = Color.White;
+            p.BackColor = CardBg;
             p.Paint += delegate(object sender, PaintEventArgs e)
             {
                 e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRect(new Rectangle(0, 0, p.Width - 1, p.Height - 1), 10))
-                using (Pen pen = new Pen(Color.FromArgb(226, 232, 240)))
+                Rectangle r = new Rectangle(0, 0, p.Width - 1, p.Height - 1);
+                using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRect(r, 10))
+                using (Pen pen = new Pen(CardBorder, 1f))
+                {
                     e.Graphics.DrawPath(pen, path);
+                }
             };
             return p;
         }
@@ -359,7 +605,11 @@ namespace LabControlSetup
         private static System.Drawing.Drawing2D.GraphicsPath RoundedRect(Rectangle r, int radius)
         {
             System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath();
+            if (radius < 1) radius = 1;
             int d = radius * 2;
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            if (d <= 0) return path;
             path.AddArc(r.X, r.Y, d, d, 180, 90);
             path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
             path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
@@ -368,34 +618,43 @@ namespace LabControlSetup
             return path;
         }
 
-        private static void RoundButton(Button b)
+        private static void RoundControl(Control c, int radius)
         {
-            b.Region = new Region(RoundedRect(new Rectangle(0, 0, b.Width, b.Height), 8));
+            if (c.Width <= 2 || c.Height <= 2) return;
+            c.Region = new Region(RoundedRect(new Rectangle(0, 0, c.Width, c.Height), radius));
         }
 
-        private Label InfoLabel(Panel parent, string text, int x, bool bold)
+        private static void RoundButton(Button b, int radius)
+        {
+            if (b.Width <= 2 || b.Height <= 2) return;
+            b.Region = new Region(RoundedRect(new Rectangle(0, 0, b.Width, b.Height), radius));
+        }
+
+        private Label InfoLabel(Panel parent, string text, bool bold)
         {
             Label l = new Label();
             l.Text = text;
-            l.Font = new Font("Segoe UI", 10f, bold ? FontStyle.Bold : FontStyle.Regular);
-            l.ForeColor = Color.FromArgb(30, 41, 59);
+            l.Font = new Font("Segoe UI", 9.25f, bold ? FontStyle.Bold : FontStyle.Regular);
+            l.ForeColor = TextPrimary;
+            l.BackColor = Color.Transparent;
             l.AutoSize = true;
-            l.Location = new Point(x, 14);
             parent.Controls.Add(l);
             return l;
         }
 
-        private void CardLabel(Panel parent, string text, int y)
+        private Label CardLabel(Panel parent, string text)
         {
             Label l = new Label();
             l.Text = text;
-            l.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
-            l.ForeColor = Color.FromArgb(30, 41, 59);
+            l.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+            l.ForeColor = TextPrimary;
+            l.BackColor = Color.Transparent;
             l.AutoSize = true;
-            l.Location = new Point(18, y);
             parent.Controls.Add(l);
+            return l;
         }
 
+        // Original Lab Control monitor+lock logo (kept unchanged)
         private static Image MonitorIcon()
         {
             Bitmap bmp = new Bitmap(46, 46);
@@ -421,7 +680,7 @@ namespace LabControlSetup
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using (Pen pen = new Pen(Color.FromArgb(51, 65, 85), 1.8f))
+                using (Pen pen = new Pen(Color.FromArgb(74, 111, 165), 1.8f))
                 {
                     g.DrawArc(pen, 5, 2, 10, 10, 180, 180);
                     g.DrawRectangle(pen, 3, 8, 14, 10);
@@ -430,58 +689,90 @@ namespace LabControlSetup
             return bmp;
         }
 
-        private Label AddLabel(string text, int x, int y, int w, bool bold)
+        private Panel CreatePasswordField(Panel parent, out TextBox box)
         {
-            Label l = new Label();
-            l.Text = text;
-            l.Location = new Point(x, y);
-            l.Width = w;
-            l.AutoSize = false;
-            l.Height = bold ? 22 : 36;
-            if (bold) l.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
-            Controls.Add(l);
-            return l;
-        }
+            Panel wrap = new Panel();
+            wrap.BackColor = Color.White;
+            TextBox inner = new TextBox();
+            inner.UseSystemPasswordChar = true;
+            inner.BorderStyle = BorderStyle.None;
+            inner.Font = new Font("Segoe UI", 10f);
+            inner.BackColor = Color.White;
+            inner.ForeColor = TextPrimary;
 
-        private Label AddHint(string text, int x, int y, int w)
-        {
-            Label l = new Label();
-            l.Text = text;
-            l.Location = new Point(x, y);
-            l.Width = w;
-            l.AutoSize = false;
-            l.Height = 28;
-            l.Font = new Font("Segoe UI", 9f);
-            l.ForeColor = Color.FromArgb(96, 110, 108);
-            Controls.Add(l);
-            return l;
-        }
+            wrap.Tag = inner;
+            wrap.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                bool focused = inner.Focused;
+                Rectangle r = new Rectangle(0, 0, wrap.Width - 1, wrap.Height - 1);
+                using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRect(r, 7))
+                using (Pen pen = new Pen(focused ? BrandBlue : InputBorder, focused ? 1.5f : 1f))
+                {
+                    e.Graphics.DrawPath(pen, path);
+                }
+            };
+            inner.Enter += delegate { wrap.Invalidate(); };
+            inner.Leave += delegate { wrap.Invalidate(); };
+            wrap.Click += delegate { inner.Focus(); };
+            wrap.Controls.Add(inner);
 
-        private TextBox AddPasswordBox(Panel parent, int x, int y, int w)
-        {
-            TextBox box = new TextBox();
-            box.Location = new Point(x, y);
-            box.Width = w;
-            box.Height = 28;
-            box.UseSystemPasswordChar = true;
-            box.BorderStyle = BorderStyle.FixedSingle;
-            box.Font = new Font("Segoe UI", 10.5f);
-            parent.Controls.Add(box);
             Button eye = IconButton(EyeIcon(false), "Show");
-            eye.Size = new Size(30, 26);
             eye.BackColor = Color.White;
-            eye.Location = new Point(x + w - 34, y + 1);
             eye.Click += delegate
             {
-                box.UseSystemPasswordChar = !box.UseSystemPasswordChar;
-                bool shown = !box.UseSystemPasswordChar;
+                inner.UseSystemPasswordChar = !inner.UseSystemPasswordChar;
+                bool shown = !inner.UseSystemPasswordChar;
                 eye.Image = EyeIcon(shown);
                 toolTip.SetToolTip(eye, shown ? "Hide" : "Show");
+                inner.Focus();
             };
             eyeButtons.Add(eye);
-            parent.Controls.Add(eye);
-            eye.BringToFront();
-            return box;
+            wrap.Controls.Add(eye);
+            wrap.Controls.SetChildIndex(eye, 0);
+
+            parent.Controls.Add(wrap);
+            roundedControls.Add(wrap);
+            box = inner;
+            return wrap;
+        }
+
+        private void LayoutPasswordField(Panel wrap, TextBox box, float scale)
+        {
+            int padL = (int)Math.Round(12 * scale);
+            int padR = (int)Math.Round(6 * scale);
+            int eyeSz = (int)Math.Round(26 * scale);
+
+            Button eye = null;
+            foreach (Control c in wrap.Controls)
+            {
+                if (c is Button) { eye = (Button)c; break; }
+            }
+            int rightReserve = padR + eyeSz + (int)Math.Round(6 * scale);
+            int boxH = box.PreferredHeight;
+            box.SetBounds(padL, (wrap.Height - boxH) / 2,
+                Math.Max(60, wrap.Width - padL - rightReserve), boxH);
+            if (eye != null)
+            {
+                eye.SetBounds(wrap.Width - padR - eyeSz,
+                    (wrap.Height - eyeSz) / 2, eyeSz, eyeSz);
+            }
+            wrap.Invalidate();
+        }
+
+        private Button CreateStyledButton(string text, Color bg, Color fg, Color border, bool bold)
+        {
+            Button b = new Button();
+            b.Text = text;
+            b.FlatStyle = FlatStyle.Flat;
+            b.BackColor = bg;
+            b.ForeColor = fg;
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = border;
+            b.Font = new Font("Segoe UI", 9.5f, bold ? FontStyle.Bold : FontStyle.Regular);
+            b.Cursor = Cursors.Hand;
+            b.UseVisualStyleBackColor = false;
+            return b;
         }
 
         // Icon-only flat button (no text), soft minimal style.
@@ -489,10 +780,11 @@ namespace LabControlSetup
         {
             Button b = new Button();
             b.Image = image;
-            b.Width = 34;
-            b.Height = 30;
+            b.Width = 24;
+            b.Height = 24;
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderSize = 0;
+            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
             b.BackColor = Color.Transparent;
             b.Cursor = Cursors.Hand;
             toolTip.SetToolTip(b, tip);
@@ -511,47 +803,35 @@ namespace LabControlSetup
 
         private static Image EyeIcon(bool open)
         {
-            // Almond outline with iris, pupil and highlight when
-            // shown; muted outline with a clean slash when hidden.
-            Bitmap bmp = new Bitmap(24, 24);
+            Bitmap bmp = new Bitmap(22, 22);
             using (Graphics g = Graphics.FromImage(bmp))
             {
-                g.SmoothingMode =
-                    System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                Color ink = open
-                    ? Color.FromArgb(74, 111, 165)
-                    : Color.FromArgb(100, 116, 139);
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Color ink = open ? BrandBlue : TextMuted;
                 using (System.Drawing.Drawing2D.GraphicsPath path =
                     new System.Drawing.Drawing2D.GraphicsPath())
                 {
-                    path.AddBezier(2f, 12f, 6f, 5.5f, 18f, 5.5f,
-                        22f, 12f);
-                    path.AddBezier(22f, 12f, 18f, 18.5f, 6f, 18.5f,
-                        2f, 12f);
+                    path.AddBezier(2f, 11f, 5.5f, 5f, 16.5f, 5f, 20f, 11f);
+                    path.AddBezier(20f, 11f, 16.5f, 17f, 5.5f, 17f, 2f, 11f);
                     path.CloseFigure();
-                    using (Brush fill = new SolidBrush(
-                        Color.FromArgb(239, 246, 255)))
-                        g.FillPath(fill, path);
-                    using (Pen pen = new Pen(ink, 1.7f))
+                    using (Pen pen = new Pen(ink, 1.6f))
                         g.DrawPath(pen, path);
                 }
                 if (open)
                 {
-                    using (Brush iris = new SolidBrush(
-                        Color.FromArgb(74, 111, 165)))
-                        g.FillEllipse(iris, 8f, 8f, 8f, 8f);
-                    using (Brush pupil = new SolidBrush(
-                        Color.FromArgb(30, 58, 95)))
-                        g.FillEllipse(pupil, 10.2f, 10.2f, 3.6f, 3.6f);
+                    using (Brush iris = new SolidBrush(BrandBlue))
+                        g.FillEllipse(iris, 7.5f, 7.5f, 7f, 7f);
+                    using (Brush pupil = new SolidBrush(BrandBlueDark))
+                        g.FillEllipse(pupil, 9.5f, 9.5f, 3f, 3f);
                     using (Brush shine = new SolidBrush(Color.White))
-                        g.FillEllipse(shine, 9.4f, 9.2f, 2f, 2f);
+                        g.FillEllipse(shine, 8.8f, 8.6f, 1.8f, 1.8f);
                 }
                 else
                 {
-                    using (Pen halo = new Pen(Color.White, 3.4f))
-                        g.DrawLine(halo, 4.5f, 19.5f, 19.5f, 4.5f);
-                    using (Pen slash = new Pen(ink, 1.9f))
-                        g.DrawLine(slash, 4.5f, 19.5f, 19.5f, 4.5f);
+                    using (Pen halo = new Pen(Color.White, 3.0f))
+                        g.DrawLine(halo, 4f, 18f, 18f, 4f);
+                    using (Pen slash = new Pen(ink, 1.7f))
+                        g.DrawLine(slash, 4f, 18f, 18f, 4f);
                 }
             }
             return bmp;
@@ -559,38 +839,20 @@ namespace LabControlSetup
 
         private static Image CopyIcon()
         {
-            Bitmap bmp = new Bitmap(20, 20);
+            Bitmap bmp = new Bitmap(16, 16);
             using (Graphics g = Graphics.FromImage(bmp))
             {
-                g.SmoothingMode =
-                    System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using (Pen pen = new Pen(
-                    Color.FromArgb(74, 111, 165), 1.6f))
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (Pen pen = new Pen(BrandBlue, 1.4f))
                 {
-                    g.DrawRectangle(pen, 7, 7, 10, 10);
-                    g.DrawLine(pen, 13, 7, 13, 3);
-                    g.DrawLine(pen, 13, 3, 3, 3);
-                    g.DrawLine(pen, 3, 3, 3, 13);
-                    g.DrawLine(pen, 3, 13, 7, 13);
+                    g.DrawRectangle(pen, 5, 5, 8, 8);
+                    g.DrawLine(pen, 10, 5, 10, 2);
+                    g.DrawLine(pen, 10, 2, 2, 2);
+                    g.DrawLine(pen, 2, 2, 2, 10);
+                    g.DrawLine(pen, 2, 10, 5, 10);
                 }
             }
             return bmp;
-        }
-
-        private Button AddButton(string text, int x, int y, int w)
-        {
-            Button b = new Button();
-            b.Text = text;
-            b.Location = new Point(x, y);
-            b.Width = w;
-            b.Height = 30;
-            b.FlatStyle = FlatStyle.Flat;
-            b.BackColor = Color.FromArgb(240, 247, 245);
-            b.ForeColor = Color.FromArgb(38, 60, 56);
-            b.FlatAppearance.BorderColor =
-                Color.FromArgb(190, 214, 208);
-            Controls.Add(b);
-            return b;
         }
 
         private string InstalledAgentVersion()
@@ -610,7 +872,7 @@ namespace LabControlSetup
 
         // On open, quietly check GitHub latest.json. A newer
         // version than the installed agent shows the red badge
-        // beside the header version plus an Update button.
+        // in the header plus an Update button.
         // No internet or no newer version: nothing appears.
         private void CheckOnlineUpdate()
         {
@@ -634,11 +896,10 @@ namespace LabControlSetup
                     BeginInvoke(new Action(delegate
                     {
                         updateBadge.Text = "Update " + latest;
-                        updateBadge.Location = new Point(
-                            versionPill.Right + 8, 56);
                         updateBadge.Visible = true;
                         headerUpdateButton.Visible = true;
                         headerUpdateButton.Enabled = !busy;
+                        LayoutAll();
                     }));
                 }
                 catch { }
@@ -655,49 +916,35 @@ namespace LabControlSetup
             bool running = installed && state == "RUNNING";
             if (running)
             {
-                statusLabel.Text = "Service running";
-                statusRightLabel.Text = "Installed - This PC is ready.";
-                statusBanner.BackColor = Color.FromArgb(220, 252, 231);
-                statusDotLabel.ForeColor = Color.FromArgb(22, 163, 74);
-                statusLabel.ForeColor = Color.FromArgb(22, 101, 52);
-                statusRightLabel.ForeColor = Color.FromArgb(22, 101, 52);
+                statusLabel.Text = "Running";
+                statusDotLabel.ForeColor = Color.FromArgb(74, 222, 128);
+                statusPill.BackColor = Color.FromArgb(20, 63, 52);
+                toolTip.SetToolTip(statusPill, "Installed - This PC is ready.");
             }
             else if (installed)
             {
-                statusLabel.Text = "Service stopped";
-                statusRightLabel.Text = "Installed - Press Setup again to repair.";
-                statusBanner.BackColor = Color.FromArgb(254, 243, 199);
-                statusDotLabel.ForeColor = Color.FromArgb(217, 119, 6);
-                statusLabel.ForeColor = Color.FromArgb(146, 64, 14);
-                statusRightLabel.ForeColor = Color.FromArgb(146, 64, 14);
+                statusLabel.Text = "Stopped";
+                statusDotLabel.ForeColor = Color.FromArgb(251, 191, 36);
+                statusPill.BackColor = Color.FromArgb(78, 52, 18);
+                toolTip.SetToolTip(statusPill, "Installed - Press Setup again to repair.");
             }
             else
             {
                 statusLabel.Text = "Not installed";
-                statusRightLabel.Text = "Press Install to set up this PC.";
-                statusBanner.BackColor = Color.FromArgb(219, 234, 254);
-                statusDotLabel.ForeColor = Color.FromArgb(74, 111, 165);
-                statusLabel.ForeColor = Color.FromArgb(30, 58, 95);
-                statusRightLabel.ForeColor = Color.FromArgb(30, 58, 95);
+                statusDotLabel.ForeColor = Color.FromArgb(147, 197, 253);
+                statusPill.BackColor = Color.FromArgb(30, 54, 88);
+                toolTip.SetToolTip(statusPill, "Press Install to set up this PC.");
             }
-            statusDotLabel.BackColor = statusBanner.BackColor;
-            statusLabel.BackColor = statusBanner.BackColor;
-            statusRightLabel.BackColor = statusBanner.BackColor;
-            statusRightLabel.Location = new Point(
-                statusBanner.Width - statusRightLabel.Width - 16, 12);
             installButton.Text = installed ? "Setup again" : "Install";
             saveButton.Enabled = config && !busy;
             uninstallButton.Enabled = installed && !busy;
             SetButtonsEnabled(!busy);
+
             NetworkInfo(out ipValue, out macValue);
             if (ipLabel != null)
             {
                 ipLabel.Text = "IP: " + (ipValue.Length > 0 ? ipValue : "not connected");
-                copyIpButton.Location = new Point(
-                    ipLabel.Left + TextRenderer.MeasureText(ipLabel.Text, ipLabel.Font).Width + 2, 12);
                 macLabel.Text = "MAC: " + (macValue.Length > 0 ? macValue : "-");
-                copyMacButton.Location = new Point(
-                    macLabel.Left + TextRenderer.MeasureText(macLabel.Text, macLabel.Font).Width + 2, 12);
             }
             if (config)
             {
@@ -714,6 +961,7 @@ namespace LabControlSetup
                 SetCue(passwordBox, "This PC's sign-in PIN / password");
                 SetCue(confirmBox, "Type it again");
             }
+            LayoutAll();
         }
 
         private static void SetCue(TextBox box, string cue)
@@ -759,6 +1007,8 @@ namespace LabControlSetup
                 installButton.Enabled = enabled;
             if (headerUpdateButton != null)
                 headerUpdateButton.Enabled = enabled;
+            if (copyPcButton != null)
+                copyPcButton.Enabled = enabled;
             if (copyIpButton != null)
                 copyIpButton.Enabled = enabled;
             if (copyMacButton != null)
@@ -774,7 +1024,7 @@ namespace LabControlSetup
         }
 
         // The log box stays collapsed behind the "Show
-        // details" link until the user asks for it, work
+        // details & logs" link until the user asks for it, work
         // starts, or something goes wrong.
         private void ShowLog(bool show)
         {
@@ -784,14 +1034,12 @@ namespace LabControlSetup
                 return;
             }
             if (logBox == null || detailsLink == null) return;
+            detailsExpanded = show;
             logBox.Visible = show;
             progress.Visible = show;
             detailsLink.Text = show ? "\u25BE  Hide details & logs"
                 : "\u25B8  Show details & logs";
-            // Heights come from the controls' current bounds,
-            // so they stay right after DPI auto-scaling.
-            ClientSize = new Size(ClientSize.Width,
-                (show ? logBox.Bottom : detailsLink.Bottom) + 12);
+            LayoutAll();
         }
 
         private void RunAsync(Action work)
