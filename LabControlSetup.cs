@@ -21,8 +21,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("6.0.0.0")]
-[assembly: AssemblyFileVersion("6.0.0.0")]
+[assembly: AssemblyVersion("7.0.0.0")]
+[assembly: AssemblyFileVersion("7.0.0.0")]
 
 namespace LabControlSetup
 {
@@ -76,7 +76,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "6.0";
+        internal const string AgentVersion = "7.0.0";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");

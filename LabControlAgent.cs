@@ -919,7 +919,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "6.0";
+        internal const string AgentVersion = "7.0.0";
 
         private readonly Config cfg;
         private TcpListener listener;
