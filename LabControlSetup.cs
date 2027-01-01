@@ -10,6 +10,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
@@ -19,8 +20,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("5.42.0.0")]
-[assembly: AssemblyFileVersion("5.42.0.0")]
+[assembly: AssemblyVersion("5.43.0.0")]
+[assembly: AssemblyFileVersion("5.43.0.0")]
 
 namespace LabControlSetup
 {
@@ -74,7 +75,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "5.42";
+        internal const string AgentVersion = "5.43";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -371,8 +372,29 @@ namespace LabControlSetup
 
         private bool VerifyCurrentToken()
         {
+            // Repair a broken ACL BEFORE reading config: an
+            // unreadable config must never look like first setup
+            // (that bypassed the token gate and then failed with
+            // Access denied, reported 2027-01-01).
+            if (Directory.Exists(Dir)) ResetAclTree();
             string hash = StoredTokenHash();
-            if (string.IsNullOrEmpty(hash)) return true; // first setup
+            if (string.IsNullOrEmpty(hash))
+            {
+                if (File.Exists(ConfigPath))
+                {
+                    MessageBox.Show(
+                        "The existing config in " + Dir +
+                        " could not be read even after repairing " +
+                        "its permissions. Nothing was changed. " +
+                        "Run this installer as administrator " +
+                        "and try again.",
+                        "Lab Control PC Setup",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning);
+                    return false;
+                }
+                return true; // first setup
+            }
             using (Form dlg = new Form())
             {
                 dlg.Text = "Lab Control PC Setup";
@@ -472,7 +494,7 @@ namespace LabControlSetup
             "apply-update.cmd"
         };
 
-        private void ClearReadOnly(string path)
+        private static void ClearReadOnly(string path)
         {
             try
             {
@@ -485,6 +507,249 @@ namespace LabControlSetup
             catch { }
         }
 
+
+        // 5.43 ACL reset. The old single icacls command combined
+        // /inheritance:r with grants and removals and never verified
+        // the result; on a real PC it left config.txt and the
+        // service exe unreadable even for SYSTEM/Administrators
+        // (Error 5 on service start, installer Access denied).
+        // Now the DACL is built from scratch with .NET: protected
+        // (no inheritance), owner Administrators, exactly two
+        // allow ACEs (SYSTEM + Administrators, Full Control), no
+        // deny ACEs and no Users/Everyone/Authenticated Users.
+        // The previous SDDL is snapshotted first and restored if
+        // verification (rules read back + file actually readable)
+        // fails, so a repair can never lock SYSTEM out.
+        private static readonly SecurityIdentifier SidSystem =
+            new SecurityIdentifier("S-1-5-18");
+        private static readonly SecurityIdentifier SidAdmins =
+            new SecurityIdentifier("S-1-5-32-544");
+
+        private static DirectorySecurity BuildDirSecurity()
+        {
+            DirectorySecurity sec = new DirectorySecurity();
+            sec.SetAccessRuleProtection(true, false);
+            sec.SetOwner(SidAdmins);
+            sec.AddAccessRule(new FileSystemAccessRule(SidSystem,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit |
+                InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(SidAdmins,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit |
+                InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+            return sec;
+        }
+
+        private static FileSecurity BuildFileSecurity()
+        {
+            FileSecurity sec = new FileSecurity();
+            sec.SetAccessRuleProtection(true, false);
+            sec.SetOwner(SidAdmins);
+            sec.AddAccessRule(new FileSystemAccessRule(SidSystem,
+                FileSystemRights.FullControl,
+                AccessControlType.Allow));
+            sec.AddAccessRule(new FileSystemAccessRule(SidAdmins,
+                FileSystemRights.FullControl,
+                AccessControlType.Allow));
+            return sec;
+        }
+
+        // Pure check used by --selftest and after every reset:
+        // exactly SYSTEM + Administrators allow Full Control,
+        // no deny ACE, nobody else mentioned.
+        private static bool SecurityIsLockedDown(
+            FileSystemSecurity sec)
+        {
+            try
+            {
+                if (!sec.AreAccessRulesProtected) return false;
+                bool system = false, admins = false;
+                foreach (FileSystemAccessRule rule in
+                    sec.GetAccessRules(true, false,
+                        typeof(SecurityIdentifier)))
+                {
+                    string sid = rule.IdentityReference.Value;
+                    if (rule.AccessControlType !=
+                            AccessControlType.Allow)
+                        return false;
+                    if ((rule.FileSystemRights &
+                            FileSystemRights.FullControl) !=
+                        FileSystemRights.FullControl)
+                        return false;
+                    if (sid == "S-1-5-18") system = true;
+                    else if (sid == "S-1-5-32-544") admins = true;
+                    else return false;
+                }
+                return system && admins;
+            }
+            catch { return false; }
+        }
+
+        private static bool CanReadFile(string path)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path,
+                    FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete))
+                {
+                    return fs.Length >= 0;
+                }
+            }
+            catch { return false; }
+        }
+
+        // Reset one file or folder. Returns true only when the
+        // new DACL is verified and (for files) the file is
+        // actually readable by this process. On failure the
+        // previous SDDL is restored best-effort.
+        private static bool ResetOne(string path, bool isDir)
+        {
+            string oldSddl = null;
+            try
+            {
+                if (isDir)
+                {
+                    if (!Directory.Exists(path)) return false;
+                    try { oldSddl = Directory
+                        .GetAccessControl(path)
+                        .GetSecurityDescriptorSddlForm(
+                            AccessControlSections.Access |
+                            AccessControlSections.Owner); }
+                    catch { }
+                    RunIcaclsSetup("\"" + path + "\" /setowner " +
+                        "\"*S-1-5-32-544\" /C /Q");
+                    Directory.SetAccessControl(path,
+                        BuildDirSecurity());
+                    if (!SecurityIsLockedDown(
+                            Directory.GetAccessControl(path)))
+                        throw new IOException("verify failed");
+                    return true;
+                }
+                if (!File.Exists(path)) return false;
+                try { oldSddl = File.GetAccessControl(path)
+                    .GetSecurityDescriptorSddlForm(
+                        AccessControlSections.Access |
+                        AccessControlSections.Owner); }
+                catch { }
+                RunIcaclsSetup("\"" + path + "\" /setowner " +
+                    "\"*S-1-5-32-544\" /C /Q");
+                ClearReadOnly(path);
+                File.SetAccessControl(path, BuildFileSecurity());
+                ClearReadOnly(path);
+                if (!SecurityIsLockedDown(
+                        File.GetAccessControl(path)) ||
+                    !CanReadFile(path))
+                    throw new IOException("verify failed");
+                return true;
+            }
+            catch
+            {
+                // Restore the previous DACL so a failed repair
+                // never leaves SYSTEM worse off than before.
+                try
+                {
+                    if (oldSddl != null)
+                    {
+                        if (isDir)
+                        {
+                            DirectorySecurity sec =
+                                new DirectorySecurity();
+                            sec.SetSecurityDescriptorSddlForm(
+                                oldSddl);
+                            Directory.SetAccessControl(path, sec);
+                        }
+                        else
+                        {
+                            FileSecurity sec = new FileSecurity();
+                            sec.SetSecurityDescriptorSddlForm(
+                                oldSddl);
+                            File.SetAccessControl(path, sec);
+                        }
+                    }
+                }
+                catch { }
+                return false;
+            }
+        }
+
+        private static bool RunIcaclsSetup(string args)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(
+                    "icacls.exe", args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                using (Process proc = Process.Start(psi))
+                {
+                    Thread tOut = new Thread(new ThreadStart(
+                        delegate
+                        {
+                            try { proc.StandardOutput
+                                .ReadToEnd(); } catch { }
+                        }));
+                    Thread tErr = new Thread(new ThreadStart(
+                        delegate
+                        {
+                            try { proc.StandardError
+                                .ReadToEnd(); } catch { }
+                        }));
+                    tOut.IsBackground = true;
+                    tErr.IsBackground = true;
+                    tOut.Start();
+                    tErr.Start();
+                    if (!proc.WaitForExit(30000))
+                    {
+                        try { proc.Kill(); } catch { }
+                        return false;
+                    }
+                    return proc.ExitCode == 0;
+                }
+            }
+            catch { return false; }
+        }
+
+        // Reset folder + every file in it, verified. Called
+        // before config is read anywhere, so a broken ACL from
+        // an older version is repaired first (5.43).
+        private bool ResetAclTree()
+        {
+            try
+            {
+                Directory.CreateDirectory(Dir);
+                bool ok = ResetOne(Dir, true);
+                string[] files;
+                try { files = Directory.GetFiles(Dir); }
+                catch { files = new string[0]; }
+                foreach (string f in files)
+                {
+                    if (!ResetOne(f, false)) ok = false;
+                    ClearReadOnly(f);
+                }
+                if (File.Exists(ConfigPath) &&
+                    !CanReadFile(ConfigPath)) ok = false;
+                if (File.Exists(ExePath) &&
+                    !CanReadFile(ExePath)) ok = false;
+                if (!ok)
+                    Log("WARNING: ACL reset of " + Dir +
+                        " could not be fully verified " +
+                        "(SYSTEM + Administrators Full Control).");
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                Log("WARNING: ACL reset of " + Dir +
+                    " failed: " + ex.Message);
+                return false;
+            }
+        }
+
         // Returns true only when icacls locked the whole tree
         // to SYSTEM + Administrators. Grant AND deny ACEs for
         // ordinary users are removed: a leftover deny ACE for
@@ -493,63 +758,16 @@ namespace LabControlSetup
         // could lock the installer out of its own files.
         private bool ProtectFolder()
         {
-            try
-            {
-                Directory.CreateDirectory(Dir);
-                Run("icacls.exe", "\"" + Dir +
-                    "\" /setowner \"*S-1-5-32-544\" /T /C /Q",
-                    false, 60000);
-                int code = Run("icacls.exe", "\"" + Dir +
-                    "\" /inheritance:r " +
-                    "/grant:r \"*S-1-5-18:(OI)(CI)F\" " +
-                    "\"*S-1-5-32-544:(OI)(CI)F\" " +
-                    "/remove:g \"*S-1-5-32-545\" \"*S-1-1-0\" " +
-                    "\"*S-1-5-11\" " +
-                    "/remove:d \"*S-1-5-32-545\" \"*S-1-1-0\" " +
-                    "\"*S-1-5-11\" /T /C /Q", false, 60000);
-                foreach (string name in KnownFiles)
-                    ClearReadOnly(Path.Combine(Dir, name));
-                if (code != 0)
-                    Log("WARNING: could not fully lock down " +
-                        Dir + " (icacls exit " + code + ").");
-                return code == 0;
-            }
-            catch (Exception ex)
-            {
-                Log("WARNING: could not lock down " + Dir + ": " +
-                    ex.Message);
-                return false;
-            }
+            return ResetAclTree();
         }
 
         private bool ProtectFile(string path)
         {
-            try
-            {
-                if (!File.Exists(path)) return false;
-                Run("icacls.exe", "\"" + path +
-                    "\" /setowner \"*S-1-5-32-544\" /C /Q",
-                    false, 30000);
-                int code = Run("icacls.exe", "\"" + path +
-                    "\" /inheritance:r " +
-                    "/grant:r \"*S-1-5-18:F\" " +
-                    "\"*S-1-5-32-544:F\" " +
-                    "/remove:g \"*S-1-5-32-545\" \"*S-1-1-0\" " +
-                    "\"*S-1-5-11\" " +
-                    "/remove:d \"*S-1-5-32-545\" \"*S-1-1-0\" " +
-                    "\"*S-1-5-11\" /C /Q", false, 30000);
-                ClearReadOnly(path);
-                if (code != 0)
-                    Log("WARNING: could not lock down " + path +
-                        " (icacls exit " + code + ").");
-                return code == 0;
-            }
-            catch (Exception ex)
-            {
-                Log("WARNING: could not lock down " + path + ": " +
-                    ex.Message);
-                return false;
-            }
+            if (!File.Exists(path)) return false;
+            bool ok = ResetOne(path, false);
+            if (!ok)
+                Log("WARNING: could not lock down " + path + ".");
+            return ok;
         }
 
         // Make one existing file in Dir writable by
@@ -561,17 +779,7 @@ namespace LabControlSetup
             try
             {
                 if (!File.Exists(path)) return;
-                Run("icacls.exe", "\"" + path +
-                    "\" /setowner \"*S-1-5-32-544\" /C /Q",
-                    false, 30000);
-                Run("icacls.exe", "\"" + path +
-                    "\" /inheritance:r " +
-                    "/grant:r \"*S-1-5-18:F\" " +
-                    "\"*S-1-5-32-544:F\" " +
-                    "/remove:g \"*S-1-5-32-545\" \"*S-1-1-0\" " +
-                    "\"*S-1-5-11\" " +
-                    "/remove:d \"*S-1-5-32-545\" \"*S-1-1-0\" " +
-                    "\"*S-1-5-11\" /C /Q", false, 30000);
+                ResetOne(path, false);
                 ClearReadOnly(path);
             }
             catch { }
