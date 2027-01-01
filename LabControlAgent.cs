@@ -267,13 +267,33 @@ namespace LabControl
                 psi.RedirectStandardError = true;
                 using (Process p = Process.Start(psi))
                 {
-                    p.StandardOutput.ReadToEnd();
-                    p.StandardError.ReadToEnd();
+                    // Read both streams on side threads: reading
+                    // stdout to the end first can deadlock when
+                    // the child fills the stderr pipe, and the
+                    // timeout below would never be reached - the
+                    // service then hangs in START_PENDING and
+                    // never listens (reported 2027-01-01).
+                    Thread tOut = new Thread(new ThreadStart(delegate
+                    {
+                        try { p.StandardOutput.ReadToEnd(); }
+                        catch { }
+                    }));
+                    Thread tErr = new Thread(new ThreadStart(delegate
+                    {
+                        try { p.StandardError.ReadToEnd(); }
+                        catch { }
+                    }));
+                    tOut.IsBackground = true;
+                    tErr.IsBackground = true;
+                    tOut.Start();
+                    tErr.Start();
                     if (!p.WaitForExit(15000))
                     {
                         try { p.Kill(); } catch { }
                         return false;
                     }
+                    tOut.Join(2000);
+                    tErr.Join(2000);
                     return p.ExitCode == 0;
                 }
             }
@@ -425,32 +445,15 @@ namespace LabControl
 
         protected override void OnStart(string[] args)
         {
-            // Lock down the agent folder before anything is logged:
-            // installs from before 5.40 may have config.txt, logs
-            // and exes readable by ordinary users (the folder ACL
-            // was set without /T after the files were created).
-            // Running as SYSTEM, the agent can repair its own
-            // folder, so an app-sent update secures old PCs too,
-            // with no installer run needed.
-            bool aclOk = false;
-            try
-            {
-                string cfgDir = Path.GetDirectoryName(
-                    Path.GetFullPath(configPath));
-                aclOk = AclGuard.Repair(cfgDir);
-                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-                if (!string.Equals(
-                        Path.GetFullPath(baseDir).TrimEnd('\\'),
-                        Path.GetFullPath(cfgDir).TrimEnd('\\'),
-                        StringComparison.OrdinalIgnoreCase))
-                    aclOk = AclGuard.Repair(baseDir) && aclOk;
-            }
-            catch { }
+            // Listen FIRST, repair the folder ACL afterwards on a
+            // background thread. The 5.40 order (icacls /T before
+            // the listener) could keep the service in
+            // START_PENDING past the SCM timeout when icacls was
+            // slow or hung, so the PC never answered the app
+            // (reported 2027-01-01). The ACL still gets repaired
+            // on every start, seconds later, and the installer
+            // also locks the folder down before writing config.
             Log.Write("Service starting. Config: " + configPath);
-            Log.Write(aclOk
-                ? "Folder ACL checked: SYSTEM + Administrators only."
-                : "WARNING: folder ACL repair did not fully " +
-                  "succeed; config may be readable by other users.");
             try
             {
                 if (!File.Exists(configPath))
@@ -466,6 +469,31 @@ namespace LabControl
                 server = new AgentServer(cfg);
                 server.Start();
                 Log.Write("Service started, listening on port " + cfg.Port);
+                string cfgPathCopy = configPath;
+                Thread acl = new Thread(new ThreadStart(delegate
+                {
+                    bool aclOk = false;
+                    try
+                    {
+                        string cfgDir = Path.GetDirectoryName(
+                            Path.GetFullPath(cfgPathCopy));
+                        aclOk = AclGuard.Repair(cfgDir);
+                        string baseDir =
+                            AppDomain.CurrentDomain.BaseDirectory;
+                        if (!string.Equals(
+                                Path.GetFullPath(baseDir).TrimEnd('\\'),
+                                Path.GetFullPath(cfgDir).TrimEnd('\\'),
+                                StringComparison.OrdinalIgnoreCase))
+                            aclOk = AclGuard.Repair(baseDir) && aclOk;
+                    }
+                    catch { }
+                    Log.Write(aclOk
+                        ? "Folder ACL checked: SYSTEM + Administrators only."
+                        : "WARNING: folder ACL repair did not fully " +
+                          "succeed; config may be readable by other users.");
+                }));
+                acl.IsBackground = true;
+                acl.Start();
                 Config startedCfg = cfg;
                 Thread afterStart = new Thread(new ThreadStart(
                     delegate
@@ -495,7 +523,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.40";
+        internal const string AgentVersion = "5.41";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -2026,14 +2054,35 @@ namespace LabControl
             psi.RedirectStandardError = true;
             using (Process p = Process.Start(psi))
             {
-                string stdout = p.StandardOutput.ReadToEnd();
-                string stderr = p.StandardError.ReadToEnd();
+                // Async reads on both streams (see RunIcacls):
+                // sequential ReadToEnd can deadlock on a full
+                // pipe and the timeout would never fire.
+                string stdout = "";
+                string stderr = "";
+                Thread tOut = new Thread(new ThreadStart(delegate
+                {
+                    try { stdout = p.StandardOutput.ReadToEnd(); }
+                    catch { }
+                }));
+                Thread tErr = new Thread(new ThreadStart(delegate
+                {
+                    try { stderr = p.StandardError.ReadToEnd(); }
+                    catch { }
+                }));
+                tOut.IsBackground = true;
+                tErr.IsBackground = true;
+                tOut.Start();
+                tErr.Start();
                 if (!p.WaitForExit(timeoutMs))
                 {
                     try { p.Kill(); } catch { }
+                    tOut.Join(2000);
+                    tErr.Join(2000);
                     output = stdout + stderr + " (timed out)";
                     return -1;
                 }
+                tOut.Join(5000);
+                tErr.Join(5000);
                 output = (stdout + stderr).Trim();
                 return p.ExitCode;
             }
@@ -4462,9 +4511,9 @@ namespace LabControl
             string markerVersion;
             int markerAttempts;
             if (!AgentServer.ParsePendingMarker(
-                    "version=5.40\r\nattempts=2\r\n",
+                    "version=5.41\r\nattempts=2\r\n",
                     out markerVersion, out markerAttempts) ||
-                markerVersion != "5.40" || markerAttempts != 2)
+                markerVersion != "5.41" || markerAttempts != 2)
                 failures.Add("pending marker parse");
             if (AgentServer.ParsePendingMarker("garbage",
                     out markerVersion, out markerAttempts))

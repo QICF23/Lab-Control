@@ -124,7 +124,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "5.40";
+    static final String BUNDLED_AGENT_VERSION = "5.41";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -3853,7 +3853,48 @@ public class MainActivity extends Activity {
     // Sends the signed package to one PC, then polls its status
     // until it answers with the new agent version. Returns null on
     // success, otherwise a readable failure message.
-    String updateOne(Pc pc, byte[] source, String signature,
+    String updateOne(final Pc pc, byte[] source, String signature,
+            final String targetVersion, ProgressCb cb,
+            final TextView status) {
+        // Live elapsed-time ticker: compiling on the PC and the
+        // restart wait can take minutes, and a frozen "please
+        // wait" looked stuck (reported 2027-01-01). The user
+        // must not run the PC installer or switch the PC off
+        // during this window - the two would fight over the
+        // service and can leave it stopped.
+        final long startedAt = System.currentTimeMillis();
+        final boolean[] tickerOn = new boolean[]{true};
+        Thread ticker = new Thread(new Runnable() {
+            public void run() {
+                while (tickerOn[0]) {
+                    try { Thread.sleep(1000); }
+                    catch (Exception ignored) {}
+                    if (!tickerOn[0]) break;
+                    final long secs = (System.currentTimeMillis()
+                            - startedAt) / 1000;
+                    ui.post(new Runnable() {
+                        public void run() {
+                            status.setText(pc.name + t(
+                                    " আপডেট হচ্ছে, অপেক্ষা করুন... (",
+                                    " updating, please wait... (")
+                                    + secs + t(" সেকেন্ড) পিসিতে installer চালাবেন না, পিসি বন্ধ করবেন না।",
+                                            " s) Do not run the PC installer or switch the PC off."));
+                        }
+                    });
+                }
+            }
+        });
+        ticker.setDaemon(true);
+        ticker.start();
+        try {
+            return updateOneInner(pc, source, signature,
+                    targetVersion, cb, status);
+        } finally {
+            tickerOn[0] = false;
+        }
+    }
+
+    String updateOneInner(Pc pc, byte[] source, String signature,
             String targetVersion, ProgressCb cb,
             final TextView status) {
         HttpURLConnection conn = null;
@@ -3943,17 +3984,35 @@ public class MainActivity extends Activity {
         // while, so wait generously before judging.
         long until = System.currentTimeMillis() + 150000;
         String answeredVersion = "";
+        boolean sawDown = false;
+        long oldSince = 0;
         while (System.currentTimeMillis() < until) {
             try { Thread.sleep(3000); } catch (Exception ignored) {}
             Result r = httpPost(pc.ip, "/status", 3000);
-            if (r.reachable && !r.authFail
-                    && !r.agentVersion.isEmpty()) {
+            if (!r.reachable) {
+                // The agent went away: the swap/restart is in
+                // flight, which is expected.
+                sawDown = true;
+                oldSince = 0;
+                continue;
+            }
+            if (!r.authFail && !r.agentVersion.isEmpty()) {
                 answeredVersion = r.agentVersion;
                 pc.agentVersion = r.agentVersion;
                 pc.status = 1;
                 pc.lastSeen = System.currentTimeMillis();
                 if (compareVersions(r.agentVersion,
                         targetVersion) >= 0) return null;
+                // Old version answering again after the restart
+                // gap means the PC rolled back. Confirm for
+                // 30 s, then report instead of waiting the
+                // full 150 s looking stuck.
+                if (sawDown) {
+                    if (oldSince == 0)
+                        oldSince = System.currentTimeMillis();
+                    else if (System.currentTimeMillis() - oldSince
+                            >= 30000) break;
+                }
             }
         }
         if (!answeredVersion.isEmpty())

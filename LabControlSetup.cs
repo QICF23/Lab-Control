@@ -19,8 +19,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("5.40.0.0")]
-[assembly: AssemblyFileVersion("5.40.0.0")]
+[assembly: AssemblyVersion("5.41.0.0")]
+[assembly: AssemblyFileVersion("5.41.0.0")]
 
 namespace LabControlSetup
 {
@@ -69,7 +69,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "5.40";
+        internal const string AgentVersion = "5.41";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -307,7 +307,7 @@ namespace LabControlSetup
             saveButton.Enabled = false;
             uninstallButton.Enabled = false;
             progress.Value = 0;
-            Thread t = new Thread(delegate()
+            Thread t = new Thread(new ThreadStart(delegate()
             {
                 try { work(); }
                 catch (Exception ex)
@@ -323,7 +323,7 @@ namespace LabControlSetup
                     installButton.Enabled = true;
                     RefreshStatus();
                 }));
-            });
+            }));
             t.IsBackground = true;
             t.Start();
         }
@@ -657,6 +657,17 @@ namespace LabControlSetup
 
         private int Run(string file, string args, bool logOutput)
         {
+            return Run(file, args, logOutput, 180000);
+        }
+
+        // Async reads on both streams plus a real timeout:
+        // sequential ReadToEnd can deadlock when the child fills
+        // one pipe while we drain the other, and without a
+        // timeout a hung icacls/PowerShell hung the installer
+        // (and, via the service, the whole PC agent) forever.
+        private int Run(string file, string args, bool logOutput,
+            int timeoutMs)
+        {
             ProcessStartInfo psi = new ProcessStartInfo(file, args);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
@@ -664,9 +675,33 @@ namespace LabControlSetup
             psi.RedirectStandardError = true;
             using (Process p = Process.Start(psi))
             {
-                string output = p.StandardOutput.ReadToEnd();
-                string error = p.StandardError.ReadToEnd();
-                p.WaitForExit();
+                string output = "";
+                string error = "";
+                Thread tOut = new Thread(new ThreadStart(delegate
+                {
+                    try { output = p.StandardOutput.ReadToEnd(); }
+                    catch { }
+                }));
+                Thread tErr = new Thread(new ThreadStart(delegate
+                {
+                    try { error = p.StandardError.ReadToEnd(); }
+                    catch { }
+                }));
+                tOut.IsBackground = true;
+                tErr.IsBackground = true;
+                tOut.Start();
+                tErr.Start();
+                if (!p.WaitForExit(timeoutMs))
+                {
+                    try { p.Kill(); } catch { }
+                    tOut.Join(2000);
+                    tErr.Join(2000);
+                    Log("WARNING: " + file + " timed out after " +
+                        (timeoutMs / 1000) + " s and was stopped.");
+                    return -1;
+                }
+                tOut.Join(5000);
+                tErr.Join(5000);
                 if (logOutput)
                 {
                     foreach (string line in (output + error)
@@ -675,6 +710,64 @@ namespace LabControlSetup
                 }
                 return p.ExitCode;
             }
+        }
+
+        // An app-sent update swaps the agent through a detached
+        // script that stops/starts the service for a minute or
+        // more. Running this installer during that window made
+        // the two fight over the service and the exe, and could
+        // leave the service stopped with the PC not answering
+        // the app (reported 2027-01-01). Wait for any such
+        // script (and a fresh update lock) to finish first.
+        private bool UpdateScriptRunning()
+        {
+            try
+            {
+                string lockPath = Path.Combine(Dir, "update.lock");
+                if (File.Exists(lockPath))
+                {
+                    double age = (DateTime.UtcNow -
+                        File.GetLastWriteTimeUtc(lockPath))
+                        .TotalMinutes;
+                    if (age < 10 && age > -10) return true;
+                }
+            }
+            catch { }
+            string output = RunCapture("powershell.exe",
+                "-NoProfile -Command \"Get-CimInstance " +
+                "Win32_Process -Filter \"Name='cmd.exe'\" | " +
+                "Where-Object { $_.CommandLine -match " +
+                "'apply-update|restore-agent|watchdog' } | " +
+                "Select-Object -ExpandProperty ProcessId\"");
+            return output.Trim().Length > 0;
+        }
+
+        private void WaitForUpdateScript()
+        {
+            if (!UpdateScriptRunning()) return;
+            Log("An update sent from the phone app is still " +
+                "running on this PC. Waiting for it to finish " +
+                "before setup continues - please do not close " +
+                "this window or turn the PC off...");
+            for (int waited = 0; waited < 180; waited += 5)
+            {
+                Thread.Sleep(5000);
+                if (!UpdateScriptRunning())
+                {
+                    Log("The app-sent update has finished. " +
+                        "Continuing setup.");
+                    Thread.Sleep(2000);
+                    return;
+                }
+                if (waited % 30 == 25)
+                    Log("Still waiting for the app-sent update (" +
+                        (waited + 5) + " s)...");
+            }
+            throw new Exception(
+                "An update sent from the phone app is still " +
+                "running on this PC, so setup did not change " +
+                "anything. Wait a few minutes, check the PC in " +
+                "the app, then run setup again if needed.");
         }
 
         private string RunCapture(string file, string args)
@@ -688,9 +781,27 @@ namespace LabControlSetup
                 psi.RedirectStandardError = true;
                 using (Process p = Process.Start(psi))
                 {
-                    string output = p.StandardOutput.ReadToEnd();
-                    p.StandardError.ReadToEnd();
-                    p.WaitForExit();
+                    string output = "";
+                    Thread tOut = new Thread(new ThreadStart(delegate
+                    {
+                        try { output = p.StandardOutput.ReadToEnd(); }
+                        catch { }
+                    }));
+                    Thread tErr = new Thread(new ThreadStart(delegate
+                    {
+                        try { p.StandardError.ReadToEnd(); }
+                        catch { }
+                    }));
+                    tOut.IsBackground = true;
+                    tErr.IsBackground = true;
+                    tOut.Start();
+                    tErr.Start();
+                    if (!p.WaitForExit(30000))
+                    {
+                        try { p.Kill(); } catch { }
+                    }
+                    tOut.Join(2000);
+                    tErr.Join(2000);
                     return output;
                 }
             }
@@ -774,8 +885,11 @@ namespace LabControlSetup
             for (int i = 0; i < seconds; i++)
             {
                 string output = RunCapture("sc.exe", "query " + name);
-                if (output.IndexOf("STOPPED") >= 0 ||
-                    output.IndexOf("1060") >= 0 ||
+                // STOPPED is not "gone": a service marked for
+                // deletion still queries as STOPPED, and creating
+                // it again then fails. Only a missing service
+                // counts.
+                if (output.IndexOf("1060") >= 0 ||
                     output.IndexOf("does not exist") >= 0) return;
                 Thread.Sleep(1000);
             }
@@ -1012,6 +1126,7 @@ namespace LabControlSetup
                 throw new Exception(".NET Framework compiler not found. " +
                     "Enable .NET Framework 4.x in Windows Features.");
 
+            WaitForUpdateScript();
             Directory.CreateDirectory(Dir);
             ProtectFolder();
             SetProgress(5);
@@ -1145,19 +1260,54 @@ namespace LabControlSetup
                 false);
             SetProgress(80);
 
+            // This installer puts a known version in place, so a
+            // pending-update marker or lock left by an earlier
+            // app-sent update must not make the watchdog restore
+            // the old backup exe over this install.
+            try { File.Delete(Path.Combine(Dir,
+                "update-pending.txt")); } catch { }
+            try { File.Delete(Path.Combine(Dir,
+                "update.lock")); } catch { }
             Log("Starting the Lab Control service...");
             FreePort();
             Run("sc.exe", "start LabControl", false);
-            bool running = WaitService("RUNNING", 15);
+            bool running = WaitService("RUNNING", 20);
             if (!running)
             {
                 Log("Service did not start on the first try - retrying...");
                 FreePort();
                 Thread.Sleep(2000);
                 Run("sc.exe", "start LabControl", false);
-                running = WaitService("RUNNING", 15);
+                running = WaitService("RUNNING", 20);
             }
-            if (!running)
+            // RUNNING alone is not proof: the phone needs the
+            // port answering. Wait for it, restart once if the
+            // service is up but silent, and only then succeed.
+            bool listening = false;
+            for (int i = 0; i < 30 && running; i++)
+            {
+                if (PortListening()) { listening = true; break; }
+                Thread.Sleep(1000);
+            }
+            if (running && !listening)
+            {
+                Log("Service is running but port 8765 is not " +
+                    "answering yet - restarting the service once...");
+                Run("sc.exe", "stop LabControl", false);
+                WaitService("STOPPED", 15);
+                Run("taskkill.exe", "/F /IM LabControlAgent.exe",
+                    false);
+                Thread.Sleep(1000);
+                FreePort();
+                Run("sc.exe", "start LabControl", false);
+                running = WaitService("RUNNING", 20);
+                for (int i = 0; i < 30 && running; i++)
+                {
+                    if (PortListening()) { listening = true; break; }
+                    Thread.Sleep(1000);
+                }
+            }
+            if (!running || !listening)
             {
                 ShowFailureDiagnostics();
                 throw new Exception("The Lab Control service did not start. " +
@@ -1168,11 +1318,8 @@ namespace LabControlSetup
             // Final pass over the whole tree: agent.log and
             // anything else created while starting are covered.
             ProtectFolder();
-            Log(PortListening()
-                ? "Service is RUNNING and port 8765 is listening. " +
-                  "This PC is ready."
-                : "WARNING: service is running but port 8765 is not " +
-                  "listening yet. Wait a few seconds and check the app.");
+            Log("Service is RUNNING and port 8765 is listening. " +
+                "This PC is ready.");
             SetProgress(90);
 
             EnableWakeOnLan();
@@ -1263,6 +1410,7 @@ namespace LabControlSetup
 
         private void DoSaveChanges()
         {
+            WaitForUpdateScript();
             string token, password;
             if (!ReadInputs(false, out token, out password)) return;
             if (token.Length == 0 && password.Length == 0)
@@ -1295,6 +1443,7 @@ namespace LabControlSetup
 
         private void DoUninstall()
         {
+            WaitForUpdateScript();
             Log("Removing the Lab Control agent...");
             SetProgress(20);
             Run("sc.exe", "stop LabControl", false);
