@@ -21,8 +21,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("5.46.0.0")]
-[assembly: AssemblyFileVersion("5.46.0.0")]
+[assembly: AssemblyVersion("6.0.0.0")]
+[assembly: AssemblyFileVersion("6.0.0.0")]
 
 namespace LabControlSetup
 {
@@ -76,7 +76,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "5.46";
+        internal const string AgentVersion = "6.0";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -86,6 +86,11 @@ namespace LabControlSetup
         private Label statusLabel;
         private Label ipLabel;
         private Label macLabel;
+        private Label updateBadge;
+        private Button headerUpdateButton;
+        private Button copyIpButton;
+        private Button copyMacButton;
+        private string latestOnlineVersion = "";
         private string ipValue = "";
         private string macValue = "";
         private ToolTip toolTip;
@@ -98,13 +103,12 @@ namespace LabControlSetup
         private ProgressBar progress;
         private TextBox logBox;
         private bool busy;
-        private bool resetVerified;
 
         public SetupForm()
         {
             Text = "Lab Control PC Setup";
             Width = 560;
-            Height = 648;
+            Height = 624;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
@@ -123,7 +127,7 @@ namespace LabControlSetup
             // IP address (copy icon), MAC address (copy icon).
             Panel header = new Panel();
             header.Dock = DockStyle.Top;
-            header.Height = 132;
+            header.Height = 108;
             header.BackColor = Color.FromArgb(230, 242, 239);
             Controls.Add(header);
 
@@ -147,6 +151,37 @@ namespace LabControlSetup
             sub.Location = new Point(22 + titleWidth + 10, 26);
             header.Controls.Add(sub);
 
+            // Red badge beside the version, shown only when a newer
+            // signed agent is online; the Update button beside it
+            // runs the same setup flow. Offline: neither appears.
+            updateBadge = new Label();
+            updateBadge.Text = "";
+            updateBadge.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            updateBadge.ForeColor = Color.White;
+            updateBadge.BackColor = Color.FromArgb(198, 40, 40);
+            updateBadge.AutoSize = true;
+            updateBadge.Padding = new Padding(6, 2, 6, 2);
+            updateBadge.Location = new Point(
+                22 + titleWidth + 10, 26);
+            updateBadge.Visible = false;
+            header.Controls.Add(updateBadge);
+
+            headerUpdateButton = AddButton("Update", 452, 18, 76);
+            header.Controls.Remove(headerUpdateButton);
+            headerUpdateButton.BackColor =
+                Color.FromArgb(198, 40, 40);
+            headerUpdateButton.ForeColor = Color.White;
+            headerUpdateButton.FlatAppearance.BorderColor =
+                Color.FromArgb(160, 30, 30);
+            headerUpdateButton.Font =
+                new Font("Segoe UI", 10f, FontStyle.Bold);
+            headerUpdateButton.Visible = false;
+            headerUpdateButton.Click += delegate
+            {
+                if (VerifyCurrentToken()) RunAsync(DoInstall);
+            };
+            header.Controls.Add(headerUpdateButton);
+
             Label pcName = new Label();
             pcName.Text = "PC:  " + Environment.MachineName;
             pcName.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
@@ -155,29 +190,31 @@ namespace LabControlSetup
             pcName.Location = new Point(24, 56);
             header.Controls.Add(pcName);
 
+            // IP and MAC on one row, each with a small copy icon.
             ipLabel = new Label();
             ipLabel.Font = new Font("Consolas", 10f);
             ipLabel.ForeColor = Color.FromArgb(38, 60, 56);
             ipLabel.AutoSize = true;
-            ipLabel.Location = new Point(24, 80);
+            ipLabel.Location = new Point(24, 82);
             header.Controls.Add(ipLabel);
-            Button copyIp = IconButton(CopyIcon(), "Copy IP address");
-            copyIp.Location = new Point(240, 76);
-            copyIp.Click += delegate { CopyText(ipValue); };
-            header.Controls.Add(copyIp);
+            copyIpButton = IconButton(CopyIcon(), "Copy IP address");
+            copyIpButton.Width = 26;
+            copyIpButton.Height = 24;
+            copyIpButton.Click += delegate { CopyText(ipValue); };
+            header.Controls.Add(copyIpButton);
 
             macLabel = new Label();
             macLabel.Font = new Font("Consolas", 10f);
             macLabel.ForeColor = Color.FromArgb(38, 60, 56);
             macLabel.AutoSize = true;
-            macLabel.Location = new Point(24, 104);
             header.Controls.Add(macLabel);
-            Button copyMac = IconButton(CopyIcon(), "Copy MAC address");
-            copyMac.Location = new Point(240, 100);
-            copyMac.Click += delegate { CopyText(macValue); };
-            header.Controls.Add(copyMac);
+            copyMacButton = IconButton(CopyIcon(), "Copy MAC address");
+            copyMacButton.Width = 26;
+            copyMacButton.Height = 24;
+            copyMacButton.Click += delegate { CopyText(macValue); };
+            header.Controls.Add(copyMacButton);
 
-            int y = 146;
+            int y = 122;
             statusLabel = AddLabel("", 22, y, 502, true);
             y += 30;
             AddHint("Your own Master password: the same on every PC " +
@@ -250,6 +287,7 @@ namespace LabControlSetup
             Controls.Add(logBox);
 
             RefreshStatus();
+            CheckOnlineUpdate();
         }
 
         private Label AddLabel(string text, int x, int y, int w, bool bold)
@@ -327,26 +365,47 @@ namespace LabControlSetup
 
         private static Image EyeIcon(bool open)
         {
-            Bitmap bmp = new Bitmap(22, 22);
+            // Almond outline with iris, pupil and highlight when
+            // shown; muted outline with a clean slash when hidden.
+            Bitmap bmp = new Bitmap(24, 24);
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode =
                     System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using (Pen pen = new Pen(
-                    Color.FromArgb(0, 105, 92), 1.8f))
+                Color ink = open
+                    ? Color.FromArgb(0, 105, 92)
+                    : Color.FromArgb(120, 140, 135);
+                using (System.Drawing.Drawing2D.GraphicsPath path =
+                    new System.Drawing.Drawing2D.GraphicsPath())
                 {
-                    g.DrawArc(pen, 2, 4, 18, 14, 180, 180);
-                    g.DrawArc(pen, 2, 4, 18, 14, 0, 180);
-                    if (open)
-                    {
-                        using (Brush brush = new SolidBrush(
-                            Color.FromArgb(0, 105, 92)))
-                            g.FillEllipse(brush, 8, 8, 6, 6);
-                    }
-                    else
-                    {
-                        g.DrawLine(pen, 4, 18, 18, 4);
-                    }
+                    path.AddBezier(2f, 12f, 6f, 5.5f, 18f, 5.5f,
+                        22f, 12f);
+                    path.AddBezier(22f, 12f, 18f, 18.5f, 6f, 18.5f,
+                        2f, 12f);
+                    path.CloseFigure();
+                    using (Brush fill = new SolidBrush(
+                        Color.FromArgb(235, 245, 242)))
+                        g.FillPath(fill, path);
+                    using (Pen pen = new Pen(ink, 1.7f))
+                        g.DrawPath(pen, path);
+                }
+                if (open)
+                {
+                    using (Brush iris = new SolidBrush(
+                        Color.FromArgb(0, 137, 123)))
+                        g.FillEllipse(iris, 8f, 8f, 8f, 8f);
+                    using (Brush pupil = new SolidBrush(
+                        Color.FromArgb(0, 60, 52)))
+                        g.FillEllipse(pupil, 10.2f, 10.2f, 3.6f, 3.6f);
+                    using (Brush shine = new SolidBrush(Color.White))
+                        g.FillEllipse(shine, 9.4f, 9.2f, 2f, 2f);
+                }
+                else
+                {
+                    using (Pen halo = new Pen(Color.White, 3.4f))
+                        g.DrawLine(halo, 4.5f, 19.5f, 19.5f, 4.5f);
+                    using (Pen slash = new Pen(ink, 1.9f))
+                        g.DrawLine(slash, 4.5f, 19.5f, 19.5f, 4.5f);
                 }
             }
             return bmp;
@@ -388,6 +447,71 @@ namespace LabControlSetup
             return b;
         }
 
+        private string InstalledAgentVersion()
+        {
+            try
+            {
+                string path = Path.Combine(Dir, "agent-version.txt");
+                if (File.Exists(path))
+                {
+                    string v = File.ReadAllText(path).Trim();
+                    if (v.Length > 0) return v;
+                }
+            }
+            catch { }
+            return AgentVersion;
+        }
+
+        // On open, quietly check GitHub latest.json. A newer
+        // version than the installed agent shows the red badge
+        // beside the header version plus an Update button.
+        // No internet or no newer version: nothing appears.
+        private void CheckOnlineUpdate()
+        {
+            Thread t = new Thread(new ThreadStart(delegate()
+            {
+                try
+                {
+                    string json = Encoding.UTF8.GetString(
+                        DownloadBytes(UpdateBaseUrl +
+                            "updates/latest.json", 65536));
+                    string latest = JsonString(json, "version");
+                    string source = JsonString(json, "source");
+                    if (latest.Length == 0 ||
+                        source != "updates/" + latest +
+                            "/LabControlAgent.cs")
+                        return;
+                    if (CompareVersions(latest,
+                            InstalledAgentVersion()) <= 0)
+                        return;
+                    latestOnlineVersion = latest;
+                    BeginInvoke(new Action(delegate
+                    {
+                        updateBadge.Text = "Update " + latest;
+                        int subW;
+                        using (Graphics g = CreateGraphics())
+                            subW = (int)g.MeasureString(
+                                "PC Setup  \u2022  Agent " +
+                                AgentVersion,
+                                new Font("Segoe UI", 10f)).Width;
+                        int titleW;
+                        using (Graphics g = CreateGraphics())
+                            titleW = (int)g.MeasureString(
+                                "Lab Control",
+                                new Font("Segoe UI", 22f,
+                                    FontStyle.Bold)).Width;
+                        updateBadge.Location = new Point(
+                            22 + titleW + 10 + subW + 10, 24);
+                        updateBadge.Visible = true;
+                        headerUpdateButton.Visible = true;
+                    }));
+                }
+                catch { }
+            }));
+            t.IsBackground = true;
+            t.Start();
+        }
+
         private void RefreshStatus()
         {
             bool installed = File.Exists(ExePath);
@@ -403,17 +527,30 @@ namespace LabControlSetup
             else
                 text = "Status: not installed on this PC yet.";
             statusLabel.Text = text;
-            installButton.Text = installed ? "Update / Repair" : "Install";
+            installButton.Text = installed ? "Setup again" : "Install";
             saveButton.Enabled = config && !busy;
             uninstallButton.Enabled = installed && !busy;
-            resetVerified = false;
             NetworkInfo(out ipValue, out macValue);
             if (ipLabel != null)
-                ipLabel.Text = "IP:   " +
+            {
+                ipLabel.Text = "IP: " +
                     (ipValue.Length > 0 ? ipValue : "not connected");
-            if (macLabel != null)
-                macLabel.Text = "MAC:  " +
+                int ipW;
+                using (Graphics g = CreateGraphics())
+                    ipW = (int)g.MeasureString(
+                        ipLabel.Text, ipLabel.Font).Width;
+                copyIpButton.Location = new Point(24 + ipW + 2, 79);
+                macLabel.Text = "MAC: " +
                     (macValue.Length > 0 ? macValue : "-");
+                macLabel.Location =
+                    new Point(24 + ipW + 36, 82);
+                int macW;
+                using (Graphics g = CreateGraphics())
+                    macW = (int)g.MeasureString(
+                        macLabel.Text, macLabel.Font).Width;
+                copyMacButton.Location =
+                    new Point(24 + ipW + 36 + macW + 2, 79);
+            }
             if (config)
             {
                 passphraseBox.Text = "";
@@ -551,7 +688,7 @@ namespace LabControlSetup
             {
                 dlg.Text = "Lab Control PC Setup";
                 dlg.Width = 420;
-                dlg.Height = 252;
+                dlg.Height = 196;
                 dlg.StartPosition = FormStartPosition.CenterParent;
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.MaximizeBox = false;
@@ -593,32 +730,10 @@ namespace LabControlSetup
                 cancel.Width = 92;
                 cancel.DialogResult = DialogResult.Cancel;
                 dlg.Controls.Add(cancel);
-                Button forgot = new Button();
-                forgot.Text = "Forgot Master password?";
-                forgot.Location = new Point(18, 158);
-                forgot.Width = 180;
-                dlg.Controls.Add(forgot);
-                bool resetOk = false;
-                forgot.Click += delegate
-                {
-                    if (VerifySignInForReset())
-                    {
-                        resetOk = true;
-                        dlg.DialogResult = DialogResult.OK;
-                        dlg.Close();
-                    }
-                };
                 dlg.AcceptButton = ok;
                 dlg.CancelButton = cancel;
                 if (dlg.ShowDialog(this) != DialogResult.OK)
                     return false;
-                if (resetOk)
-                {
-                    resetVerified = true;
-                    Log("Master password reset verified with this PC's " +
-                        "Windows sign-in password.");
-                    return true;
-                }
                 string typed = box.Text.Trim();
                 box.Text = "";
                 // Accept the easy passphrase as well as the token
@@ -639,134 +754,6 @@ namespace LabControlSetup
                 }
                 return true;
             }
-        }
-
-        // ---------- forgotten Master password reset ----------
-        // Secure reset path: this installer already runs as
-        // administrator (UAC), and resetting additionally requires
-        // proving this PC's own Windows sign-in password through
-        // LogonUser. A student on a standard account has neither
-        // the administrator rights nor (normally) the sign-in
-        // password, so they cannot reset the Master password. After
-        // verification the owner types a new Master password in the
-        // main window and presses Save changes or Install.
-        private bool VerifySignInForReset()
-        {
-            using (Form dlg = new Form())
-            {
-                dlg.Text = "Reset Master password";
-                dlg.Width = 420;
-                dlg.Height = 300;
-                dlg.StartPosition = FormStartPosition.CenterParent;
-                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
-                dlg.MaximizeBox = false;
-                dlg.MinimizeBox = false;
-                dlg.Font = new Font("Segoe UI", 10f);
-                Label label = new Label();
-                label.Text = "Prove this PC's Windows sign-in " +
-                    "password to reset the Master password. " +
-                    "Administrator permission is already required " +
-                    "to run this setup.";
-                label.Location = new Point(18, 14);
-                label.Width = 370;
-                label.Height = 52;
-                dlg.Controls.Add(label);
-                Label userLabel = new Label();
-                userLabel.Text = "Windows user name";
-                userLabel.Location = new Point(18, 72);
-                userLabel.Width = 370;
-                dlg.Controls.Add(userLabel);
-                TextBox userBox = new TextBox();
-                userBox.Text = Environment.UserName;
-                userBox.Location = new Point(18, 96);
-                userBox.Width = 370;
-                dlg.Controls.Add(userBox);
-                Label passLabel = new Label();
-                passLabel.Text = "Windows sign-in password";
-                passLabel.Location = new Point(18, 132);
-                passLabel.Width = 370;
-                dlg.Controls.Add(passLabel);
-                TextBox passBox = new TextBox();
-                passBox.Location = new Point(18, 156);
-                passBox.Width = 300;
-                passBox.UseSystemPasswordChar = true;
-                dlg.Controls.Add(passBox);
-                Button eye = IconButton(EyeIcon(false), "Show");
-                eye.Location = new Point(326, 154);
-                eye.Click += delegate
-                {
-                    passBox.UseSystemPasswordChar =
-                        !passBox.UseSystemPasswordChar;
-                    bool shown = !passBox.UseSystemPasswordChar;
-                    eye.Image = EyeIcon(shown);
-                    toolTip.SetToolTip(eye, shown ? "Hide" : "Show");
-                };
-                dlg.Controls.Add(eye);
-                Button ok = new Button();
-                ok.Text = "Verify";
-                ok.Location = new Point(196, 204);
-                ok.Width = 92;
-                ok.DialogResult = DialogResult.OK;
-                dlg.Controls.Add(ok);
-                Button cancel = new Button();
-                cancel.Text = "Cancel";
-                cancel.Location = new Point(296, 204);
-                cancel.Width = 92;
-                cancel.DialogResult = DialogResult.Cancel;
-                dlg.Controls.Add(cancel);
-                dlg.AcceptButton = ok;
-                dlg.CancelButton = cancel;
-                if (dlg.ShowDialog(this) != DialogResult.OK)
-                    return false;
-                string user = userBox.Text.Trim();
-                string domain = ".";
-                int slash = user.IndexOf('\\');
-                if (slash > 0)
-                {
-                    domain = user.Substring(0, slash);
-                    user = user.Substring(slash + 1);
-                }
-                bool verified = user.Length > 0 &&
-                    CheckWindowsPassword(domain, user, passBox.Text);
-                passBox.Text = "";
-                if (!verified)
-                {
-                    MessageBox.Show(
-                        "That Windows sign-in password was not " +
-                        "accepted. Nothing was changed.",
-                        "Lab Control PC Setup",
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return false;
-                }
-                MessageBox.Show(
-                    "Verified. Now type a new Master password in the " +
-                    "main window and press Save changes.",
-                    "Lab Control PC Setup",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
-                return true;
-            }
-        }
-
-        [System.Runtime.InteropServices.DllImport("advapi32.dll",
-            SetLastError = true,
-            CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-        private static extern bool LogonUser(string userName,
-            string domain, string password, int logonType,
-            int logonProvider, out IntPtr token);
-
-        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-        private static extern bool CloseHandle(IntPtr handle);
-
-        private static bool CheckWindowsPassword(string domain,
-            string user, string password)
-        {
-            IntPtr token;
-            // LOGON32_LOGON_INTERACTIVE = 2, PROVIDER_DEFAULT = 0.
-            bool ok = LogonUser(user, domain, password, 2, 0,
-                out token);
-            if (ok && token != IntPtr.Zero) CloseHandle(token);
-            return ok;
         }
 
         // ---------- folder ACL ----------
@@ -1269,13 +1256,6 @@ namespace LabControlSetup
                 Cursor = Cursors.WaitCursor;
                 try { token = DeriveToken(passphrase); }
                 finally { Cursor = Cursors.Default; }
-            }
-            else if (resetVerified)
-            {
-                ShowMessage("Type a new Master password above, " +
-                    "then press Save changes or Install.",
-                    MessageBoxIcon.Warning);
-                return false;
             }
             else if (!hasConfig || requireNew)
             {
@@ -2563,11 +2543,11 @@ namespace LabControlSetup
             SetProgress(100);
             Log(running
                 ? "Service restarted with the new settings."
-                : "WARNING: service did not restart. Press Update / Repair.");
+                : "WARNING: service did not restart. Press Setup again.");
             ShowMessage(running
                 ? "Saved. Remember to use the same token in the phone app."
                 : "Saved, but the service did not restart. " +
-                  "Press Update / Repair.",
+                  "Press Setup again.",
                 running ? MessageBoxIcon.Information
                         : MessageBoxIcon.Warning);
         }

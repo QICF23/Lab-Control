@@ -127,7 +127,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "5.46";
+    static final String BUNDLED_AGENT_VERSION = "6.0";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -1773,6 +1773,7 @@ public class MainActivity extends Activity {
     }
 
     void tokenDialogThen(final Runnable after) {
+        final AlertDialog[] dlgHolder = new AlertDialog[1];
         LinearLayout box = dialogBox();
 
         // Primary path: the owner's own Master password, same on
@@ -1789,18 +1790,85 @@ public class MainActivity extends Activity {
 
         // Change the Master password on every PC from here, so the
         // owner does not walk to 20 PCs. The current password must
-        // already work; a forgotten password is reset on the PC
-        // itself (administrator + that PC's sign-in password).
+        // already work; a forgotten password is reset from here
+        // (that PC's Windows administrator sign-in password).
         box.addView(text(t("সব পিসিতে password বদলান", "Change password on all PCs"), 13, INK, true), lpTop(-1, -2, 0, 18));
         final EditText newPassF = field(t("নতুন Master password", "New Master password"), true);
         box.addView(eyeRow(newPassF, t("password দেখুন", "Show password"),
                 t("password লুকান", "Hide password")), lpTop(-1, -2, 0, 6));
         box.addView(text(t("আগে সব পিসি অন করে নিন। বন্ধ পিসিতে বদল হবে না, সেটিতে পরে PC setup থেকে reset করতে হবে।",
-                "Turn all PCs on first. A PC that is off will not change; reset it later from PC setup."),
+                "Turn all PCs on first. A PC that is off will not change; reset it later from Forgot password below."),
                 12, MUTED, false), lpTop(-1, -2, 0, 6));
         final Button changeAllBtn = neutralButton(
                 t("সব পিসিতে বদলান", "Change on all PCs"), 0);
         box.addView(changeAllBtn, lpTop(-1, ROW, 0, 8));
+
+        // Forgot Master password: reset from the phone. The chosen
+        // PC itself verifies its Windows administrator sign-in
+        // password; a standard student account cannot pass.
+        box.addView(text(t("Master password ভুলে গেছেন?",
+                "Forgot Master password?"), 13, INK, true),
+                lpTop(-1, -2, 0, 18));
+        box.addView(text(t("পিসি বেছে সেই পিসির Windows administrator account-এর sign-in password দিন। যাচাই হলে নতুন Master password বসবে।",
+                "Choose a PC and give that PC's Windows administrator sign-in password. If it verifies, the new Master password is set."),
+                12, MUTED, false), lpTop(-1, -2, 0, 6));
+        final Pc[] resetPc = new Pc[1];
+        final Button choosePcBtn = neutralButton(
+                t("পিসি বাছুন", "Choose a PC"), 0);
+        box.addView(choosePcBtn, lpTop(-1, ROW, 0, 8));
+        final EditText winUserF = field(
+                t("Windows administrator user name",
+                        "Windows administrator user name"), false);
+        box.addView(winUserF, lpTop(-1, -2, 0, 8));
+        final EditText winPassF = field(
+                t("Windows sign-in password",
+                        "Windows sign-in password"), true);
+        box.addView(eyeRow(winPassF,
+                t("password দেখুন", "Show password"),
+                t("password লুকান", "Hide password")),
+                lpTop(-1, -2, 0, 8));
+        final EditText resetNewF = field(
+                t("নতুন Master password", "New Master password"), true);
+        box.addView(eyeRow(resetNewF,
+                t("password দেখুন", "Show password"),
+                t("password লুকান", "Hide password")),
+                lpTop(-1, -2, 0, 8));
+        final Button resetBtn = neutralButton(
+                t("Password reset করুন", "Reset password"), 0);
+        box.addView(resetBtn, lpTop(-1, ROW, 0, 8));
+        choosePcBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                final List<Pc> list = currentPcs();
+                if (list.isEmpty()) {
+                    toast(t("এই Wi-Fi-তে কোনো পিসি যুক্ত নেই",
+                            "No PCs are added on this Wi-Fi"));
+                    return;
+                }
+                String[] names = new String[list.size()];
+                for (int i = 0; i < list.size(); i++)
+                    names[i] = list.get(i).name + "  (" +
+                            list.get(i).ip + ")";
+                new TrackedBuilder(MainActivity.this)
+                        .setTitle(t("পিসি বাছুন", "Choose a PC"))
+                        .setItems(names,
+                            new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface di,
+                                    int which) {
+                                resetPc[0] = list.get(which);
+                                choosePcBtn.setText(
+                                        list.get(which).name);
+                            }
+                        }).show();
+            }
+        });
+        resetBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                resetPasswordOnPc(resetPc[0],
+                        winUserF.getText().toString(),
+                        winPassF.getText().toString(),
+                        resetNewF.getText().toString(), dlgHolder[0]);
+            }
+        });
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
@@ -1819,6 +1887,7 @@ public class MainActivity extends Activity {
             });
         }
         final AlertDialog dlg = b.create();
+        dlgHolder[0] = dlg;
 
         final Runnable savePassphrase = new Runnable() {
             public void run() {
@@ -1878,12 +1947,117 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
+    // Forgot Master password reset from the phone: the PC
+    // verifies its own Windows administrator sign-in password
+    // (agent lockout applies), then stores the new derived hash.
+    void resetPasswordOnPc(final Pc pc, String rawUser,
+            final String winPass, String rawNew,
+            final AlertDialog parent) {
+        final String user = rawUser == null ? "" : rawUser.trim();
+        final String phrase = normalizePassphrase(rawNew);
+        if (pc == null) {
+            toast(t("আগে পিসি বাছুন", "Choose a PC first"));
+            return;
+        }
+        if (user.isEmpty() || winPass == null || winPass.isEmpty()) {
+            toast(t("Windows administrator user name ও sign-in password দিন",
+                    "Give the Windows administrator user name and sign-in password"));
+            return;
+        }
+        if (phrase.length() < 6) {
+            toast(t("নতুন password কমপক্ষে ৬ অক্ষর হতে হবে",
+                    "New password must be at least 6 characters"));
+            return;
+        }
+        pool.execute(new Runnable() {
+            public void run() {
+                String derived = null;
+                try { derived = deriveToken(phrase); }
+                catch (Exception ignored) { }
+                final String newToken = derived;
+                String result = null;
+                if (newToken != null) {
+                    HttpURLConnection conn = null;
+                    try {
+                        URL url = new URL("http://" + pc.ip + ":" +
+                                PORT + "/password/reset");
+                        conn = (HttpURLConnection)
+                                url.openConnection();
+                        conn.setRequestMethod("POST");
+                        conn.setConnectTimeout(5000);
+                        conn.setReadTimeout(10000);
+                        conn.setDoOutput(true);
+                        conn.setRequestProperty("Content-Type",
+                                "application/json");
+                        JSONObject body = new JSONObject();
+                        body.put("username", user);
+                        body.put("windowsPassword", winPass);
+                        body.put("newToken", newToken);
+                        byte[] bytes = body.toString().getBytes(
+                                Charset.forName("UTF-8"));
+                        OutputStream os = conn.getOutputStream();
+                        os.write(bytes);
+                        os.close();
+                        int code = conn.getResponseCode();
+                        InputStream is = code >= 400
+                                ? conn.getErrorStream()
+                                : conn.getInputStream();
+                        StringBuilder sb = new StringBuilder();
+                        if (is != null) {
+                            BufferedReader br = new BufferedReader(
+                                new InputStreamReader(is,
+                                    Charset.forName("UTF-8")));
+                            String line;
+                            while ((line = br.readLine()) != null)
+                                sb.append(line);
+                            br.close();
+                        }
+                        JSONObject json =
+                                new JSONObject(sb.toString());
+                        if (code == 200 &&
+                                json.optBoolean("ok", false))
+                            result = "";
+                        else
+                            result = json.optString("message",
+                                    t("Reset হয়নি", "Reset failed"));
+                    } catch (Exception e) {
+                        result = t("পিসিতে সাড়া পাওয়া যায়নি। পিসি অন আছে তো?",
+                                "The PC did not answer. Is it on?");
+                    } finally {
+                        if (conn != null) conn.disconnect();
+                    }
+                }
+                final String outcome = result;
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (newToken == null) {
+                            toast(t("Password তৈরি করা যায়নি",
+                                    "Could not prepare the password"));
+                            return;
+                        }
+                        if (outcome != null && outcome.isEmpty()) {
+                            saveToken(newToken);
+                            toast(t("Master password reset হয়েছে, ফোনে সংরক্ষিত হয়েছে",
+                                    "Master password reset and saved on the phone"));
+                            if (parent != null) parent.dismiss();
+                            refreshAll();
+                        } else {
+                            toast(outcome == null
+                                    ? t("Reset হয়নি", "Reset failed")
+                                    : outcome);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     // Change the Master password on every PC on this Wi-Fi from the
     // phone. Each PC first proves the current password (agent
     // lockout applies), then stores only the new derived hash.
     // PCs that are off or unreachable keep the old password; they
-    // are named in the result and can be reset on the PC itself
-    // (administrator + that PC's sign-in password).
+    // are named in the result and can be reset from the phone
+    // (that PC's Windows administrator sign-in password).
     void changePasswordOnAllPcs(String rawNew, final AlertDialog parent) {
         final String phrase = normalizePassphrase(rawNew);
         if (token().isEmpty()) {
@@ -1941,8 +2115,8 @@ public class MainActivity extends Activity {
                                                 msg.append(failed.get(i));
                                             }
                                             msg.append("\n").append(t(
-                                                    "ওই পিসিগুলো অন করে আবার চেষ্টা করুন, অথবা PC setup থেকে reset করুন।",
-                                                    "Turn those PCs on and try again, or reset them from PC setup."));
+                                                    "ওই পিসিগুলো অন করে আবার চেষ্টা করুন, অথবা নিচের Forgot password থেকে reset করুন।",
+                                                    "Turn those PCs on and try again, or reset them from Forgot password."));
                                         }
                                         if (!done.isEmpty()) {
                                             saveToken(newToken);

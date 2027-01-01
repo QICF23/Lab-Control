@@ -702,6 +702,69 @@ namespace LabControl
             }
         }
 
+        // Forgotten-Master-password reset attempts share the same
+        // lockout shape, under their own key, so guessing a Windows
+        // sign-in password from the phone is throttled the same way.
+        internal static bool ResetLocked(string remote,
+            out int lockedSeconds)
+        {
+            lockedSeconds = 0;
+            lock (Gate)
+            {
+                Entry e;
+                if (!Entries.TryGetValue("reset:" + remote, out e))
+                    return false;
+                DateTime now = DateTime.UtcNow;
+                if (now < e.LockedUntilUtc)
+                {
+                    lockedSeconds = (int)Math.Ceiling(
+                        (e.LockedUntilUtc - now).TotalSeconds);
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        internal static void ResetFailed(string remote)
+        {
+            lock (Gate)
+            {
+                Entry e;
+                string key = "reset:" + remote;
+                if (!Entries.TryGetValue(key, out e))
+                {
+                    if (Entries.Count > 1024) Purge();
+                    e = new Entry();
+                    Entries[key] = e;
+                }
+                e.LastSeenUtc = DateTime.UtcNow;
+                e.Failures++;
+                if (e.Failures >= 5)
+                {
+                    int seconds = 60 << Math.Min(e.LockLevel, 2);
+                    if (seconds > 300) seconds = 300;
+                    e.LockLevel++;
+                    e.Failures = 0;
+                    e.LockedUntilUtc =
+                        DateTime.UtcNow.AddSeconds(seconds);
+                }
+            }
+        }
+
+        internal static void ResetSucceeded(string remote)
+        {
+            lock (Gate)
+            {
+                Entry e;
+                if (Entries.TryGetValue("reset:" + remote, out e))
+                {
+                    e.Failures = 0;
+                    e.LockLevel = 0;
+                    e.LockedUntilUtc = DateTime.MinValue;
+                }
+            }
+        }
+
         private static void Purge()
         {
             List<string> dead = new List<string>();
@@ -856,7 +919,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.46";
+        internal const string AgentVersion = "6.0";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -1063,6 +1126,12 @@ namespace LabControl
                         return;
                     }
 
+                    if (method == "POST" && path == "/password/reset")
+                    {
+                        HandlePasswordReset(stream, body, remote);
+                        return;
+                    }
+
                     if (method == "POST" && IsActionPath(path))
                     {
                         string token = ExtractToken(body);
@@ -1246,6 +1315,129 @@ namespace LabControl
                 }
                 catch { }
                 try { client.Close(); } catch { }
+            }
+        }
+
+        // Forgotten Master password reset, from the phone app
+        // only (the PC setup no longer offers it). Proof required:
+        // a Windows account on THIS PC that is a member of the
+        // Administrators group, with its correct sign-in password
+        // (LogonUser). A student on a standard account cannot pass
+        // even with their own password. Attempts are lockout-
+        // throttled per IP exactly like token guessing. Only the
+        // new derived token's hash is stored.
+        private void HandlePasswordReset(NetworkStream stream,
+            string body, string remote)
+        {
+            int lockedSeconds;
+            if (TokenGuard.ResetLocked(remote, out lockedSeconds))
+            {
+                Log.Write("Password reset rejected from " + remote +
+                    " (lockout, " + lockedSeconds + " s left)");
+                Thread.Sleep(1000);
+                SendJson(stream, 401, false,
+                    "অনেকবার ভুল চেষ্টা হয়েছে। " + lockedSeconds +
+                    " সেকেন্ড পরে আবার চেষ্টা করুন।");
+                return;
+            }
+            string user = ExtractJsonString(body, "username").Trim();
+            string winPass = ExtractJsonString(body, "windowsPassword");
+            string newToken = ExtractJsonString(body, "newToken");
+            bool valid = newToken.Length >= 16 &&
+                newToken.Length <= 128;
+            foreach (char ch in newToken)
+                if (!char.IsLetterOrDigit(ch) && ch != '-' &&
+                    ch != '_')
+                    valid = false;
+            if (!valid || user.Length == 0 || winPass.Length == 0)
+            {
+                SendJson(stream, 400, false,
+                    "Reset-এর তথ্য ঠিক নয়।");
+                return;
+            }
+            string domain = ".";
+            int slash = user.IndexOf('\\');
+            if (slash > 0)
+            {
+                domain = user.Substring(0, slash);
+                user = user.Substring(slash + 1);
+            }
+            if (!VerifyWindowsAdmin(domain, user, winPass))
+            {
+                TokenGuard.ResetFailed(remote);
+                Log.Write("Password reset rejected from " + remote +
+                    " (Windows admin proof failed)");
+                Thread.Sleep(1000);
+                SendJson(stream, 401, false,
+                    "Windows administrator যাচাই হয়নি। " +
+                    "এই পিসির administrator account-এর সঠিক " +
+                    "sign-in password দিন।");
+                return;
+            }
+            lock (PasswordChangeGate)
+            {
+                string oldHash = cfg.TokenHash;
+                cfg.TokenHash = Crypto.Sha256Hex(newToken);
+                try { cfg.Save(); }
+                catch (Exception ex)
+                {
+                    cfg.TokenHash = oldHash;
+                    Log.Write("Password reset save failed from " +
+                        remote + ": " + ex.Message);
+                    SendJson(stream, 500, false,
+                        "Password reset করা যায়নি। আগেরটাই আছে।");
+                    return;
+                }
+            }
+            TokenGuard.ResetSucceeded(remote);
+            Log.Write("Master password reset from " + remote +
+                " (Windows admin verified)");
+            SendJson(stream, 200, true,
+                "Master password reset হয়েছে: " +
+                Environment.MachineName);
+        }
+
+        [DllImport("advapi32.dll", SetLastError = true,
+            CharSet = CharSet.Unicode)]
+        private static extern bool LogonUser(string userName,
+            string domain, string password, int logonType,
+            int logonProvider, out IntPtr token);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        private static bool VerifyWindowsAdmin(string domain,
+            string user, string password)
+        {
+            IntPtr token;
+            // LOGON32_LOGON_INTERACTIVE = 2, PROVIDER_DEFAULT = 0.
+            if (!LogonUser(user, domain, password, 2, 0, out token))
+                return false;
+            try
+            {
+                using (WindowsIdentity identity =
+                    new WindowsIdentity(token))
+                {
+                    // Group membership, not the filtered-token role:
+                    // a local admin's interactive token carries the
+                    // Administrators SID deny-only under UAC, but it
+                    // is still present in the group list.
+                    foreach (IdentityReference group in
+                        identity.Groups)
+                    {
+                        SecurityIdentifier sid =
+                            group as SecurityIdentifier;
+                        if (sid != null &&
+                            sid.Value == "S-1-5-32-544")
+                            return true;
+                    }
+                    return false;
+                }
+            }
+            catch { return false; }
+            finally
+            {
+                if (token != IntPtr.Zero) CloseHandle(token);
             }
         }
 
