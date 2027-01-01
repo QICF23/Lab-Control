@@ -50,5 +50,6 @@ whole history by the rules above gives seven major steps:
 | 6.1.0 | Installer credential protection, stored installer refresh |
 | 6.1.1 | Security hardening and update/ACL bug fixes |
 | 7.0.0 | Master password replaces token input, reset from the phone |
+| 7.0.1 | Android audit bug fixes (status bar, schedule, dialogs, PIN lockout) |
 
-So the current correct version is **7.0.0**.
+So the current correct version is **7.0.1**.

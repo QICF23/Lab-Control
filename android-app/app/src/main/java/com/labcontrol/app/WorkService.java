@@ -18,6 +18,12 @@ import android.os.IBinder;
 // user-initiated network operation (sending wake/unlock commands to PCs
 // on the local network and waiting for their replies).
 public class WorkService extends Service {
+    static final java.util.concurrent.atomic.AtomicInteger uiWork =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    static final java.util.concurrent.atomic.AtomicInteger schedWork =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    static volatile boolean scheduleCancelled = false;
+    static boolean anyWork() { return uiWork.get() > 0 || schedWork.get() > 0; }
     static final String CHANNEL_ID = "labcontrol_work";
     static final int NOTIF_ID = 1001;
 
@@ -50,11 +56,17 @@ public class WorkService extends Service {
         }
         final String sched = (intent != null) ? intent.getStringExtra("sched_action") : null;
         if (sched != null) {
+            scheduleCancelled = false;
+            schedWork.incrementAndGet();
             final android.content.Context ctx = getApplicationContext();
+            final int sid = startId;
             new Thread(new Runnable() {
                 public void run() {
-                    ScheduleReceiver.runSchedule(ctx, sched);
-                    stopSelf();
+                    try { ScheduleReceiver.runSchedule(ctx, sched); }
+                    finally {
+                        schedWork.decrementAndGet();
+                        if (!anyWork()) stopSelf(sid);
+                    }
                 }
             }).start();
         }
@@ -65,7 +77,8 @@ public class WorkService extends Service {
     // stop cleanly instead of being killed with an exception.
     @Override
     public void onTimeout(int startId, int fgsType) {
-        stopSelf();
+        scheduleCancelled = true;
+        stopSelf(startId);
     }
 
     @Override

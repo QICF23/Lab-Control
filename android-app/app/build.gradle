@@ -21,8 +21,8 @@ android {
         applicationId 'com.labcontrol.app'
         minSdk 26
         targetSdk 36
-        versionCode 63
-        versionName '7.0.0'
+        versionCode 64
+        versionName '7.0.1'
     }
 
     signingConfigs {

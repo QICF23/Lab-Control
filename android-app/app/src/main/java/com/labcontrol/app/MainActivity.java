@@ -32,7 +32,6 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ReplacementSpan;
 import android.view.Gravity;
-import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -71,6 +70,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import android.content.res.Configuration;
@@ -127,7 +127,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "7.0.0";
+    static final String BUNDLED_AGENT_VERSION = "7.0.1";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -140,7 +140,8 @@ public class MainActivity extends Activity {
     // from the app; they need LabControlSetup.exe once, after which every
     // update comes from the app safely.
     static final String MIN_SAFE_UPDATER_VERSION = "5.30";
-    static boolean agentUpdateRunning = false;
+    static volatile boolean agentUpdateRunning = false;
+    static volatile boolean fileUploadRunning = false;
     static String agentSourceUrl(String version) {
         return "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/"
                 + version + "/LabControlAgent.cs";
@@ -149,6 +150,10 @@ public class MainActivity extends Activity {
         return "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/"
                 + version + "/LabControlAgent.cs.sig";
     }
+    volatile String cachedToken = null;
+    boolean pickingFile = false;
+    android.net.Uri lastDownloadsUri;
+    java.io.File lastDownloadsFile;
     List<Pc> pendingUploadTargets; // PCs chosen for the next file send
     Runnable pendingUploadDone;  // refresh the file list after an upload
 
@@ -160,12 +165,12 @@ public class MainActivity extends Activity {
     }
 
     static class Pc {
-        String name, ip, mac = "", msg = "", group = "", net = ""; // net = Wi-Fi network key this PC belongs to
-        int status = 0; // 0 unknown, 1 on, 2 off, 4 wrong token (3 is shown while a job runs)
-        long lastSeen = 0;
-        Boolean locked = null; // null = unknown (off, or an older agent that doesn't report it)
-        String agentVersion = ""; // last agent version the PC reported
-        boolean agentNoVersion = false; // answered, but reported no version: very old agent
+        volatile String name, ip, mac = "", msg = "", group = "", net = ""; // net = Wi-Fi network key
+        volatile int status = 0; // 0 unknown, 1 on, 2 off, 4 wrong password
+        volatile long lastSeen = 0;
+        volatile Boolean locked = null; // null = unknown
+        volatile String agentVersion = ""; // last agent version the PC reported
+        volatile boolean agentNoVersion = false; // answered, but reported no version
         volatile Job job;  // non-null while an action is running on this PC
         Pc(String name, String ip, String mac) { this.name = name; this.ip = ip; this.mac = mac; }
     }
@@ -189,11 +194,28 @@ public class MainActivity extends Activity {
     int restoreScrollY = 0;
     final List<Dialog> openDialogs = new ArrayList<Dialog>();
 
+    void trackDialog(final Dialog d) {
+        if (d == null || openDialogs.contains(d)) return;
+        trackDialog(d);
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            public void onDismiss(DialogInterface di) { openDialogs.remove(d); }
+        });
+    }
+    boolean uiAlive() { return !isFinishing() && !isDestroyed(); }
+    void dismissSafe(Dialog d) {
+        if (d != null && d.isShowing()) { try { d.dismiss(); } catch (Exception ignored) {} }
+    }
+
     class TrackedBuilder extends AlertDialog.Builder {
         TrackedBuilder(Context c) { super(c); }
+        @Override public AlertDialog create() {
+            AlertDialog d = super.create();
+            trackDialog(d);
+            return d;
+        }
         @Override public AlertDialog show() {
             AlertDialog d = super.show();
-            openDialogs.add(d);
+            trackDialog(d);
             return d;
         }
     }
@@ -218,14 +240,16 @@ public class MainActivity extends Activity {
     LinearLayout listLayout;
     TextView statsView;
     TextView menuBadge; // red update count on the hamburger button
-    ImageButton refreshBtn; // kept only so the (unused) spin helpers below still compile
     ImageButton themeBtn;
-    ObjectAnimator refreshAnim;
     final AtomicInteger refreshPending = new AtomicInteger(0);
     WifiManager.MulticastLock multicastLock;
-    volatile boolean flowRunning = false, discovering = false;
+    volatile boolean discovering = false;
 
     int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    int dialogScrollHeight(int wantedDp) {
+        int cap = (int) (getResources().getDisplayMetrics().heightPixels * 0.55f);
+        return Math.min(dp(wantedDp), cap);
+    }
 
     // Visible text in the chosen app language (Bengali by default).
     String t(String bengali, String english) { return I18n.t(this, bengali, english); }
@@ -302,6 +326,7 @@ public class MainActivity extends Activity {
                 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         ss.setSpan(new GapSpan(dp(8)), 1, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         b.setText(ss);
+        b.setContentDescription(label);
     }
 
     Drawable ripple(Drawable content) {
@@ -332,7 +357,7 @@ public class MainActivity extends Activity {
     // the longest label ourselves (icon + gap + padding included) and set
     // one shared text size for all three buttons.
     void fitQuickRow(Button[] buttons, String[] labels) {
-        float scaled = getResources().getDisplayMetrics().scaledDensity;
+        float scaled = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 1f, getResources().getDisplayMetrics());
         int rowWidth = getResources().getDisplayMetrics().widthPixels
                 - dp(32) - dp(16); // root padding + gaps between buttons
         float avail = rowWidth / 3f - dp(8) - dp(18) - dp(8) - dp(2);
@@ -357,7 +382,7 @@ public class MainActivity extends Activity {
                       final float maxSp) {
         buttons[0].post(new Runnable() {
             public void run() {
-                float scaled = getResources().getDisplayMetrics().scaledDensity;
+                float scaled = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 1f, getResources().getDisplayMetrics());
                 Paint p = new Paint();
                 float sizeSp = maxSp;
                 for (int i = 0; i < buttons.length; i++) {
@@ -504,6 +529,14 @@ public class MainActivity extends Activity {
         out.putInt("filter_status", filterStatus);
         out.putString("filter_group", filterGroup);
         if (mainScroll != null) out.putInt("scroll_y", mainScroll.getScrollY());
+        if (pendingUploadTargets != null) {
+            StringBuilder sb = new StringBuilder();
+            for (Pc pc : pendingUploadTargets) {
+                if (sb.length() > 0) sb.append(",");
+                sb.append(pc.ip);
+            }
+            out.putString("pending_upload_ips", sb.toString());
+        }
     }
 
     protected void onCreate(Bundle saved) {
@@ -511,7 +544,7 @@ public class MainActivity extends Activity {
                               : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(saved);
         applyPalette();
-        getWindow().setStatusBarColor(BG);
+        applySystemBarAppearance();
         TOUCH = dp(40); ROW = dp(44); SMALL = dp(36);
         prefs = getSharedPreferences("labcontrol", MODE_PRIVATE);
         latestAgentVersion = prefs.getString("latest_agent_version", "");
@@ -533,11 +566,35 @@ public class MainActivity extends Activity {
         removeProfiles();
         migrateToken();
         load();
+        if (saved != null && saved.getString("pending_upload_ips") != null) {
+            pendingUploadTargets = new ArrayList<Pc>();
+            for (String ip : saved.getString("pending_upload_ips").split(",")) {
+                Pc pc = findByIp(ip);
+                if (pc != null) pendingUploadTargets.add(pc);
+            }
+        }
         ScheduleReceiver.arm(this);
         requestNotificationPermission();
         if (pinSet() && !sessionUnlocked) { showPinGate(); return; }
         sessionUnlocked = true;
         buildMainUi();
+    }
+
+    @Override
+    protected void onDestroy() {
+        ui.removeCallbacks(autoRefresh);
+        ui.removeCallbacksAndMessages(null);
+        for (Dialog d : new ArrayList<Dialog>(openDialogs)) dismissSafe(d);
+        openDialogs.clear();
+        hiddenDialogs.clear();
+        releaseMulticast();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (selectMode) { exitSelect(); return; }
+        super.onBackPressed();
     }
 
     void buildMainUi() {
@@ -568,7 +625,7 @@ public class MainActivity extends Activity {
         menuBadge.setVisibility(View.GONE);
         android.widget.FrameLayout.LayoutParams mbp =
                 new android.widget.FrameLayout.LayoutParams(-2, dp(16));
-        mbp.gravity = Gravity.TOP | Gravity.RIGHT;
+        mbp.gravity = Gravity.TOP | Gravity.END;
         mbp.topMargin = dp(2);
         menuWrap.addView(menuBadge, mbp);
         bar.addView(menuWrap, lp(TOUCH, TOUCH, 0));
@@ -656,6 +713,7 @@ public class MainActivity extends Activity {
                         break;
                     }
                     case MotionEvent.ACTION_UP:
+                        v.performClick();
                     case MotionEvent.ACTION_CANCEL:
                         if (pulling[0]) {
                             pulling[0] = false;
@@ -779,7 +837,7 @@ public class MainActivity extends Activity {
         super.onStop();
         // A theme change recreates this Activity while the user remains inside
         // the app. Do not treat that configuration recreation as leaving it.
-        if (preserveSessionOnRecreate) {
+        if (preserveSessionOnRecreate || pickingFile) {
             persistUiState();
             return;
         }
@@ -842,10 +900,10 @@ public class MainActivity extends Activity {
                             hashPinV2(pin, salt), Base64.NO_WRAP))
                     .remove("pin_hash").apply();
         } catch (Exception e) {
-            // Never leave the user without the PIN they just set.
-            prefs.edit().putString("pin_salt", saltB64)
-                    .putString("pin_hash", hashPin(pin, salt))
-                    .remove("pin_hash_v2").apply();
+            // No silent weak-hash downgrade; keep any existing PIN.
+            ui.post(new Runnable() { public void run() {
+                toast(t("PIN সংরক্ষণ হয়নি, আবার চেষ্টা করুন", "PIN was not saved, please try again")); } });
+            return;
         }
         applySecureFlag();
     }
@@ -877,6 +935,39 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
         }
         return ok;
+    }
+
+    interface PinCallback { void result(boolean ok); }
+    void checkPinAsync(final String pin, final PinCallback cb) {
+        pool.execute(new Runnable() {
+            public void run() {
+                final boolean ok = checkPin(pin);
+                ui.post(new Runnable() { public void run() { if (uiAlive()) cb.result(ok); } });
+            }
+        });
+    }
+    void setPinAsync(final String pin, final Runnable done) {
+        pool.execute(new Runnable() {
+            public void run() {
+                setPin(pin);
+                if (done != null) ui.post(new Runnable() {
+                    public void run() { if (uiAlive()) done.run(); } });
+            }
+        });
+    }
+    // PIN brute-force lockout, persisted across restarts.
+    long pinLockRemainingMs() {
+        return Math.max(0, prefs.getLong("pin_lock_until", 0) - System.currentTimeMillis());
+    }
+    void pinAttemptFailed() {
+        int fails = prefs.getInt("pin_fails", 0) + 1;
+        long until = 0;
+        if (fails >= 5) until = System.currentTimeMillis()
+                + Math.min(300000L, 30000L << Math.min(3, fails - 5));
+        prefs.edit().putInt("pin_fails", fails).putLong("pin_lock_until", until).apply();
+    }
+    void pinAttemptSucceeded() {
+        prefs.edit().remove("pin_fails").remove("pin_lock_until").apply();
     }
 
     void clearPin() {
@@ -934,12 +1025,22 @@ public class MainActivity extends Activity {
             public void onClick(View vv) {
                 String val = pinF.getText().toString().trim();
                 if (val.isEmpty()) { toast(t("একটি পিন দিন", "Enter a PIN")); return; }
-                if (checkPin(val)) {
-                    unlockSession();
-                } else {
-                    toast(t("ভুল PIN", "Wrong PIN"));
-                    pinF.setText("");
+                long wait = pinLockRemainingMs();
+                if (wait > 0) {
+                    toast(t("অনেকবার ভুল PIN হয়েছে। ", "Too many wrong PINs. Wait ")
+                            + ((wait + 999) / 1000) + t(" সেকেন্ড অপেক্ষা করুন", " seconds"));
+                    return;
                 }
+                checkPinAsync(val, new PinCallback() {
+                    public void result(boolean ok) {
+                        if (ok) { pinAttemptSucceeded(); unlockSession(); }
+                        else {
+                            pinAttemptFailed();
+                            toast(t("ভুল PIN", "Wrong PIN"));
+                            pinF.setText("");
+                        }
+                    }
+                });
             }
         });
         v.addView(go, lpTop(-1, ROW, 0, 12));
@@ -961,6 +1062,8 @@ public class MainActivity extends Activity {
         } else {
             setContentView(gateRoot);
         }
+        gateRoot.setClickable(true);
+        gateRoot.setFocusable(true);
         applyBarInsets(gateRoot, 0, 0, 0, 0);
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             gateRoot.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
@@ -1038,21 +1141,51 @@ public class MainActivity extends Activity {
 
     // Edge-to-edge (enforced from targetSdk 35): pad the root view by the
     // status/navigation bar insets so content is never hidden under them.
+    // Light mode needs dark status/navigation icons; edge-to-edge
+    // (targetSdk 35+) ignores setStatusBarColor, so set appearance.
+    void applySystemBarAppearance() {
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(SURFACE);
+            getWindow().setNavigationBarColor(BG);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                c.setSystemBarsAppearance(nightMode ? 0 : mask, mask);
+            }
+        } else {
+            int flags = getWindow().getDecorView().getSystemUiVisibility();
+            if (!nightMode) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 27) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            } else {
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 27) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            getWindow().getDecorView().setSystemUiVisibility(flags);
+        }
+    }
+
     void applyBarInsets(final View root, final int baseL, final int baseT,
                         final int baseR, final int baseB) {
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                int top, bottom;
+                int left, top, right, bottom;
                 if (Build.VERSION.SDK_INT >= 30) {
-                    android.graphics.Insets bars =
-                            insets.getInsets(WindowInsets.Type.systemBars());
-                    top = bars.top;
-                    bottom = bars.bottom;
+                    android.graphics.Insets bars = insets.getInsets(
+                            WindowInsets.Type.systemBars()
+                                    | WindowInsets.Type.displayCutout());
+                    left = bars.left; top = bars.top;
+                    right = bars.right; bottom = bars.bottom;
                 } else {
+                    left = insets.getSystemWindowInsetLeft();
                     top = insets.getSystemWindowInsetTop();
+                    right = insets.getSystemWindowInsetRight();
                     bottom = insets.getSystemWindowInsetBottom();
                 }
-                v.setPadding(baseL, baseT + top, baseR, baseB + bottom);
+                v.setPadding(baseL + left, baseT + top, baseR + right, baseB + bottom);
                 return insets;
             }
         });
@@ -1093,10 +1226,14 @@ public class MainActivity extends Activity {
         new TrackedBuilder(this).setTitle(t("বর্তমান PIN দিন", "Enter your current PIN")).setView(box)
                 .setPositiveButton(t("পরবর্তী", "Next"), new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
-                        String v = cur.getText().toString().trim();
+                        final String v = cur.getText().toString().trim();
                         if (v.isEmpty()) toast(t("একটি পিন দিন", "Enter a PIN"));
-                        else if (checkPin(v)) setPinDialog(null);
-                        else toast(t("ভুল PIN", "Wrong PIN"));
+                        else checkPinAsync(v, new PinCallback() {
+                            public void result(boolean ok) {
+                                if (ok) setPinDialog(null);
+                                else toast(t("ভুল PIN", "Wrong PIN"));
+                            }
+                        });
                     }
                 })
                 .setNegativeButton(t("বাতিল", "Cancel"), null).show();
@@ -1110,12 +1247,16 @@ public class MainActivity extends Activity {
         new TrackedBuilder(this).setTitle(t("লক বন্ধ করতে PIN দিন", "Enter PIN to turn off the lock")).setView(box)
                 .setPositiveButton(t("বন্ধ করুন", "Turn off"), new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface di, int w) {
-                        String v = cur.getText().toString().trim();
+                        final String v = cur.getText().toString().trim();
                         if (v.isEmpty()) { toast(t("একটি পিন দিন", "Enter a PIN")); return; }
-                        if (checkPin(v)) {
-                            clearPin();
-                            toast(t("অ্যাপ লক বন্ধ করা হয়েছে", "App lock turned off"));
-                        } else toast(t("ভুল PIN", "Wrong PIN"));
+                        checkPinAsync(v, new PinCallback() {
+                            public void result(boolean ok) {
+                                if (ok) {
+                                    clearPin();
+                                    toast(t("অ্যাপ লক বন্ধ করা হয়েছে", "App lock turned off"));
+                                } else toast(t("ভুল PIN", "Wrong PIN"));
+                            }
+                        });
                     }
                 })
                 .setNegativeButton(t("বাতিল", "Cancel"), null).show();
@@ -1161,17 +1302,18 @@ public class MainActivity extends Activity {
                     p2.requestFocus();
                     return;
                 }
-                setPin(a);
                 sessionUnlocked = true;
-                dlg.dismiss();
-                toast(t("অ্যাপ লক চালু হয়েছে", "App lock turned on"));
+                dismissSafe(dlg);
+                setPinAsync(a, new Runnable() {
+                    public void run() { toast(t("অ্যাপ লক চালু হয়েছে", "App lock turned on")); }
+                });
             }
         });
     }
 
     void showMenu(View anchor) {
         final Dialog dlg = new Dialog(this);
-        openDialogs.add(dlg);
+        trackDialog(dlg);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -1196,7 +1338,7 @@ public class MainActivity extends Activity {
             final int id = i + 1;
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+            row.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
             row.setPadding(dp(20), 0, dp(16), 0);
             row.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT)));
             ImageView iv = new ImageView(this);
@@ -1245,18 +1387,21 @@ public class MainActivity extends Activity {
         footer.setPadding(dp(20), dp(10), dp(20), dp(4));
         footer.setLineSpacing(0, 1.25f);
         panel.addView(footer, lp(-1, -2, 0));
-        dlg.setContentView(panel);
+        ScrollView menuScroll = new ScrollView(this);
+        menuScroll.setBackgroundColor(SURFACE);
+        menuScroll.addView(panel, new ViewGroup.LayoutParams(-1, -2));
+        dlg.setContentView(menuScroll);
         dlg.setCanceledOnTouchOutside(true);
         Window w = dlg.getWindow();
         if (w != null) {
             int screenW = getResources().getDisplayMetrics().widthPixels;
             int drawerW = Math.min((int) (screenW * 0.72f), dp(320));
             w.setLayout(drawerW, ViewGroup.LayoutParams.MATCH_PARENT);
-            w.setGravity(Gravity.LEFT | Gravity.TOP);
+            w.setGravity(Gravity.START | Gravity.TOP);
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setDimAmount(0.35f);
-            panel.setTranslationX(-drawerW);
-            panel.animate().translationX(0).setDuration(220).start();
+            menuScroll.setTranslationX(-drawerW);
+            menuScroll.animate().translationX(0).setDuration(220).start();
         }
         dlg.show();
     }
@@ -1276,22 +1421,22 @@ public class MainActivity extends Activity {
         pool.execute(new Runnable() {
             public void run() {
                 try {
-                    HttpURLConnection c = (HttpURLConnection) new java.net.URL(
-                            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/LabControlSetup.exe")
-                            .openConnection();
-                    c.setConnectTimeout(15000);
-                    c.setReadTimeout(30000);
-                    java.io.InputStream in = c.getInputStream();
-                    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
-                    byte[] chunk = new byte[8192];
-                    int n;
-                    while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
-                    in.close();
-                    byte[] exe = buf.toByteArray();
+                    byte[] raw = downloadBytes(
+                            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/LabControlSetup.exe",
+                            4L * 1024 * 1024);
+                    byte[] exe = raw;
                     // repo copy is base64 text; decode if it is not an exe yet
                     if (exe.length < 2 || exe[0] != 'M' || exe[1] != 'Z') {
                         exe = Base64.decode(new String(exe, "UTF-8").trim(), Base64.DEFAULT);
                     }
+                    if (exe.length < 2 || exe[0] != 'M' || exe[1] != 'Z')
+                        throw new Exception("not an exe");
+                    // Verify the RSA signature before saving an executable.
+                    String sig = new String(downloadBytes(
+                            "https://raw.githubusercontent.com/QICF23/Lab-Control/main/LabControlSetup.exe.sig",
+                            8192), "UTF-8").replaceAll("\\s+", "");
+                    if (!verifySetupSignature(exe, sig))
+                        throw new Exception("signature");
                     saveToDownloads("LabControlSetup.exe", exe);
                     toast(t("ডাউনলোড হয়েছে: Downloads/LabControlSetup.exe", "Downloaded: Downloads/LabControlSetup.exe"));
                 } catch (Exception e) {
@@ -1299,6 +1444,25 @@ public class MainActivity extends Activity {
                 }
             }
         });
+    }
+
+    boolean verifySetupSignature(byte[] data, String sigBase64) {
+        try {
+            byte[] modulus = Base64.decode(
+                    "2sNWGOlRJyR28pUrcwBYcNQEVLtvdhgwKFZ53plGfIZYMNh9fg3/gkM5lK+yZ95rP+IaIhm9ED1X458bfOM9b8myd3FzuG4avvkBNywN87/lG+ekiget4ojqxxdE8oZubiaH7AJO/gXBtnJpXn4h2VSz/N/ZPGa9YT4fa+tcQJtsJAv9bgIyeJhKsnP2Gj1JWOXjFKAeBSXfBLM3uIEJCz/XCqXMA7tK+xo8b+m4uWId6eB8FrGnEdBXYcqqXmMO3rLN2cMNFeDAFnYWOAtNSUYzL0FeEc3Pn/yEAgfkK6GHCCZw4Z3UrhB5rvsMS/ZZpAWsKITEmUmOHsgPf+hDlQ==",
+                    Base64.DEFAULT);
+            java.math.BigInteger mod = new java.math.BigInteger(1, modulus);
+            java.math.BigInteger exp = new java.math.BigInteger(1,
+                    Base64.decode("AQAB", Base64.DEFAULT));
+            java.security.PublicKey key = java.security.KeyFactory
+                    .getInstance("RSA").generatePublic(
+                            new java.security.spec.RSAPublicKeySpec(mod, exp));
+            java.security.Signature v = java.security.Signature
+                    .getInstance("SHA256withRSA");
+            v.initVerify(key);
+            v.update(data);
+            return v.verify(Base64.decode(sigBase64, Base64.DEFAULT));
+        } catch (Exception e) { return false; }
     }
 
     // A file name can come from the PC (file download), so it is never
@@ -1325,6 +1489,8 @@ public class MainActivity extends Activity {
             v.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
             android.net.Uri uri = getContentResolver().insert(
                     android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            lastDownloadsUri = uri;
+            lastDownloadsFile = null;
             if (uri == null) throw new Exception(
                     t("Downloads ফোল্ডারে রাখা যায়নি", "Could not save to Downloads"));
             try {
@@ -1379,7 +1545,7 @@ public class MainActivity extends Activity {
         copy.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 copyToClipboard(t("সেটআপ লিংক", "Setup link"), SETUP_PAGE);
-                dlg.dismiss();
+                dismissSafe(dlg);
             }
         });
         share.setOnClickListener(new View.OnClickListener() {
@@ -1389,11 +1555,11 @@ public class MainActivity extends Activity {
                 send.putExtra(Intent.EXTRA_TEXT,
                         t("Lab Control পিসি সেটআপ: ", "Lab Control PC setup: ") + SETUP_PAGE);
                 startActivity(Intent.createChooser(send, t("সেটআপ লিংক পাঠান", "Send setup link")));
-                dlg.dismiss();
+                dismissSafe(dlg);
             }
         });
         dl.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { downloadPcSetup(); dlg.dismiss(); }
+            public void onClick(View v) { downloadPcSetup(); dismissSafe(dlg); }
         });
         btnRow.addView(copy, lp(0, ROW, 100));
         LinearLayout.LayoutParams bp1 = lp(0, ROW, 80);
@@ -1407,7 +1573,7 @@ public class MainActivity extends Activity {
         box.setPadding(dp(20), dp(6), dp(20), dp(18));
         box.addView(btnRow, brp);
         dlg.show();
-        openDialogs.add(dlg);
+        trackDialog(dlg);
         fitButtonRow(btns, new String[]{copyLabel, shareLabel, dlLabel}, 12f);
     }
 
@@ -1476,11 +1642,13 @@ public class MainActivity extends Activity {
         hourF.setInputType(InputType.TYPE_CLASS_NUMBER);
         hourF.setGravity(Gravity.CENTER);
         hourF.setPadding(dp(4), dp(8), dp(4), dp(8));
+        hourF.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2)});
         hourF.setText(String.format(Locale.US, "%02d", hour12));
         final EditText minF = field(t("মিনিট", "Minute"), false);
         minF.setInputType(InputType.TYPE_CLASS_NUMBER);
         minF.setGravity(Gravity.CENTER);
         minF.setPadding(dp(4), dp(8), dp(4), dp(8));
+        minF.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2)});
         minF.setText(String.format(Locale.US, "%02d", prefs.getInt(key + "_min", defM)));
         timeRow.addView(text(t("সময়", "Time"), 13, MUTED, false), lp(0, -2, 1));
         timeRow.addView(hourF, lp(dp(48), ROW, 0));
@@ -1497,20 +1665,25 @@ public class MainActivity extends Activity {
         timeRow.addView(ampm, amp);
         card.addView(timeRow, lpTop(-1, -2, 0, 8));
 
+        final boolean[] timeValid = {true};
         Runnable saveTime = new Runnable() {
-            public void run() {
+            public void run() { saveTimeQuiet(false); }
+            void saveTimeQuiet(boolean quiet) {
                 try {
                     int hh12 = Integer.parseInt(hourF.getText().toString().trim());
                     int mm = Integer.parseInt(minF.getText().toString().trim());
                     if (hh12 < 1 || hh12 > 12 || mm < 0 || mm > 59) {
-                        toast(t("সঠিক সময় দিন (ঘণ্টা ১-১২, মিনিট ০-৫৯)", "Enter a valid time (hour 1-12, minute 0-59)"));
+                        timeValid[0] = false;
+                        if (!quiet) toast(t("সঠিক সময় দিন (ঘণ্টা ১-১২, মিনিট ০-৫৯)", "Enter a valid time (hour 1-12, minute 0-59)"));
                         return;
                     }
+                    timeValid[0] = true;
                     int hh = hh12 % 12 + (pm[0] ? 12 : 0);
                     prefs.edit().putInt(key + "_hour", hh).putInt(key + "_min", mm).apply();
                     ScheduleReceiver.arm(MainActivity.this);
                 } catch (Exception e) {
-                    toast(t("সঠিক সময় দিন (ঘণ্টা ১-১২, মিনিট ০-৫৯)", "Enter a valid time (hour 1-12, minute 0-59)"));
+                    timeValid[0] = false;
+                    if (!quiet) toast(t("সঠিক সময় দিন (ঘণ্টা ১-১২, মিনিট ০-৫৯)", "Enter a valid time (hour 1-12, minute 0-59)"));
                 }
             }
         };
@@ -1518,7 +1691,7 @@ public class MainActivity extends Activity {
             public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
             public void onTextChanged(CharSequence c, int a, int b, int d) {}
             public void afterTextChanged(android.text.Editable e) {
-                if (hourF.getText().length() > 0 && minF.getText().length() > 0) saveTime.run();
+                if (hourF.getText().length() == 2 && minF.getText().length() == 2) saveTime.run();
             }
         };
         hourF.addTextChangedListener(watcher);
@@ -1533,6 +1706,12 @@ public class MainActivity extends Activity {
         sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(android.widget.CompoundButton b, boolean now) {
                 saveTime.run();
+                if (now && !timeValid[0]) {
+                    b.setChecked(false);
+                    state.setText(t("বন্ধ আছে", "Off"));
+                    state.setTextColor(MUTED);
+                    return;
+                }
                 prefs.edit().putBoolean(key + "_enabled", now).apply();
                 ScheduleReceiver.arm(MainActivity.this);
                 if (now) ensureExactAlarmPermission();
@@ -1646,7 +1825,7 @@ public class MainActivity extends Activity {
             14, INK, false);
         body.setLineSpacing(0, 1.3f);
         scroll.addView(body);
-        box.addView(scroll, lp(-1, dp(480), 0));
+        box.addView(scroll, lp(-1, dialogScrollHeight(480), 0));
         final AlertDialog guideDlg = new TrackedBuilder(this)
                 .setTitle(t("সেটআপ নির্দেশিকা", "Setup guide"))
                 .setView(box)
@@ -1672,10 +1851,10 @@ public class MainActivity extends Activity {
             public void onClick(View v) { downloadPcSetup(); }
         });
         wiz.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { guideDlg.dismiss(); setupWizard(0); }
+            public void onClick(View v) { dismissSafe(guideDlg); setupWizard(0); }
         });
         ok.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { guideDlg.dismiss(); }
+            public void onClick(View v) { dismissSafe(guideDlg); }
         });
         btnRow.addView(dl, lp(0, ROW, 115));
         LinearLayout.LayoutParams bp1 = lp(0, ROW, 150);
@@ -1690,7 +1869,7 @@ public class MainActivity extends Activity {
         box.addView(btnRow, brp);
         guideDlg.show();
         fitButtonRow(guideBtns, new String[]{dlLabel, wizLabel, okLabel}, 12f);
-        openDialogs.add(guideDlg);
+        trackDialog(guideDlg);
     }
 
     LinearLayout dialogBox() {
@@ -1809,6 +1988,9 @@ public class MainActivity extends Activity {
         box.addView(text(t("Master password ভুলে গেছেন?",
                 "Forgot Master password?"), 13, INK, true),
                 lpTop(-1, -2, 0, 18));
+        box.addView(text(t("সতর্কতা: এই password ল্যাবের Wi-Fi দিয়ে এনক্রিপশন ছাড়া যায়। শুধু বিশ্বস্ত ল্যাব নেটওয়ার্কে reset করুন।",
+                "Warning: this password travels over the lab Wi-Fi without encryption. Reset only on a trusted lab network."),
+                12, WARN, false), lpTop(-1, -2, 0, 6));
         box.addView(text(t("পিসি বেছে সেই পিসির Windows administrator account-এর sign-in password দিন। যাচাই হলে নতুন Master password বসবে।",
                 "Choose a PC and give that PC's Windows administrator sign-in password. If it verifies, the new Master password is set."),
                 12, MUTED, false), lpTop(-1, -2, 0, 6));
@@ -1913,7 +2095,7 @@ public class MainActivity extends Activity {
                                 }
                                 saveToken(result);
                                 toast(t("Password সংরক্ষিত হয়েছে", "Password saved"));
-                                dlg.dismiss();
+                                dismissSafe(dlg);
                                 if (after != null) after.run(); else refreshAll();
                             }
                         });
@@ -2039,7 +2221,7 @@ public class MainActivity extends Activity {
                             saveToken(newToken);
                             toast(t("Master password reset হয়েছে, ফোনে সংরক্ষিত হয়েছে",
                                     "Master password reset and saved on the phone"));
-                            if (parent != null) parent.dismiss();
+                            if (parent != null) dismissSafe(parent);
                             refreshAll();
                         } else {
                             toast(outcome == null
@@ -2130,7 +2312,7 @@ public class MainActivity extends Activity {
                                                 .setPositiveButton(t("ঠিক আছে", "OK"), null)
                                                 .show();
                                         if (!done.isEmpty() && parent != null)
-                                            parent.dismiss();
+                                            dismissSafe(parent);
                                         refreshAll();
                                     }
                                 });
@@ -2190,11 +2372,13 @@ public class MainActivity extends Activity {
         box.addView(ipF, lpTop(-1, -2, 0, 8));
         box.addView(macF, lpTop(-1, -2, 0, 8));
         box.addView(groupF, lpTop(-1, -2, 0, 8));
-        new TrackedBuilder(this)
+        final AlertDialog addDlg = new TrackedBuilder(this)
                 .setTitle(t("ম্যানুয়ালি পিসি যোগ করুন", "Add a PC manually"))
                 .setView(box)
-                .setPositiveButton(t("যোগ করুন", "Add"), new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) {
+                .setPositiveButton(t("যোগ করুন", "Add"), null)
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        addDlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
                         String ip = ipF.getText().toString().trim();
                         String name = nameF.getText().toString().trim();
                         String macRaw = macF.getText().toString().trim();
@@ -2209,10 +2393,10 @@ public class MainActivity extends Activity {
                         pc.net = networkKey();
                         save(); render();
                         toast(pc.name + t(" যোগ হয়েছে", " added"));
+                        dismissSafe(addDlg);
                         refreshOne(pc, null);
                     }
-                })
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        });
     }
 
     LinearLayout card() {
@@ -2253,24 +2437,29 @@ public class MainActivity extends Activity {
             String v = Base64.encodeToString(c.getIV(), Base64.NO_WRAP) + ":"
                     + Base64.encodeToString(enc, Base64.NO_WRAP);
             prefs.edit().putString("token_enc", v).remove("token").apply();
+            cachedToken = plain.trim();
         } catch (Exception e) {
             toast(t("Master password সংরক্ষণ করা যায়নি", "Master password could not be saved"));
         }
     }
 
     void clearToken() {
+        cachedToken = "";
         prefs.edit().remove("token_enc").remove("token").apply();
     }
 
     String token() {
+        if (cachedToken != null) return cachedToken;
         try {
             String v = prefs.getString("token_enc", null);
-            if (v == null) return "";
+            if (v == null) { cachedToken = ""; return ""; }
             String[] parts = v.split(":");
+            if (parts.length != 2) { cachedToken = ""; return ""; }
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.DECRYPT_MODE, tokenKey(),
                     new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
-            return new String(c.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), "UTF-8").trim();
+            cachedToken = new String(c.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), "UTF-8").trim();
+            return cachedToken;
         } catch (Exception e) {
             return "";
         }
@@ -2407,12 +2596,6 @@ public class MainActivity extends Activity {
                         MIN_SAFE_UPDATER_VERSION) >= 0;
     }
 
-    TextView lockPill(boolean locked) {
-        TextView t = text(locked ? t("লকড", "Locked") : t("আনলকড", "Unlocked"), 11, locked ? BAD : OK, true);
-        t.setPadding(dp(8), dp(2), dp(8), dp(2));
-        t.setBackground(rounded(locked ? BAD_SOFT : OK_SOFT, 10));
-        return t;
-    }
 
     int statusColor(int status, Boolean locked) {
         switch (status) {
@@ -2604,7 +2787,7 @@ public class MainActivity extends Activity {
         // manage: edit / remove
         LinearLayout manage = new LinearLayout(this);
         manage.setOrientation(LinearLayout.HORIZONTAL);
-        manage.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        manage.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         c.addView(manage, lpTop(-1, -2, 0, 6));
         Button edit = baseButton(t("সম্পাদনা", "Edit"), MUTED, 0x00000000, false);
         edit.setTextSize(12);
@@ -2614,7 +2797,7 @@ public class MainActivity extends Activity {
         remove.setTextSize(12);
         setIconLabel(remove, t("মুছুন", "Delete"), R.drawable.ic_trash, BAD, 15);
         remove.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            AlertDialog.Builder b = new AlertDialog.Builder(MainActivity.this)
+            AlertDialog.Builder b = new TrackedBuilder(MainActivity.this)
                 .setMessage(pc.name + t(" তালিকা থেকে মুছবেন?", " — remove from the list?"));
             b.setPositiveButton(t("মুছুন", "Delete"), new DialogInterface.OnClickListener() {
                 public void onClick(DialogInterface di, int w) { pcs.remove(pc); save(); render(); }
@@ -2669,11 +2852,13 @@ public class MainActivity extends Activity {
         box.addView(nameF);
         box.addView(macF, lpTop(-1, -2, 0, 8));
         box.addView(groupF, lpTop(-1, -2, 0, 8));
-        new TrackedBuilder(this)
+        final AlertDialog editDlg = new TrackedBuilder(this)
                 .setTitle(pc.ip)
                 .setView(box)
-                .setPositiveButton(t("সংরক্ষণ", "Save"), new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) {
+                .setPositiveButton(t("সংরক্ষণ", "Save"), null)
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        editDlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
                         String macRaw = macF.getText().toString().trim();
                         String mac = macRaw.isEmpty() ? "" : normalizeMac(macRaw);
                         if (mac == null) { toast(t("MAC ঠিকানা ঠিক নয়", "MAC address is not valid")); return; }
@@ -2682,9 +2867,9 @@ public class MainActivity extends Activity {
                         pc.group = groupF.getText().toString().trim();
                         pc.mac = mac;
                         save(); render();
+                        dismissSafe(editDlg);
                     }
-                })
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        });
     }
 
     String label(String action) {
@@ -2830,44 +3015,11 @@ public class MainActivity extends Activity {
         });
     }
 
-    void startRefreshSpin() {
-        if (refreshBtn == null) return;
-        if (refreshAnim != null && refreshAnim.isRunning()) return;
-        refreshBtn.animate().cancel();
-        refreshBtn.setRotation(0);
-        refreshAnim = ObjectAnimator.ofFloat(refreshBtn, "rotation", 0f, 360f);
-        refreshAnim.setDuration(700);
-        refreshAnim.setRepeatCount(ObjectAnimator.INFINITE);
-        refreshAnim.setInterpolator(new LinearInterpolator());
-        refreshAnim.start();
-    }
+    void startRefreshSpin() { }
 
-    void stopRefreshSpin() {
-        hidePullIndicator();
-        if (refreshBtn == null) return;
-        if (refreshAnim != null) { refreshAnim.cancel(); refreshAnim = null; }
-        float cur = refreshBtn.getRotation() % 360f;
-        if (cur < 0) cur += 360f;
-        final float remaining = 360f - cur;
-        refreshBtn.animate().rotationBy(remaining)
-                .setDuration(Math.max(60, (long) (700 * remaining / 360f)))
-                .setInterpolator(new LinearInterpolator())
-                .withEndAction(new Runnable() {
-                    public void run() { refreshBtn.setRotation(0); }
-                }).start();
-    }
+    void stopRefreshSpin() { }
 
-    void singleRefreshSpin() {
-        if (refreshBtn == null) return;
-        if (refreshAnim != null && refreshAnim.isRunning()) return;
-        refreshBtn.animate().cancel();
-        refreshBtn.setRotation(0);
-        refreshBtn.animate().rotationBy(360f).setDuration(600)
-                .setInterpolator(new LinearInterpolator())
-                .withEndAction(new Runnable() {
-                    public void run() { refreshBtn.setRotation(0); }
-                }).start();
-    }
+    void singleRefreshSpin() { }
 
     void refreshAll() { refreshAll(null); }
 
@@ -2878,6 +3030,7 @@ public class MainActivity extends Activity {
         fetchLatestAgentVersion(false, null);
         List<Pc> targets = currentPcs();
         if (targets.isEmpty() || token().isEmpty()) {
+            hidePullIndicator();
             singleRefreshSpin();
             if (done != null) ui.post(done);
             return;
@@ -2987,10 +3140,10 @@ public class MainActivity extends Activity {
             pc.status = r.authFail ? 4 : 1;
             pc.lastSeen = System.currentTimeMillis();
             pc.locked = r.locked;
-            if (r.agentVersionPresent && !r.agentVersion.isEmpty()) {
+            if (!r.authFail && r.agentVersionPresent && !r.agentVersion.isEmpty()) {
                 pc.agentVersion = r.agentVersion;
                 pc.agentNoVersion = false;
-            } else {
+            } else if (!r.authFail) {
                 // Answered but reported no agent version: a very old
                 // agent (before version reporting). Clear any stale
                 // saved version so the update state is not hidden.
@@ -3194,7 +3347,7 @@ public class MainActivity extends Activity {
         final LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
-        box.addView(scroll, lpTop(-1, dp(380), 0, 10));
+        box.addView(scroll, lpTop(-1, dialogScrollHeight(380), 0, 10));
         final TextView folderNote = text(t(
                 "পিসির সব ড্রাইভ ও ফোল্ডার দেখা যাবে। ফাইল চাপলে ফোনের Downloads ফোল্ডারে আসবে। ফোন থেকে পাঠানো ফাইল পিসির Downloads ফোল্ডারে যাবে।",
                 "All drives and folders on the PC are shown. Tap a file to bring it to the phone's Downloads folder. Files sent from the phone go to the PC's Downloads folder."),
@@ -3232,7 +3385,7 @@ public class MainActivity extends Activity {
             public void onClick(View v) { if (loadRef[0] != null) loadRef[0].run(); }
         });
         close.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { dlg.dismiss(); }
+            public void onClick(View v) { dismissSafe(dlg); }
         });
         btnRow.addView(up, lp(0, ROW, 120));
         LinearLayout.LayoutParams bp1 = lp(0, ROW, 100);
@@ -3247,7 +3400,7 @@ public class MainActivity extends Activity {
         box.addView(btnRow, brp);
         dlg.show();
         fitButtonRow(btns, new String[]{upLabel, refLabel, closeLabel}, 12f);
-        openDialogs.add(dlg);
+        trackDialog(dlg);
 
         loadRef[0] = new Runnable() {
             public void run() {
@@ -3412,6 +3565,10 @@ public class MainActivity extends Activity {
                 boolean ok = false;
                 String msg;
                 HttpURLConnection conn = null;
+                InputStream inRef = null;
+                OutputStream outRef = null;
+                android.net.Uri partialUriRef = null;
+                java.io.File partialFileRef = null;
                 try {
                     conn = (HttpURLConnection) new URL("http://" + pc.ip + ":"
                             + PORT + "/files/download").openConnection();
@@ -3449,16 +3606,22 @@ public class MainActivity extends Activity {
                         throw new Exception(m.isEmpty()
                                 ? t("ফাইল আনা যায়নি", "Could not bring the file") : m);
                     }
-                    long total = conn.getContentLength();
-                    InputStream in = conn.getInputStream();
+                    long total = conn.getContentLengthLong();
+                    InputStream in = conn.getInputStream(); inRef = in;
                     String saveName = sanitizeFileName(rf.name);
-                    OutputStream out = openDownloadsStream(saveName);
+                    OutputStream out = openDownloadsStream(saveName); outRef = out;
+                    partialUriRef = lastDownloadsUri;
+                    partialFileRef = lastDownloadsFile;
                     byte[] buf = new byte[65536];
                     long done = 0;
                     int n;
+                    long lastUi = 0;
                     while ((n = in.read(buf)) > 0) {
                         out.write(buf, 0, n);
                         done += n;
+                        long nowMs = System.currentTimeMillis();
+                        if (nowMs - lastUi < 150) continue;
+                        lastUi = nowMs;
                         final long d = done;
                         final long tt = total;
                         ui.post(new Runnable() {
@@ -3475,6 +3638,15 @@ public class MainActivity extends Activity {
                     ok = true;
                     msg = t("ডাউনলোড হয়েছে: Downloads/", "Downloaded: Downloads/") + saveName;
                 } catch (Exception e) {
+                    try { if (outRef != null) outRef.close(); } catch (Exception ignored) {}
+                    try { if (inRef != null) inRef.close(); } catch (Exception ignored) {}
+                    if (partialUriRef != null) {
+                        try { getContentResolver().delete(partialUriRef, null, null); }
+                        catch (Exception ignored) {}
+                    }
+                    if (partialFileRef != null) {
+                        try { partialFileRef.delete(); } catch (Exception ignored) {}
+                    }
                     String m = e.getMessage();
                     msg = m == null || m.isEmpty() || m.length() > 120
                             ? t("ফাইল আনা যায়নি, পিসি চালু আছে কি না দেখুন",
@@ -3526,7 +3698,9 @@ public class MainActivity extends Activity {
                 throw e;
             }
         }
-        return new java.io.FileOutputStream(downloadsFile(name));
+        lastDownloadsUri = null;
+        lastDownloadsFile = downloadsFile(name);
+        return new java.io.FileOutputStream(lastDownloadsFile);
     }
 
     void pickFileFor(Pc pc, Runnable onDone) {
@@ -3548,12 +3722,14 @@ public class MainActivity extends Activity {
         }
         pendingUploadTargets = new ArrayList<Pc>(targets);
         pendingUploadDone = onDone;
+        pickingFile = true;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
         try {
             startActivityForResult(i, REQ_PICK_FILE);
         } catch (Exception e) {
+            pickingFile = false;
             toast(t("ফাইল বেছে নেওয়ার অ্যাপ পাওয়া যায়নি",
                     "No file picker app found"));
         }
@@ -3562,22 +3738,23 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        pickingFile = false;
         if (requestCode != REQ_PICK_FILE || resultCode != RESULT_OK
                 || data == null || data.getData() == null) return;
         final android.net.Uri uri = data.getData();
         String name = "file";
         long size = -1;
+        android.database.Cursor c = null;
         try {
-            android.database.Cursor c = getContentResolver().query(uri,
-                    null, null, null, null);
+            c = getContentResolver().query(uri, null, null, null, null);
             if (c != null && c.moveToFirst()) {
                 int ni = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
                 int si = c.getColumnIndex(android.provider.OpenableColumns.SIZE);
                 if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni);
                 if (si >= 0 && !c.isNull(si)) size = c.getLong(si);
             }
-            if (c != null) c.close();
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) {
+        } finally { if (c != null) c.close(); }
         if (size > MAX_FILE_BYTES) {
             toast(t("ফাইলটি অনেক বড়। সর্বোচ্চ ২০০ MB পাঠানো যায়।",
                     "The file is too large. Up to 200 MB can be sent."));
@@ -3610,8 +3787,8 @@ public class MainActivity extends Activity {
                 .create();
         box.setPadding(dp(20), dp(6), dp(20), dp(18));
         dlg.show();
-        openDialogs.add(dlg);
-        agentUpdateRunning = true;
+        trackDialog(dlg);
+        fileUploadRunning = true;
         pool.execute(new Runnable() {
             public void run() {
                 // Copy once to cache so the exact size is known and the
@@ -3620,30 +3797,30 @@ public class MainActivity extends Activity {
                         "labcontrol-upload-" + System.nanoTime() + ".tmp");
                 String error = null;
                 long size = 0;
+                InputStream in = null;
+                java.io.FileOutputStream out = null;
                 try {
-                    InputStream in = getContentResolver().openInputStream(uri);
+                    in = getContentResolver().openInputStream(uri);
                     if (in == null) throw new Exception("open");
-                    java.io.FileOutputStream out =
-                            new java.io.FileOutputStream(tmp);
+                    out = new java.io.FileOutputStream(tmp);
                     byte[] buf = new byte[65536];
                     int n;
                     while ((n = in.read(buf)) > 0) {
                         out.write(buf, 0, n);
                         size += n;
                         if (size > MAX_FILE_BYTES) {
-                            out.close();
-                            in.close();
                             throw new Exception(t(
                                     "ফাইলটি অনেক বড়। সর্বোচ্চ ২০০ MB পাঠানো যায়।",
                                     "The file is too large. Up to 200 MB can be sent."));
                         }
                     }
-                    out.close();
-                    in.close();
                 } catch (Exception e) {
                     error = e.getMessage() != null && e.getMessage().length() > 4
                             ? e.getMessage()
                             : t("ফাইলটি পড়া যায়নি", "Could not read the file");
+                } finally {
+                    try { if (out != null) out.close(); } catch (Exception ignored) {}
+                    try { if (in != null) in.close(); } catch (Exception ignored) {}
                 }
                 int okCount = 0;
                 final List<String> lines = new ArrayList<String>();
@@ -3689,15 +3866,12 @@ public class MainActivity extends Activity {
                 final int oks = okCount;
                 ui.post(new Runnable() {
                     public void run() {
-                        agentUpdateRunning = false;
-                        dlg.dismiss();
+                        fileUploadRunning = false;
+                        dismissSafe(dlg);
                         if (err != null) {
                             toast(err);
                         } else if (targets.size() == 1) {
-                            toast(oks == 1
-                                    ? t("ফাইল পাঠানো হয়েছে: ", "File sent: ")
-                                            + name + "\n" + lines.get(0)
-                                    : lines.get(0));
+                            toast(lines.get(0));
                         } else {
                             toast(oks + "/" + targets.size()
                                     + t("টি পিসিতে ফাইল পৌঁছেছে",
@@ -3733,11 +3907,16 @@ public class MainActivity extends Activity {
             byte[] buf = new byte[65536];
             long done = 0;
             int n;
+            long lastCb = 0;
             try {
                 while ((n = in.read(buf)) > 0) {
                     os.write(buf, 0, n);
                     done += n;
-                    if (cb != null) cb.onProgress(done, size);
+                    long nowMs = System.currentTimeMillis();
+                    if (cb != null && (nowMs - lastCb >= 150 || done >= size)) {
+                        lastCb = nowMs;
+                        cb.onProgress(done, size);
+                    }
                 }
             } catch (java.io.IOException writeError) {
                 // The PC may have rejected early (wrong token, too
@@ -3999,7 +4178,9 @@ public class MainActivity extends Activity {
         box.addView(summary);
         final LinearLayout listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
-        box.addView(listBox);
+        ScrollView listScroll = new ScrollView(this);
+        listScroll.addView(listBox, new ViewGroup.LayoutParams(-1, -2));
+        box.addView(listScroll, lp(-1, dialogScrollHeight(320), 0));
         final TextView result = text("", 13, ACCENT, true);
         result.setLineSpacing(0, 1.3f);
         result.setVisibility(View.GONE);
@@ -4089,7 +4270,7 @@ public class MainActivity extends Activity {
         all.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 List<Pc> ready = updatablePcs(currentPcs());
-                dlg.dismiss();
+                dismissSafe(dlg);
                 if (!ready.isEmpty()) updatePcs(ready);
             }
         });
@@ -4102,7 +4283,7 @@ public class MainActivity extends Activity {
         box.addView(gap(1), lp(-1, dp(14), 0));
         fill[0].run();
         dlg.show();
-        openDialogs.add(dlg);
+        trackDialog(dlg);
         // Auto-check as soon as the page opens, so the state shown
         // is fresh without pressing anything.
         refreshAll(new Runnable() {
@@ -4166,9 +4347,11 @@ public class MainActivity extends Activity {
                 .create();
         box.setPadding(dp(20), dp(6), dp(20), dp(18));
         dlg.show();
-        openDialogs.add(dlg);
+        trackDialog(dlg);
+        agentUpdateRunning = true;
         pool.execute(new Runnable() {
             public void run() {
+              try {
                 byte[] source = null;
                 String signature = "";
                 String targetVersion = targetAgentVersion();
@@ -4251,7 +4434,7 @@ public class MainActivity extends Activity {
                 final String tv = targetVersion;
                 ui.post(new Runnable() {
                     public void run() {
-                        dlg.dismiss();
+                        dismissSafe(dlg);
                         if (err != null) {
                             toast(err);
                         } else if (online.size() == 1) {
@@ -4271,6 +4454,7 @@ public class MainActivity extends Activity {
                         refreshAll();
                     }
                 });
+              } finally { agentUpdateRunning = false; }
             }
         });
     }
@@ -4296,13 +4480,13 @@ public class MainActivity extends Activity {
         // status note, not a failure: the wait and its final
         // verdict below are unchanged.
         final AtomicLong waitSince = new AtomicLong(0);
-        final boolean[] tickerOn = new boolean[]{true};
+        final AtomicBoolean tickerOn = new AtomicBoolean(true);
         Thread ticker = new Thread(new Runnable() {
             public void run() {
-                while (tickerOn[0]) {
+                while (tickerOn.get()) {
                     try { Thread.sleep(1000); }
                     catch (Exception ignored) {}
-                    if (!tickerOn[0]) break;
+                    if (!tickerOn.get()) break;
                     final long now = System.currentTimeMillis();
                     final long secs = (now - startedAt) / 1000;
                     final long waitingSince = waitSince.get();
@@ -4310,6 +4494,7 @@ public class MainActivity extends Activity {
                             && now - waitingSince >= 60000;
                     ui.post(new Runnable() {
                         public void run() {
+                            if (!tickerOn.get() || !uiAlive()) return;
                             if (longWait) {
                                 status.setText(pc.name + t(
                                         " আপডেটে সময় বেশি লাগছে, তবে এখনো চলছে — অপেক্ষা করুন... (",
@@ -4334,7 +4519,8 @@ public class MainActivity extends Activity {
             return updateOneInner(pc, source, signature,
                     targetVersion, cb, status, waitSince);
         } finally {
-            tickerOn[0] = false;
+            tickerOn.set(false);
+            ticker.interrupt();
         }
     }
 
@@ -4359,11 +4545,16 @@ public class MainActivity extends Activity {
             conn.setFixedLengthStreamingMode(source.length);
             OutputStream os = conn.getOutputStream();
             int done = 0;
+            long lastCb = 0;
             while (done < source.length) {
                 int n = Math.min(65536, source.length - done);
                 os.write(source, done, n);
                 done += n;
-                if (cb != null) cb.onProgress(done, source.length);
+                long nowMs = System.currentTimeMillis();
+                if (cb != null && (nowMs - lastCb >= 150 || done >= source.length)) {
+                    lastCb = nowMs;
+                    cb.onProgress(done, source.length);
+                }
             }
             os.close();
             int code = conn.getResponseCode();
@@ -4537,8 +4728,6 @@ public class MainActivity extends Activity {
         return sent;
     }
 
-    void wakeOne(final Pc pc) { wakeAndUnlockOne(pc); }
-
     // ---- jobs ----
     Job startJob(Pc pc, String action) {
         Job j = new Job(action);
@@ -4556,6 +4745,7 @@ public class MainActivity extends Activity {
     // so a long wake/unlock still finishes if the screen turns off or the
     // app is backgrounded.
     void beginWork() {
+        WorkService.uiWork.incrementAndGet();
         // Every job here starts from a tap in the (foreground) UI.
         // startForegroundService() + startForeground() in onStartCommand()
         // makes this a dataSync foreground service while the job runs.
@@ -4569,7 +4759,10 @@ public class MainActivity extends Activity {
     }
 
     void endWork() {
-        try { stopService(new Intent(this, WorkService.class)); } catch (Exception ignored) {}
+        if (WorkService.uiWork.get() > 0) WorkService.uiWork.decrementAndGet();
+        if (!WorkService.anyWork()) {
+            try { stopService(new Intent(this, WorkService.class)); } catch (Exception ignored) {}
+        }
     }
 
     // Second tap on the running button: stop waiting and cut the live connection.
@@ -4697,8 +4890,10 @@ public class MainActivity extends Activity {
         final List<Pc> targets = new ArrayList<Pc>();
         for (Pc p : currentPcs()) if (p.job == null) targets.add(p);
         if (targets.isEmpty()) { toast(t("কাজ চলছে, একটু অপেক্ষা করুন", "Work in progress, please wait")); return; }
+        final Map<Pc, Job> startedJobs = new HashMap<Pc, Job>();
         for (Pc pc : targets) {
             startJob(pc, "wake");
+            startedJobs.put(pc, pc.job);
             pc.msg = t("অবস্থা যাচাই হচ্ছে...", "Checking status...");
         }
         render();
@@ -4718,11 +4913,11 @@ public class MainActivity extends Activity {
                                 if (r.reachable) {
                                     applyResult(pc, r);
                                     unlockBody(pc, j);
+                                    endJob(pc, j);
                                 } else {
                                     off.add(pc);
                                 }
                             } finally {
-                                // the job stays alive until phase 2 confirms the PC
                                 latch.countDown();
                                 render();
                             }
@@ -4736,7 +4931,7 @@ public class MainActivity extends Activity {
                 for (Pc pc : new ArrayList<Pc>(off)) {
                     if (pc.job == null || pc.job.cancelled) continue;
                     if (pc.mac.isEmpty()) {
-                        endJob(pc, pc.job);
+                        endJob(pc, startedJobs.get(pc));
                         pc.status = 2;
                         pc.msg = t("বন্ধ আছে, কিন্তু MAC ঠিকানা নেই বলে অন করা যাচ্ছে না", "Off, but cannot be turned on because there is no MAC address");
                     } else {
@@ -4756,7 +4951,7 @@ public class MainActivity extends Activity {
                     });
                 }
                 try { latch2.await(180, TimeUnit.SECONDS); } catch (Exception ignored) {}
-                for (Pc pc : targets) endJob(pc, pc.job);
+                for (Pc pc : targets) endJob(pc, startedJobs.get(pc));
                 toast(t("সব চালু ও আনলক শেষ হয়েছে", "Turn on & unlock all finished"));
                 render();
             }
@@ -4776,7 +4971,10 @@ public class MainActivity extends Activity {
         try {
             Enumeration<NetworkInterface> ifs = NetworkInterface.getNetworkInterfaces();
             while (ifs.hasMoreElements()) {
-                Enumeration<InetAddress> addrs = ifs.nextElement().getInetAddresses();
+                NetworkInterface ni = ifs.nextElement();
+                String n = ni.getName() == null ? "" : ni.getName().toLowerCase(Locale.ROOT);
+                if (!n.startsWith("wlan") && !n.startsWith("eth")) continue;
+                Enumeration<InetAddress> addrs = ni.getInetAddresses();
                 while (addrs.hasMoreElements()) {
                     InetAddress a = addrs.nextElement();
                     if (!a.isLoopbackAddress() && a.getHostAddress().indexOf(':') < 0)
@@ -4872,9 +5070,9 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        acquireMulticast();
         pool.execute(new Runnable() {
             public void run() {
+              boolean doneCalled = false;
               try {
                 final String base = myIp.substring(0, myIp.lastIndexOf('.') + 1);
                 final List<String> found = Collections.synchronizedList(new ArrayList<String>());
@@ -4904,12 +5102,13 @@ public class MainActivity extends Activity {
 
                 int fresh = 0;
                 String key = networkKey();
+                String cachedToken = token();
                 for (String ip : found) {
                     Pc pc = findByIpOnNetwork(ip, key);
                     boolean isNew = pc == null;
                     if (isNew) { pc = new Pc(ip, ip, ""); pcs.add(pc); fresh++; }
                     pc.net = key;
-                    if (!token().isEmpty()) {
+                    if (!cachedToken.isEmpty()) {
                         Result r = httpPost(ip, "/status", 3000);
                         applyResult(pc, r);
                     } else {
@@ -4932,19 +5131,17 @@ public class MainActivity extends Activity {
                 }
                 save();
                 discovering = false;
-                releaseMulticast();
                 toast(found.isEmpty() ? t("কোনো পিসি পাওয়া যায়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন।", "No PCs found. Check the PCs are on and on the same Wi-Fi.")
                         : (fresh > 0 ? fresh + t("টি নতুন পিসি যোগ হয়েছে", " new PCs added")
                                       : t("নতুন কোনো পিসি পাওয়া যায়নি, তালিকা হালনাগাদ হয়েছে", "No new PCs found; the list is up to date")));
                 render();
+                doneCalled = true;
                 if (onDone != null) ui.post(onDone);
               } catch (RuntimeException e) {
                 toast(t("খোঁজা ব্যর্থ হয়েছে, আবার চেষ্টা করুন", "Search failed, try again"));
               } finally {
-                // whatever happened, the scan is over: the button and spinner
-                // must come back, otherwise discovery is blocked until restart
                 discovering = false;
-                releaseMulticast();
+                if (!doneCalled && onDone != null) ui.post(onDone);
                 ui.post(new Runnable() {
                     public void run() {
                         if (discoverSpinner != null) discoverSpinner.setVisibility(View.GONE);
@@ -5035,7 +5232,7 @@ public class MainActivity extends Activity {
         }
         pullSpin.start();
         refreshAll();
-        if (pcs.isEmpty() || token().isEmpty()) {
+        if (currentPcs().isEmpty() || token().isEmpty()) {
             ui.postDelayed(new Runnable() { public void run() { hidePullIndicator(); } }, 800);
         }
     }
@@ -5094,7 +5291,7 @@ public class MainActivity extends Activity {
             }
             row.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
-                    if (holder[0] != null) holder[0].dismiss();
+                    dismissSafe(holder[0]);
                     if (key.equals(prefs.getString("theme", "system"))) return;
                     if (busyAny()) {
                         toast(t("কাজ শেষ হলে থিম বদলাবে", "The theme will change when the work finishes"));
@@ -5102,6 +5299,8 @@ public class MainActivity extends Activity {
                     }
                     persistUiState();
                     prefs.edit().putString("theme", key).apply();
+                    for (Dialog d : new ArrayList<Dialog>(openDialogs)) dismissSafe(d);
+                    openDialogs.clear();
                     preserveSessionOnRecreate = true;
                     recreate();
                 }
@@ -5144,7 +5343,7 @@ public class MainActivity extends Activity {
             }
             row.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
-                    if (holder[0] != null) holder[0].dismiss();
+                    dismissSafe(holder[0]);
                     if (key.equals(prefs.getString("language", "bn"))) return;
                     if (busyAny()) {
                         toast(t("কাজ শেষ হলে ভাষা বদলাবে",
@@ -5245,7 +5444,7 @@ public class MainActivity extends Activity {
         return new ArrayList<String>(set);
     }
 
-    // (6) online first, then busy, token error, unknown, offline; each block by name
+    // (6) name order A-Z, as the user asked
     List<Pc> visiblePcs() {
         List<Pc> out = new ArrayList<Pc>();
         for (Pc p : pcs) {
@@ -5261,16 +5460,6 @@ public class MainActivity extends Activity {
             }
         });
         return out;
-    }
-
-    int rank(Pc p) {
-        switch (p.status) {
-            case 1: return 0;
-            case 3: return 1;
-            case 4: return 2;
-            case 0: return 3;
-            default: return 4;
-        }
     }
 
     View wifiBanner() {                                                     // (10)
@@ -5315,17 +5504,9 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    String join(List<String> lines) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < lines.size(); i++) {
-            if (i > 0) sb.append('\n');
-            sb.append(lines.get(i));
-        }
-        return sb.toString();
-    }
-
     // (9) action history, kept to the last 100 entries
-    synchronized void logAction(String pcName, String action, boolean ok, String msg) {
+    void logAction(String pcName, String action, boolean ok, String msg) {
+        synchronized (ScheduleReceiver.LOG_LOCK) {
         try {
             JSONArray arr = new JSONArray(prefs.getString("log", "[]"));
             JSONObject o = new JSONObject();
@@ -5339,6 +5520,7 @@ public class MainActivity extends Activity {
             out.put(o);
             prefs.edit().putString("log", out.toString()).apply();
         } catch (Exception ignored) {}
+        }
     }
 
     void showHistory() {
@@ -5347,7 +5529,7 @@ public class MainActivity extends Activity {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
-        box.addView(scroll, lp(-1, dp(430), 0));
+        box.addView(scroll, lp(-1, dialogScrollHeight(430), 0));
         int shown = 0;
         try {
             JSONArray arr = new JSONArray(prefs.getString("log", "[]"));
@@ -5409,7 +5591,7 @@ public class MainActivity extends Activity {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
-        box.addView(scroll, lp(-1, Math.min(dp(430), dp(64) * Math.max(1, results.size())), 0));
+        box.addView(scroll, lp(-1, Math.min(dialogScrollHeight(430), dp(64) * Math.max(1, results.size())), 0));
         for (int i = 0; i < results.size(); i++) {
             String[] r = results.get(i);
             boolean ok = r[1].equals(t("সফল", "Success"));
@@ -5521,7 +5703,7 @@ public class MainActivity extends Activity {
                         }
                     });
                 }
-                try { latch.await(30, TimeUnit.SECONDS); } catch (Exception ignored) {}
+                try { latch.await(action.equals("unlock") ? 65 : 35, TimeUnit.SECONDS); } catch (Exception ignored) {}
                 final List<String[]> copy = new ArrayList<String[]>(lines);
                 Collections.sort(copy, new java.util.Comparator<String[]>() {
                     public int compare(String[] a, String[] b) { return a[0].compareTo(b[0]); }
@@ -5775,16 +5957,17 @@ public class MainActivity extends Activity {
             discover(new Runnable() { public void run() { setupWizard(3); } });
         } else {
             prefs.edit().putBoolean("setup_done", true).apply();
+            List<Pc> current = currentPcs();
             int noMac = 0;
-            for (Pc p : pcs) if (p.mac.isEmpty()) noMac++;
+            for (Pc p : current) if (p.mac.isEmpty()) noMac++;
             String msg;
-            if (pcs.isEmpty()) {
+            if (current.isEmpty()) {
                 msg = t("কোনো পিসি পাওয়া যায়নি। পিসি চালু ও একই Wi-Fi-তে আছে কি না দেখুন, বা ম্যানুয়ালি যোগ করুন।", "No PCs found. Check the PCs are on and on the same Wi-Fi, or add one manually.");
             } else if (noMac > 0) {
-                msg = pcs.size() + t(" টি পিসি যুক্ত হয়েছে।\n", " PCs added.\n") + noMac
+                msg = current.size() + t(" টি পিসি যুক্ত হয়েছে।\n", " PCs added.\n") + noMac
                         + t(" টি পিসির MAC নেই। বন্ধ পিসি অন করতে সম্পাদনা থেকে MAC যোগ করুন।", " PCs have no MAC address. Add it from Edit to turn on a PC that is off.");
             } else {
-                msg = pcs.size() + t(" টি পিসি যুক্ত হয়েছে এবং সবগুলোর MAC আছে।", " PCs added, and all of them have a MAC address.");
+                msg = current.size() + t(" টি পিসি যুক্ত হয়েছে এবং সবগুলোর MAC আছে।", " PCs added, and all of them have a MAC address.");
             }
             new TrackedBuilder(this).setTitle(t("সেটআপ শেষ", "Setup finished")).setMessage(msg)
                     .setPositiveButton(t("ঠিক আছে", "OK"), null).show();
@@ -5797,8 +5980,10 @@ public class MainActivity extends Activity {
         if (ip == null) return false;
         String[] parts = ip.split("\\.");
         if (parts.length != 4) return false;
+        if (ip.equals("0.0.0.0") || ip.equals("255.255.255.255")) return false;
         for (String p : parts) {
             if (p.isEmpty() || p.length() > 3) return false;
+            if (p.length() > 1 && p.charAt(0) == '0') return false;
             try {
                 int v = Integer.parseInt(p);
                 if (v < 0 || v > 255) return false;
@@ -5810,7 +5995,7 @@ public class MainActivity extends Activity {
     String normalizeMac(String raw) {
         if (raw == null) return null;
         String hex = raw.trim().replace("-", "").replace(":", "")
-                .replace(".", "").replace(" ", "").toUpperCase();
+                .replace(".", "").replace(" ", "").toUpperCase(Locale.ROOT);
         if (hex.isEmpty()) return "";
         if (hex.length() != 12) return null;
         for (int i = 0; i < 12; i++) {

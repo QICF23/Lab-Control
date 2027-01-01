@@ -36,10 +36,15 @@ import javax.crypto.spec.GCMParameterSpec;
 // UI is closed; re-arms itself for the next day and after reboot.
 public class ScheduleReceiver extends BroadcastReceiver {
     static final int PORT = 8765;
+    static final Object LOG_LOCK = new Object();
+    static final String ACTION_SCHEDULE = "com.labcontrol.app.SCHEDULE";
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        String action = intent != null ? intent.getStringExtra("sched_action") : null;
+        String ia = intent != null ? intent.getAction() : null;
+        boolean boot = Intent.ACTION_BOOT_COMPLETED.equals(ia);
+        if (!boot && !ACTION_SCHEDULE.equals(ia)) return;
+        String action = boot ? null : intent.getStringExtra("sched_action");
         arm(context);
         if (action == null) return; // boot: only re-arm
         final Context ctx = context.getApplicationContext();
@@ -50,18 +55,19 @@ public class ScheduleReceiver extends BroadcastReceiver {
         svc.putExtra("text", action.equals("on") ? I18n.t(ctx, "সময়সূচি: পিসি চালু ও আনলক হচ্ছে...", "Schedule: turning on & unlocking PCs...")
                 : I18n.t(ctx, "সময়সূচি: পিসি বন্ধ হচ্ছে...", "Schedule: shutting down PCs..."));
         try {
-            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(svc);
-            else ctx.startService(svc);
+            ctx.startForegroundService(svc);
         } catch (Exception refused) {
             // Android refuses a background foreground-service start when the
             // alarm was inexact (exact-alarm permission not granted). Run the
             // schedule on a worker thread instead, holding a wake lock, so the
             // scheduled action still happens.
-            runScheduleFallback(ctx, action);
+            final PendingResult pr = goAsync();
+            runScheduleFallback(ctx, action, pr);
         }
     }
 
-    static void runScheduleFallback(final Context ctx, final String action) {
+    static void runScheduleFallback(final Context ctx, final String action,
+            final PendingResult pr) {
         final android.os.PowerManager.WakeLock wl = ((android.os.PowerManager)
                 ctx.getSystemService(Context.POWER_SERVICE))
                 .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "labcontrol:schedule");
@@ -72,6 +78,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
                     runSchedule(ctx, action);
                 } finally {
                     if (wl.isHeld()) wl.release();
+                    if (pr != null) pr.finish();
                 }
             }
         }).start();
@@ -87,6 +94,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         Intent i = new Intent(context, ScheduleReceiver.class);
+        i.setAction(ACTION_SCHEDULE);
         i.putExtra("sched_action", action);
         PendingIntent pi = PendingIntent.getBroadcast(context, code, i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -100,7 +108,16 @@ public class ScheduleReceiver extends BroadcastReceiver {
         cal.set(Calendar.HOUR_OF_DAY, h);
         cal.set(Calendar.MINUTE, m);
         cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
         String days = prefs.getString(key + "_days", "1,2,3,4,5,6,7");
+        boolean anyDay = false;
+        for (String part : days.split(",")) {
+            try {
+                int d = Integer.parseInt(part.trim());
+                if (d >= 1 && d <= 7) anyDay = true;
+            } catch (Exception ignored) {}
+        }
+        if (!anyDay) { am.cancel(pi); return; }
         for (int k = 0; k < 8; k++) {
             boolean dayOn = false;
             for (String part : days.split(","))
@@ -124,6 +141,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
         String token = decryptToken(prefs.getString("token_enc", null));
         if (token.isEmpty()) return;
         String key = networkKey(ctx);
+        if (key.isEmpty()) return; // not on Wi-Fi: never target every network
         List<PcInfo> pcs = new ArrayList<PcInfo>();
         try {
             JSONArray arr = new JSONArray(prefs.getString("pcs", "[]"));
@@ -134,7 +152,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
                 p.mac = o.optString("mac");
                 p.net = o.optString("net");
                 p.name = o.optString("name", p.ip);
-                if (key.isEmpty() || p.net.isEmpty() || key.equals(p.net)) pcs.add(p);
+                if (p.net.isEmpty() || key.equals(p.net)) pcs.add(p);
             }
         } catch (Exception ignored) {}
         if (pcs.isEmpty()) return;
@@ -154,30 +172,44 @@ public class ScheduleReceiver extends BroadcastReceiver {
         // a later pass (the PC may still have been reaching the sign-in
         // screen). Only the final result goes to history, once per PC.
         List<PcInfo> unlockRetried = new ArrayList<PcInfo>();
-        while (!pending.isEmpty() && System.currentTimeMillis() < deadline) {
-            List<PcInfo> done = new ArrayList<PcInfo>();
-            for (PcInfo p : pending) {
-                if (post(p.ip, "/status", token, 3000)) {
-                    boolean ok = post(p.ip, "/unlock", token, 30000);
-                    if (ok || unlockRetried.contains(p)) {
-                        logHistory(prefs, p.name, I18n.t(ctx, "সময়সূচি: চালু ও আনলক", "Schedule: turn on & unlock"), ok);
-                        done.add(p);
-                    } else {
-                        unlockRetried.add(p);
+        while (!pending.isEmpty() && System.currentTimeMillis() < deadline
+                && !WorkService.scheduleCancelled) {
+            final List<PcInfo> done = java.util.Collections.synchronizedList(new ArrayList<PcInfo>());
+            final java.util.concurrent.CountDownLatch latch =
+                    new java.util.concurrent.CountDownLatch(pending.size());
+            for (final PcInfo p : new ArrayList<PcInfo>(pending)) {
+                new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            if (post(p.ip, "/status", token, 3000)) {
+                                boolean ok = post(p.ip, "/unlock", token, 30000);
+                                synchronized (unlockRetried) {
+                                    if (ok || unlockRetried.contains(p)) {
+                                        logHistory(prefs, p.name, I18n.t(ctx, "সময়সূচি: চালু ও আনলক", "Schedule: turn on & unlock"), ok);
+                                        done.add(p);
+                                    } else {
+                                        unlockRetried.add(p);
+                                    }
+                                }
+                            }
+                        } finally { latch.countDown(); }
                     }
-                }
+                }).start();
             }
+            try {
+                long left = deadline - System.currentTimeMillis();
+                latch.await(Math.max(1, left), java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {}
             pending.removeAll(done);
             if (pending.isEmpty()) break;
-            if (!pending.isEmpty()) {
-                try { Thread.sleep(8000); } catch (InterruptedException ignored) {}
-                for (PcInfo p : pending) wake(ctx, p);
-            }
+            try { Thread.sleep(8000); } catch (InterruptedException ignored) {}
+            for (PcInfo p : pending) wake(ctx, p);
         }
         for (PcInfo p : pending) logHistory(prefs, p.name, I18n.t(ctx, "সময়সূচি: চালু ও আনলক", "Schedule: turn on & unlock"), false);
     }
 
     static void logHistory(SharedPreferences prefs, String pc, String action, boolean ok) {
+        synchronized (LOG_LOCK) {
         try {
             JSONArray arr = new JSONArray(prefs.getString("log", "[]"));
             JSONObject o = new JSONObject();
@@ -191,6 +223,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
             out.put(o);
             prefs.edit().putString("log", out.toString()).apply();
         } catch (Exception ignored) {}
+        }
     }
 
     static boolean post(String ip, String path, String token, int timeoutMs) {
@@ -225,7 +258,17 @@ public class ScheduleReceiver extends BroadcastReceiver {
 
     static void wake(Context ctx, PcInfo p) {
         if (p.mac == null || p.mac.isEmpty()) return;
+        if (p.ip == null || p.ip.lastIndexOf('.') < 0) return;
+        WifiManager.MulticastLock lock = null;
+        DatagramSocket sock = null;
         try {
+            WifiManager wm = (WifiManager) ctx.getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                lock = wm.createMulticastLock("labcontrol:wol");
+                lock.setReferenceCounted(false);
+                lock.acquire();
+            }
             String hex = p.mac.replace(":", "").replace("-", "");
             if (hex.length() != 12) return;
             byte[] mac = new byte[6];
@@ -235,7 +278,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
             for (int i = 0; i < 6; i++) packet[i] = (byte) 0xFF;
             for (int i = 1; i <= 16; i++) System.arraycopy(mac, 0, packet, i * 6, 6);
             String base = p.ip.substring(0, p.ip.lastIndexOf('.') + 1);
-            DatagramSocket sock = new DatagramSocket();
+            sock = new DatagramSocket();
             sock.setBroadcast(true);
             for (String target : new String[]{base + "255", "255.255.255.255"}) {
                 try {
@@ -243,8 +286,11 @@ public class ScheduleReceiver extends BroadcastReceiver {
                             InetAddress.getByName(target), 9));
                 } catch (Exception ignored) {}
             }
-            sock.close();
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) {
+        } finally {
+            if (sock != null) sock.close();
+            if (lock != null && lock.isHeld()) lock.release();
+        }
     }
 
     static String networkKey(Context ctx) {
@@ -277,6 +323,7 @@ public class ScheduleReceiver extends BroadcastReceiver {
             SecretKey key = (SecretKey) ks.getKey("labcontrol_token_key", null);
             if (key == null) return "";
             String[] parts = stored.split(":");
+            if (parts.length != 2) return "";
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.DECRYPT_MODE, key,
                     new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
