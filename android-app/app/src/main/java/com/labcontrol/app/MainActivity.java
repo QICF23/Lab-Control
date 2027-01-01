@@ -90,6 +90,8 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 import javax.crypto.Cipher;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
@@ -125,7 +127,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "5.44";
+    static final String BUNDLED_AGENT_VERSION = "5.45";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -1183,7 +1185,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams hp = lp(-1, Math.max(1, dp(1)), 0);
         hp.bottomMargin = dp(6);
         panel.addView(hairline, hp);
-        String[] labels = {t("ম্যানুয়ালি পিসি যোগ করুন", "Add a PC manually"), t("টোকেন সেটিংস", "Token settings"), t("সময়সূচি", "Schedule"),
+        String[] labels = {t("ম্যানুয়ালি পিসি যোগ করুন", "Add a PC manually"), t("ল্যাব পাসওয়ার্ড", "Lab password"), t("সময়সূচি", "Schedule"),
                 t("কার্যের ইতিহাস", "Action history"), t("সেটআপ নির্দেশিকা", "Setup guide"), t("পিসি সেটআপ ফাইল", "PC setup file"),
                 t("অ্যাপ লক", "App lock"), t("পিসি আপডেট", "PC update"),
                 t("ভাষা / Language", "ভাষা / Language")};
@@ -1616,10 +1618,10 @@ public class MainActivity extends Activity {
             + t("ধাপ ১: পিসিতে সেটআপ (প্রতিটি পিসিতে একবার)\n", "Step 1: Set up the PC (once on each PC)\n")
             + t("মেনু থেকে \"পিসি সেটআপ ফাইল\" ডাউনলোড করে LabControlSetup.exe ফাইলটি পিসিতে নিন। ", "From the menu, download the \"PC setup file\" and take LabControlSetup.exe to the PC. ")
             + t("LabControlSetup.exe চালান। নীল সতর্কবার্তা (Windows protected your PC) এলে প্রথমে More info চাপুন, তারপর Run anyway বোতাম আসবে, সেটা চাপুন। এরপর Windows অনুমতি চাইলে Yes দিন। ", "Run LabControlSetup.exe. If the blue warning (Windows protected your PC) appears, first tap More info, then a Run anyway button will appear - tap that. Then choose Yes if Windows asks for permission. ")
-            + t("একটি গোপন টোকেন দিন (সব পিসিতে একই টোকেন), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিয়ে Install চাপুন, ", "Enter a secret token (the same token on every PC), then that PC's sign-in PIN or password and press Install, ")
+            + t("নিজের পছন্দের lab password লিখুন (সব পিসি ও ফোনে একই), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিয়ে Install চাপুন, ", "Type your own lab password (the same on every PC and the phone), then that PC's sign-in PIN or password and press Install, ")
             + t("লক স্ক্রিনে যেটা চায় ঠিক সেটাই। এই সেটআপ প্রতিটি পিসিতে একবারই করতে হবে; এরপরের সব আপডেট অ্যাপ থেকেই যাবে, exe আর চালাতে হবে না।\n\n", "exactly what the lock screen asks for. This setup is done only once on each PC; every later update comes from the app, so you never need to run the exe again.\n\n")
-            + t("ধাপ ২: ফোনে টোকেন\n", "Step 2: Token on the phone\n")
-            + t("অ্যাপের মেনু থেকে টোকেন সেটিংসে গিয়ে পিসিতে দেওয়া একই টোকেন বসান।\n\n", "Go to Token settings in the app menu and enter the same token you gave the PCs.\n\n")
+            + t("ধাপ ২: ফোনে lab password\n", "Step 2: Lab password on the phone\n")
+            + t("অ্যাপের মেনু থেকে ল্যাব পাসওয়ার্ডে গিয়ে একই password লিখুন।\n\n", "Go to Lab password in the app menu and type the same password.\n\n")
             + t("ধাপ ৩: পিসি খোঁজা\n", "Step 3: Find the PCs\n")
             + t("ফোন ল্যাবের Wi-Fi-তে যুক্ত করে \"নেটওয়ার্কে পিসি খুঁজুন\" চাপুন। ", "Join the lab Wi-Fi on your phone and tap \"Find PCs on the network\". ")
             + t("চালু পিসিগুলো নাম, IP ও MACসহ তালিকায় আসবে। ", "PCs that are on will appear in the list with their name, IP and MAC. ")
@@ -1635,11 +1637,11 @@ public class MainActivity extends Activity {
             + t("• Wi-Fi দিয়ে বন্ধ পিসি জাগানো বেশিরভাগ ক্ষেত্রে কাজ করে না\n\n", "• Waking a PC that is off over Wi-Fi usually does not work\n\n")
             + t("সমস্যা হলে\n", "If something goes wrong\n")
             + t("• পিসি পাওয়া যাচ্ছে না: পিসি চালু ও একই Wi-Fi-তে আছে কি না, agent চলছে কি না দেখুন\n", "• PC not found: check the PC is on, on the same Wi-Fi, and the agent is running\n")
-            + t("• টোকেন ভুল দেখালে: ফোন ও পিসিতে টোকেন হুবহু এক কি না মিলিয়ে নিন\n", "• If it says the token is wrong: check the token on the phone and the PC match exactly\n")
+            + t("• Password ভুল দেখালে: ফোন ও পিসিতে একই lab password লেখা হয়েছে কি না মিলিয়ে নিন\n", "• If it says the password is wrong: check the same lab password was typed on the phone and the PC\n")
             + t("• আনলক না হলে: পিসির PIN/পাসওয়ার্ড বদলে থাকলে পিসিতে LabControlSetup.exe খুলে Save changes দিয়ে হালনাগাদ করুন\n", "• If it does not unlock: if the PC's PIN/password has changed, open LabControlSetup.exe on the PC and use Save changes to update it\n")
             + t("• পিসির IP বদলে গেলে আবার \"নেটওয়ার্কে পিসি খুঁজুন\" চাপুন, রাউটারে DHCP reservation করে রাখলে IP বদলাবে না\n\n", "• If a PC's IP changes, tap \"Find PCs on the network\" again; a DHCP reservation on the router keeps the IP fixed\n\n")
             + t("নিরাপত্তা\n", "Security\n")
-            + t("টোকেন কারও সঙ্গে শেয়ার করবেন না। অ্যাপটি শুধু নিজের নেটওয়ার্কে কাজ করে, ", "Do not share the token with anyone. The app works only on your own network; ")
+            + t("Lab password কারও সঙ্গে শেয়ার করবেন না। অ্যাপটি শুধু নিজের নেটওয়ার্কে কাজ করে, ", "Do not share the lab password with anyone. The app works only on your own network; ")
             + t("রাউটারে port forwarding করবেন না। অ্যাপ লক চালু করে রাখলে অন্য কেউ ফোন হাতে পেলেও পিসি নিয়ন্ত্রণ করতে পারবে না।", "do not set up port forwarding on the router. With app lock on, someone else holding your phone still cannot control the PCs."),
             14, INK, false);
         body.setLineSpacing(0, 1.3f);
@@ -1700,62 +1702,375 @@ public class MainActivity extends Activity {
 
     void tokenDialog() { tokenDialogThen(null); }
 
-    void tokenDialogThen(final Runnable after) {
-        LinearLayout box = dialogBox();
-        final EditText tokenF = field(t("সব পিসিতে ব্যবহৃত গোপন টোকেন", "Secret token used on all PCs"), true);
-        tokenF.setText(token());
-        LinearLayout tokenRow = new LinearLayout(this);
-        tokenRow.setOrientation(LinearLayout.HORIZONTAL);
-        tokenRow.setGravity(Gravity.CENTER_VERTICAL);
-        tokenRow.addView(tokenF, lp(0, -2, 1));
-        final ImageButton eyeBtn = iconButton(R.drawable.ic_eye, t("টোকেন দেখুন", "Show token"));
+    // Password field with a show/hide eye button (text, not numeric).
+    LinearLayout eyeRow(final EditText f, final String showLabel,
+            final String hideLabel) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(f, lp(0, -2, 1));
+        final ImageButton eyeBtn = iconButton(R.drawable.ic_eye, showLabel);
         LinearLayout.LayoutParams elp = lp(TOUCH, TOUCH, 0);
         elp.leftMargin = dp(6);
-        tokenRow.addView(eyeBtn, elp);
+        row.addView(eyeBtn, elp);
         final boolean[] shown = {false};
         eyeBtn.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 shown[0] = !shown[0];
-                int sel = tokenF.getSelectionStart();
-                tokenF.setInputType(InputType.TYPE_CLASS_TEXT | (shown[0]
+                int sel = f.getSelectionStart();
+                f.setInputType(InputType.TYPE_CLASS_TEXT | (shown[0]
                         ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
                         : InputType.TYPE_TEXT_VARIATION_PASSWORD));
-                if (sel >= 0) tokenF.setSelection(Math.min(sel, tokenF.getText().length()));
+                if (sel >= 0) f.setSelection(Math.min(sel, f.getText().length()));
                 eyeBtn.setImageDrawable(icon(shown[0] ? R.drawable.ic_eye_off : R.drawable.ic_eye, INK, 22));
-                eyeBtn.setContentDescription(shown[0] ? t("টোকেন লুকান", "Hide token") : t("টোকেন দেখুন", "Show token"));
+                eyeBtn.setContentDescription(shown[0] ? hideLabel : showLabel);
             }
         });
-        box.addView(tokenRow);
-        TextView hint = text(t("সব পিসিতে একই টোকেন থাকতে হবে। ফোনে এটি Android Keystore দিয়ে এনক্রিপ্ট করে রাখা হয়। টোকেন মুছতে ঘর খালি করে সংরক্ষণ করুন, অথবা মুছুন চাপুন।", "Every PC must have the same token. On the phone it is kept encrypted with the Android Keystore. To remove the token, clear the field and save, or tap Delete."), 12, MUTED, false);
-        box.addView(hint, lpTop(-1, -2, 0, 8));
+        return row;
+    }
+
+    // Easy passphrase -> strong token. The same derivation runs in the
+    // PC installer, so typing the same easy phrase on the phone and on
+    // every PC produces the same token everywhere; nobody has to
+    // memorise or type a long random token on 20 PCs. PBKDF2-HMAC-
+    // SHA256 with 600,000 iterations makes guessing the phrase from a
+    // leaked hash slow, and the agent lockout slows online guessing.
+    // The phrase itself is never stored or sent: only the derived
+    // token is kept (Keystore-encrypted) and sent to the PCs, exactly
+    // like a token typed by hand, so old tokens keep working.
+    static String normalizePassphrase(String phrase) {
+        return phrase.trim().replaceAll("\\s+", " ");
+    }
+
+    static String deriveToken(String phrase) throws Exception {
+        byte[] password = normalizePassphrase(phrase).getBytes("UTF-8");
+        byte[] salt = "LabControl token v1".getBytes("UTF-8");
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(password, "HmacSHA256"));
+        byte[] block = new byte[salt.length + 4];
+        System.arraycopy(salt, 0, block, 0, salt.length);
+        block[block.length - 1] = 1; // block index 1, big-endian
+        byte[] u = mac.doFinal(block);
+        byte[] dk = u.clone();
+        for (int i = 1; i < 600000; i++) {
+            u = mac.doFinal(u);
+            for (int j = 0; j < dk.length; j++) dk[j] ^= u[j];
+        }
+        // First 16 bytes (128 bits) as lowercase base32: 26 characters.
+        final String alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+        StringBuilder sb = new StringBuilder("lc1-");
+        int buffer = 0, bits = 0;
+        for (int i = 0; i < 16; i++) {
+            buffer = (buffer << 8) | (dk[i] & 0xFF);
+            bits += 8;
+            while (bits >= 5) {
+                bits -= 5;
+                sb.append(alphabet.charAt((buffer >>> bits) & 31));
+            }
+        }
+        if (bits > 0) sb.append(alphabet.charAt((buffer << (5 - bits)) & 31));
+        return sb.toString();
+    }
+
+    static String randomToken(int length) {
+        final String chars =
+                "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+        SecureRandom rng = new SecureRandom();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < length; i++)
+            sb.append(chars.charAt(rng.nextInt(chars.length())));
+        return sb.toString();
+    }
+
+    void tokenDialogThen(final Runnable after) {
+        LinearLayout box = dialogBox();
+
+        // Primary path: the owner's own lab password, same on
+        // every PC. Nothing is generated for them.
+        box.addView(text(t("ল্যাব পাসওয়ার্ড", "Lab password"), 13, INK, true));
+        final EditText passF = field(t("যেমন: amar lab pc 2027", "e.g. amar lab pc 2027"), true);
+        box.addView(eyeRow(passF, t("password দেখুন", "Show password"),
+                t("password লুকান", "Hide password")), lpTop(-1, -2, 0, 6));
+        box.addView(text(t("নিজের পছন্দের password, সব পিসি ও ফোনে একই। কমপক্ষে ৬ অক্ষর, লম্বা হলে শক্তিশালী।",
+                "Your own password, the same on every PC and the phone. At least 6 characters; longer is stronger."),
+                12, MUTED, false), lpTop(-1, -2, 0, 6));
+        final Button usePass = filledButton(t("এই password ব্যবহার করুন", "Use this password"), 0);
+        box.addView(usePass, lpTop(-1, ROW, 0, 10));
+
+        // Secondary path: a token itself, for existing setups and for
+        // copying to another phone or pasting into a PC installer.
+        box.addView(text(t("অথবা আগের token", "Or an existing token"), 13, INK, true), lpTop(-1, -2, 0, 18));
+        final EditText tokenF = field(t("সব পিসিতে ব্যবহৃত গোপন token", "Secret token used on all PCs"), true);
+        tokenF.setText(token());
+        box.addView(eyeRow(tokenF, t("token দেখুন", "Show token"),
+                t("token লুকান", "Hide token")), lpTop(-1, -2, 0, 6));
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        final Button copyBtn = neutralButton(t("কপি", "Copy"), 0);
+        final Button pasteBtn = neutralButton(t("Paste", "Paste"), 0);
+        btnRow.addView(copyBtn, lp(0, ROW, 1));
+        LinearLayout.LayoutParams bp1 = lp(0, ROW, 1);
+        LinearLayout.LayoutParams bp2 = lp(0, ROW, 1);
+        bp2.leftMargin = dp(8);
+        btnRow.addView(pasteBtn, bp2);
+        box.addView(btnRow, lpTop(-1, -2, 0, 8));
+        box.addView(text(t("Token কপি করে পিসির installer-এ paste করা যাবে। কাউকে শেয়ার করবেন না।",
+                "Copy the token and paste it into a PC installer. Do not share it with anyone."),
+                12, MUTED, false), lpTop(-1, -2, 0, 8));
+
+        // Change the lab password on every PC from here, so the
+        // owner does not walk to 20 PCs. The current password must
+        // already work; a forgotten password is reset on the PC
+        // itself (administrator + that PC's sign-in password).
+        box.addView(text(t("সব পিসিতে password বদলান", "Change password on all PCs"), 13, INK, true), lpTop(-1, -2, 0, 18));
+        final EditText newPassF = field(t("নতুন lab password", "New lab password"), true);
+        box.addView(eyeRow(newPassF, t("password দেখুন", "Show password"),
+                t("password লুকান", "Hide password")), lpTop(-1, -2, 0, 6));
+        box.addView(text(t("আগে সব পিসি অন করে নিন। বন্ধ পিসিতে বদল হবে না, সেটিতে পরে PC setup থেকে reset করতে হবে।",
+                "Turn all PCs on first. A PC that is off will not change; reset it later from PC setup."),
+                12, MUTED, false), lpTop(-1, -2, 0, 6));
+        final Button changeAllBtn = neutralButton(
+                t("সব পিসিতে বদলান", "Change on all PCs"), 0);
+        box.addView(changeAllBtn, lpTop(-1, ROW, 0, 8));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
         AlertDialog.Builder b = new TrackedBuilder(this)
-                .setTitle(t("টোকেন সেটিংস", "Token settings"))
-                .setView(box)
-                .setPositiveButton(t("সংরক্ষণ", "Save"), new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface di, int w) {
-                        String v = tokenF.getText().toString().trim();
-                        if (v.isEmpty()) {
-                            clearToken();
-                            toast(t("টোকেন মুছে ফেলা হয়েছে। পিসিতে কমান্ড পাঠাতে আবার টোকেন দিতে হবে।", "Token deleted. Enter a token again to send commands to PCs."));
-                            refreshAll();
-                            return;
-                        }
-                        saveToken(v);
-                        toast(t("টোকেন সংরক্ষিত হয়েছে", "Token saved"));
-                        if (after != null) after.run(); else refreshAll();
-                    }
-                })
+                .setTitle(t("ল্যাব পাসওয়ার্ড", "Lab password"))
+                .setView(scroll)
+                .setPositiveButton(t("সংরক্ষণ", "Save"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null);
         if (!token().isEmpty()) {
             b.setNeutralButton(t("মুছুন", "Delete"), new DialogInterface.OnClickListener() {
                 public void onClick(DialogInterface di, int w) {
                     clearToken();
-                    toast(t("টোকেন মুছে ফেলা হয়েছে। পিসিতে কমান্ড পাঠাতে আবার টোকেন দিতে হবে।", "Token deleted. Enter a token again to send commands to PCs."));
+                    toast(t("Password মুছে ফেলা হয়েছে। পিসিতে কমান্ড পাঠাতে আবার password দিতে হবে।", "Password deleted. Enter the password again to send commands to PCs."));
                     refreshAll();
                 }
             });
         }
-        b.show();
+        final AlertDialog dlg = b.create();
+
+        final Runnable savePassphrase = new Runnable() {
+            public void run() {
+                final String phrase = normalizePassphrase(passF.getText().toString());
+                if (phrase.length() < 6) {
+                    toast(t("Password কমপক্ষে ৬ অক্ষর হতে হবে", "Password must be at least 6 characters"));
+                    return;
+                }
+                usePass.setEnabled(false);
+                usePass.setText(t("অপেক্ষা করুন...", "Please wait..."));
+                pool.execute(new Runnable() {
+                    public void run() {
+                        String derived = null;
+                        try { derived = deriveToken(phrase); } catch (Exception ignored) { }
+                        final String result = derived;
+                        ui.post(new Runnable() {
+                            public void run() {
+                                if (result == null) {
+                                    usePass.setEnabled(true);
+                                    usePass.setText(t("এই password ব্যবহার করুন", "Use this password"));
+                                    toast(t("Password সংরক্ষণ করা যায়নি", "Could not save the password"));
+                                    return;
+                                }
+                                saveToken(result);
+                                toast(t("Password সংরক্ষিত হয়েছে", "Password saved"));
+                                dlg.dismiss();
+                                if (after != null) after.run(); else refreshAll();
+                            }
+                        });
+                    }
+                });
+            }
+        };
+        usePass.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { savePassphrase.run(); }
+        });
+        copyBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                String v2 = tokenF.getText().toString().trim();
+                if (v2.isEmpty()) v2 = token();
+                if (v2.isEmpty()) {
+                    toast(t("কপি করার মতো token নেই", "No token to copy"));
+                    return;
+                }
+                copyToClipboard(t("Token", "Token"), v2);
+            }
+        });
+        pasteBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                CharSequence clip = (cm != null && cm.hasPrimaryClip()
+                        && cm.getPrimaryClip().getItemCount() > 0)
+                        ? cm.getPrimaryClip().getItemAt(0).coerceToText(MainActivity.this)
+                        : null;
+                if (clip == null || clip.toString().trim().isEmpty()) {
+                    toast(t("Clipboard-এ কিছু নেই", "Clipboard is empty"));
+                    return;
+                }
+                tokenF.setText(clip.toString().trim());
+            }
+        });
+        changeAllBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                changePasswordOnAllPcs(
+                        newPassF.getText().toString(), dlg);
+            }
+        });
+        dlg.setOnShowListener(new DialogInterface.OnShowListener() {
+            public void onShow(DialogInterface di) {
+                dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+                        .setOnClickListener(new View.OnClickListener() {
+                            public void onClick(View v) {
+                                if (!normalizePassphrase(passF.getText().toString()).isEmpty()) {
+                                    savePassphrase.run();
+                                    return;
+                                }
+                                String v2 = tokenF.getText().toString().trim();
+                                if (v2.isEmpty()) {
+                                    clearToken();
+                                    toast(t("Password মুছে ফেলা হয়েছে। পিসিতে কমান্ড পাঠাতে আবার password দিতে হবে।", "Password deleted. Enter the password again to send commands to PCs."));
+                                    dlg.dismiss();
+                                    refreshAll();
+                                    return;
+                                }
+                                saveToken(v2);
+                                toast(t("Password সংরক্ষিত হয়েছে", "Password saved"));
+                                dlg.dismiss();
+                                if (after != null) after.run(); else refreshAll();
+                            }
+                        });
+            }
+        });
+        dlg.show();
+    }
+
+    // Change the lab password on every PC on this Wi-Fi from the
+    // phone. Each PC first proves the current password (agent
+    // lockout applies), then stores only the new derived hash.
+    // PCs that are off or unreachable keep the old password; they
+    // are named in the result and can be reset on the PC itself
+    // (administrator + that PC's sign-in password).
+    void changePasswordOnAllPcs(String rawNew, final AlertDialog parent) {
+        final String phrase = normalizePassphrase(rawNew);
+        if (token().isEmpty()) {
+            toast(t("আগে বর্তমান password দিন", "Enter the current password first"));
+            return;
+        }
+        if (phrase.length() < 6) {
+            toast(t("নতুন password কমপক্ষে ৬ অক্ষর হতে হবে",
+                    "New password must be at least 6 characters"));
+            return;
+        }
+        final List<Pc> targets = currentPcs();
+        if (targets.isEmpty()) {
+            toast(t("এই Wi-Fi-তে কোনো পিসি যুক্ত নেই",
+                    "No PCs are added on this Wi-Fi"));
+            return;
+        }
+        new TrackedBuilder(this)
+                .setTitle(t("সব পিসিতে password বদলান", "Change password on all PCs"))
+                .setMessage(t("এই Wi-Fi-র " + targets.size() + "টি পিসিতে নতুন password বসবে। সব পিসি অন আছে তো?",
+                        "The new password will be set on " + targets.size() + " PCs on this Wi-Fi. Are they all on?"))
+                .setPositiveButton(t("বদলান", "Change"), new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface di, int w) {
+                        pool.execute(new Runnable() {
+                            public void run() {
+                                String derived = null;
+                                try { derived = deriveToken(phrase); }
+                                catch (Exception ignored) { }
+                                final String newToken = derived;
+                                final List<String> done = new ArrayList<String>();
+                                final List<String> failed = new ArrayList<String>();
+                                if (newToken != null) {
+                                    for (Pc pc : targets) {
+                                        if (changePasswordOnPc(pc, newToken))
+                                            done.add(pc.name);
+                                        else
+                                            failed.add(pc.name);
+                                    }
+                                }
+                                ui.post(new Runnable() {
+                                    public void run() {
+                                        if (newToken == null) {
+                                            toast(t("Password তৈরি করা যায়নি",
+                                                    "Could not prepare the password"));
+                                            return;
+                                        }
+                                        StringBuilder msg = new StringBuilder();
+                                        msg.append(t("বদল হয়েছে: ", "Changed: "))
+                                                .append(done.size())
+                                                .append(t("টি পিসি", " PCs"));
+                                        if (!failed.isEmpty()) {
+                                            msg.append("\n").append(t("হয়নি: ", "Not changed: "));
+                                            for (int i = 0; i < failed.size(); i++) {
+                                                if (i > 0) msg.append(", ");
+                                                msg.append(failed.get(i));
+                                            }
+                                            msg.append("\n").append(t(
+                                                    "ওই পিসিগুলো অন করে আবার চেষ্টা করুন, অথবা PC setup থেকে reset করুন।",
+                                                    "Turn those PCs on and try again, or reset them from PC setup."));
+                                        }
+                                        if (!done.isEmpty()) {
+                                            saveToken(newToken);
+                                            msg.append("\n").append(t(
+                                                    "ফোনে নতুন password সংরক্ষিত হয়েছে।",
+                                                    "The new password is saved on the phone."));
+                                        }
+                                        new TrackedBuilder(MainActivity.this)
+                                                .setTitle(t("Password বদল", "Password change"))
+                                                .setMessage(msg.toString())
+                                                .setPositiveButton(t("ঠিক আছে", "OK"), null)
+                                                .show();
+                                        if (!done.isEmpty() && parent != null)
+                                            parent.dismiss();
+                                        refreshAll();
+                                    }
+                                });
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton(t("বাতিল", "Cancel"), null)
+                .show();
+    }
+
+    boolean changePasswordOnPc(Pc pc, String newToken) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("http://" + pc.ip + ":" + PORT
+                    + "/password/change");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(8000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            JSONObject body = new JSONObject();
+            body.put("token", token());
+            body.put("newToken", newToken);
+            byte[] bytes = body.toString().getBytes(Charset.forName("UTF-8"));
+            OutputStream os = conn.getOutputStream();
+            os.write(bytes);
+            os.close();
+            int code = conn.getResponseCode();
+            InputStream is = code >= 400 ? conn.getErrorStream()
+                    : conn.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            if (is != null) {
+                BufferedReader br = new BufferedReader(
+                        new InputStreamReader(is, Charset.forName("UTF-8")));
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
+            }
+            return code == 200 && new JSONObject(sb.toString())
+                    .optBoolean("ok", false);
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     void manualAddDialog() {

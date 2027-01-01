@@ -1,7 +1,7 @@
 {
-  "version": "5.44",
-  "source": "updates/5.44/LabControlAgent.cs",
-  "signature": "updates/5.44/LabControlAgent.cs.sig",
+  "version": "5.45",
+  "source": "updates/5.45/LabControlAgent.cs",
+  "signature": "updates/5.45/LabControlAgent.cs.sig",
   "installer": "LabControlSetup.exe",
   "installerSignature": "LabControlSetup.exe.sig"
 }

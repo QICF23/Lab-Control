@@ -856,13 +856,14 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "5.44";
+        internal const string AgentVersion = "5.45";
 
         private readonly Config cfg;
         private TcpListener listener;
         private Thread thread;
         private volatile bool running;
         private static readonly object UnlockGate = new object();
+        private static readonly object PasswordChangeGate = new object();
         // At most 16 connections at once; extra ones are closed
         // immediately instead of each holding a thread forever
         // (slow-loris). The phone needs only a few at a time.
@@ -1080,6 +1081,59 @@ namespace LabControl
                             Log.Write("Test signal from " + remote);
                             SendJson(stream, 200, true,
                                 "টেস্ট সিগন্যাল পৌঁছেছে: " + Environment.MachineName);
+                            return;
+                        }
+
+                        if (path == "/password/change")
+                        {
+                            // Change the lab password on this PC. The
+                            // current password was already proved by
+                            // CheckToken above (with lockout); the app
+                            // sends the new derived token, never the
+                            // phrase itself. Only its hash is stored,
+                            // and it takes effect immediately, so the
+                            // owner can change the password on every
+                            // PC from the phone in one go.
+                            string newToken = ExtractJsonString(body,
+                                "newToken");
+                            bool valid = newToken.Length >= 16 &&
+                                newToken.Length <= 128;
+                            foreach (char ch in newToken)
+                                if (!char.IsLetterOrDigit(ch) &&
+                                    ch != '-' && ch != '_')
+                                    valid = false;
+                            if (!valid)
+                            {
+                                SendJson(stream, 400, false,
+                                    "নতুন password ঠিক নয়।");
+                                return;
+                            }
+                            lock (PasswordChangeGate)
+                            {
+                                string oldHash = cfg.TokenHash;
+                                cfg.TokenHash =
+                                    Crypto.Sha256Hex(newToken);
+                                try
+                                {
+                                    cfg.Save();
+                                }
+                                catch (Exception ex)
+                                {
+                                    cfg.TokenHash = oldHash;
+                                    Log.Write("Password change failed " +
+                                        "from " + remote + ": " +
+                                        ex.Message);
+                                    SendJson(stream, 500, false,
+                                        "Password বদলানো যায়নি। " +
+                                        "আগেরটাই আছে।");
+                                    return;
+                                }
+                            }
+                            Log.Write("Lab password changed from " +
+                                remote);
+                            SendJson(stream, 200, true,
+                                "Password বদলানো হয়েছে: " +
+                                Environment.MachineName);
                             return;
                         }
 
@@ -3659,7 +3713,8 @@ namespace LabControl
         {
             return p == "/status" || p == "/test" || p == "/unlock" ||
                    p == "/lock" || p == "/sleep" || p == "/shutdown" ||
-                   p == "/restart" || p == "/cancel";
+                   p == "/restart" || p == "/cancel" ||
+                   p == "/password/change";
         }
 
         private static void SendJson(NetworkStream stream, int code, bool ok, string message)
@@ -4188,6 +4243,70 @@ namespace LabControl
             return InputIs("Winlogon");
         }
 
+        // Typing-race guard (Claude re-review, 2027-01-01): between the
+        // CredentialReady check and the click/clear/type batches there
+        // were 0.5-0.8 s of sleeps. If the input desktop changed in that
+        // gap (the user unlocked by hand, a timeout switched desktops),
+        // password characters - or Ctrl+A/Delete - would land in
+        // whatever app had focus on the Default desktop. So re-verify
+        // the Winlogon desktop immediately before every input batch,
+        // and again before every typed character. The checks are two
+        // cheap Win32 queries, far below the existing sleeps, so the
+        // unlock speed is unchanged.
+        private static bool StillOnWinlogon(string stage)
+        {
+            if (InputIs("Winlogon")) return true;
+            Log.Write("Input desktop changed before " + stage +
+                " (now " + Native.GetInputDesktopName() +
+                "), not sending input");
+            return false;
+        }
+
+        // Before the password itself is typed, the foreground process on
+        // the Winlogon desktop must be the credential prompt. A brief
+        // poll covers the transient empty foreground during the prompt
+        // animation; in the normal case LogonUI is already foreground
+        // and this returns at once. Any other foreground process means
+        // the keystrokes would not go to the credential box, so typing
+        // is refused rather than risked.
+        private static bool ForegroundIsCredentialPrompt()
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                if (!InputIs("Winlogon")) return false;
+                string fg = Native.ForegroundProcessName();
+                if (string.Equals(fg, "LogonUI",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(fg, "LockApp",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(fg, "LockAppHost",
+                        StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (fg.Length > 0)
+                {
+                    Log.Write("Foreground is " + fg +
+                        ", not the credential prompt, not typing");
+                    return false;
+                }
+                Thread.Sleep(50);
+            }
+            Log.Write("Credential prompt never became foreground, " +
+                "not typing");
+            return false;
+        }
+
+        // Exit code when input is refused mid-attempt: unlocked means
+        // the desktop changed because sign-in already happened; still
+        // locked on the first attempt asks the service for SAS, on the
+        // second it is simply a failed attempt.
+        private static int RefusedResult(int sessionId, IntPtr hDefault,
+            int attempt)
+        {
+            if (LooksUnlocked(sessionId, hDefault, true))
+                return attempt == 1 ? 2 : 0;
+            return attempt == 1 ? 4 : 3;
+        }
+
         // Wait until the credential prompt is really ready for typing.
         // Input desktop "Winlogon" alone is NOT enough: on a slow or
         // just-booted PC the desktop switches before LogonUI has finished
@@ -4297,6 +4416,8 @@ namespace LabControl
                 for (int dismiss = 0; dismiss < 3 && !CredentialReady(sessionId);
                      dismiss++)
                 {
+                    // Never click into a session that unlocked meanwhile.
+                    if (LooksUnlocked(sessionId, hDefault, false)) return 2;
                     if (hDefault != IntPtr.Zero)
                         Native.SetThreadDesktop(hDefault);
                     Native.ClickAtPercent(50, 50);
@@ -4358,20 +4479,55 @@ namespace LabControl
                     // Focus the PIN/password box (centred on screen).
                     // Click twice with a pause: if the first click landed
                     // while the prompt was still moving into place, the
-                    // second one focuses the settled box.
+                    // second one focuses the settled box. The Winlogon
+                    // desktop is re-verified immediately before every
+                    // input batch: if it changed during a sleep, the
+                    // click/clear/typing would hit a focused app instead
+                    // of the credential prompt.
+                    if (!StillOnWinlogon("focus click"))
+                        return RefusedResult(sessionId, hDefault, attempt);
                     Native.ClickAtPercent(50, 54);
                     Thread.Sleep(180);
+                    if (!StillOnWinlogon("second focus click"))
+                        return RefusedResult(sessionId, hDefault, attempt);
                     Native.ClickAtPercent(50, 54);
                     Thread.Sleep(180);
                     // Clear anything already in the box (leftover from an
                     // earlier partial attempt would corrupt the password).
-                    Native.SendSelectAllAndClear();
+                    if (!StillOnWinlogon("clear"))
+                        return RefusedResult(sessionId, hDefault, attempt);
+                    Native.SendSelectAllAndClear(delegate
+                    {
+                        return StillOnWinlogon("clear backspace");
+                    });
                     Thread.Sleep(80);
 
-                    Native.SendText(password);
+                    // The password itself needs the strongest check:
+                    // Winlogon desktop AND the credential prompt in the
+                    // foreground, verified right before typing, and the
+                    // desktop again before every character. If either
+                    // fails, nothing (or nothing more) is typed and
+                    // Enter is never sent.
+                    if (hWinlogon != IntPtr.Zero)
+                        Native.SetThreadDesktop(hWinlogon);
+                    if (!StillOnWinlogon("typing") ||
+                        !ForegroundIsCredentialPrompt())
+                        return RefusedResult(sessionId, hDefault, attempt);
+                    bool typedAll = Native.SendText(password, delegate
+                    {
+                        return StillOnWinlogon("typing");
+                    });
+                    if (!typedAll)
+                    {
+                        Log.Write("Typing stopped mid-password, " +
+                            "Enter not sent");
+                        return RefusedResult(sessionId, hDefault, attempt);
+                    }
                     // Short pause only: the whole password should sit in
                     // the box for as little time as possible.
                     Thread.Sleep(80);
+                    if (!StillOnWinlogon("Enter"))
+                        return RefusedResult(sessionId, hDefault, attempt);
                     Native.SendVirtualKey(0x0D); // Enter
                     Log.Write("Attempt " + attempt + ": typed " +
                         password.Length + " chars + Enter");
@@ -4743,10 +4899,15 @@ namespace LabControl
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint count, INPUT[] inputs, int size);
 
-        public static void SendText(string text)
+        // Types text, re-checking stillSafe before every character.
+        // Returns false the moment the guard fails, with the remaining
+        // characters unsent, so a desktop switch mid-password cannot
+        // leak the rest of it into a focused app.
+        public static bool SendText(string text, Func<bool> stillSafe)
         {
             foreach (char ch in text)
             {
+                if (stillSafe != null && !stillSafe()) return false;
                 INPUT[] inputs = new INPUT[2];
                 inputs[0].type = INPUT_KEYBOARD;
                 inputs[0].U.ki.wVk = 0;
@@ -4765,6 +4926,7 @@ namespace LabControl
                 // WaitForCredentialStable now prevents.
                 Thread.Sleep(10);
             }
+            return true;
         }
 
         public static void SendVirtualKey(ushort vk)
@@ -4778,7 +4940,7 @@ namespace LabControl
             SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
 
-        public static void SendSelectAllAndClear()
+        public static void SendSelectAllAndClear(Func<bool> stillSafe)
         {
             INPUT[] inputs = new INPUT[4];
             inputs[0].type = INPUT_KEYBOARD;
@@ -4793,7 +4955,11 @@ namespace LabControl
             inputs[3].U.ki.dwFlags = KEYEVENTF_KEYUP;
             SendInput(4, inputs, Marshal.SizeOf(typeof(INPUT)));
             Thread.Sleep(60);
-            SendVirtualKey(0x08); // Backspace
+            // The Backspace is a separate batch after a sleep: only send
+            // it if the desktop is still the credential prompt, or it
+            // would delete a selection in a focused app.
+            if (stillSafe == null || stillSafe())
+                SendVirtualKey(0x08); // Backspace
         }
 
         [DllImport("user32.dll")]
