@@ -4,7 +4,7 @@ Control your own Windows lab PCs from your phone on the same local network: powe
 
 এক ট্যাপে ল্যাবের সব Windows পিসি ফোন থেকে চালু, আনলক, লক, স্লিপ, রিস্টার্ট ও বন্ধ করুন, ফাইল আদান-প্রদানও করুন। সম্পূর্ণ ফ্রি, শুধু লোকাল নেটওয়ার্কে কাজ করে, ইন্টারনেট বা অ্যাকাউন্ট লাগে না।
 
-**Privacy policy:** https://qicf23.github.io/Lab-Control/privacy/
+**বাংলা গাইড:** [README-Bangla.md](README-Bangla.md) · **Privacy policy / গোপনীয়তা নীতি:** https://qicf23.github.io/Lab-Control/privacy/ · **PC setup / পিসি সেটআপ:** https://qicf23.github.io/Lab-Control/setup/
 
 ## How it works
 
