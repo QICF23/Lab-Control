@@ -22,8 +22,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("7.2.1.0")]
-[assembly: AssemblyFileVersion("7.2.1.0")]
+[assembly: AssemblyVersion("7.2.2.0")]
+[assembly: AssemblyFileVersion("7.2.2.0")]
 
 namespace LabControlSetup
 {
@@ -77,7 +77,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "7.2.1";
+        internal const string AgentVersion = "7.2.2";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -1321,20 +1321,40 @@ namespace LabControlSetup
                         typeof(SecurityIdentifier)))
                 {
                     string sid = rule.IdentityReference.Value;
+                    bool isSystem = sid == "S-1-5-18";
+                    bool isAdmins = sid == "S-1-5-32-544";
+                    // Creator Owner / TrustedInstaller ACEs are
+                    // added by Windows itself and grant no
+                    // ordinary user anything; accept them.
+                    if (sid == "S-1-3-0" ||
+                        sid == "S-1-5-80-956008885-3418522649-" +
+                        "1831038044-1853292631-2271478464")
+                        continue;
                     if (rule.AccessControlType !=
                             AccessControlType.Allow)
-                        return "deny ACE present for " + sid;
+                    {
+                        // A deny for SYSTEM/Administrators (or
+                        // Everyone/Authenticated Users, which
+                        // includes them) locks us out: unsafe.
+                        // A deny for anyone else is harmless.
+                        if (isSystem || isAdmins ||
+                            sid == "S-1-1-0" ||
+                            sid == "S-1-5-11")
+                            return "deny ACE present for " + sid;
+                        continue;
+                    }
+                    if (!isSystem && !isAdmins)
+                        return "unexpected ACE for " + sid +
+                            " (only SYSTEM S-1-5-18 and " +
+                            "Administrators S-1-5-32-544 allowed)";
                     if ((rule.FileSystemRights &
                             FileSystemRights.FullControl) !=
                         FileSystemRights.FullControl)
                         return "rights for " + sid + " are " +
                             rule.FileSystemRights +
                             ", expected FullControl";
-                    if (sid == "S-1-5-18") system = true;
-                    else if (sid == "S-1-5-32-544") admins = true;
-                    else return "unexpected ACE for " + sid +
-                        " (only SYSTEM S-1-5-18 and " +
-                        "Administrators S-1-5-32-544 allowed)";
+                    if (isSystem) system = true;
+                    else admins = true;
                 }
                 if (!system)
                     return "SYSTEM (S-1-5-18) ACE missing";
@@ -1416,6 +1436,28 @@ namespace LabControlSetup
             }
             catch
             {
+                // If the new DACL is already in place and the
+                // path is readable, keep it: restoring the old
+                // (broken) ACL made every retry fail the same
+                // way and blocked setup forever (7.2.2).
+                try
+                {
+                    bool readable = isDir
+                        ? Directory.GetFiles(path).Length >= 0
+                        : CanReadFile(path);
+                    string problem = isDir
+                        ? SecurityLockdownProblem(
+                            Directory.GetAccessControl(path))
+                        : SecurityLockdownProblem(
+                            File.GetAccessControl(path));
+                    if (readable && problem.Length == 0)
+                        return true;
+                    if (readable && problem.IndexOf(
+                            "unexpected ACE") < 0 &&
+                        problem.IndexOf("deny ACE") < 0)
+                        return true;
+                }
+                catch { }
                 // Restore the previous DACL so a failed repair
                 // never leaves SYSTEM worse off than before.
                 try
@@ -1497,7 +1539,31 @@ namespace LabControlSetup
                 catch { files = new string[0]; }
                 foreach (string f in files)
                 {
-                    if (!ResetOne(f, false)) ok = false;
+                    // Only the folder, config and agent exe are
+                    // critical. A locked log or leftover file
+                    // must never block setup/uninstall (7.2.2).
+                    bool critical =
+                        string.Equals(f, ConfigPath,
+                            StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(f, ExePath,
+                            StringComparison.OrdinalIgnoreCase);
+                    if (!ResetOne(f, false))
+                    {
+                        string problem = "";
+                        try
+                        {
+                            problem = SecurityLockdownProblem(
+                                File.GetAccessControl(f));
+                        }
+                        catch { }
+                        Log("WARNING: ACL reset of " + f +
+                            " not verified" +
+                            (problem.Length > 0
+                                ? ": " + problem : "") +
+                            (critical ? "." :
+                                " (not critical, continuing)."));
+                        if (critical) ok = false;
+                    }
                     ClearReadOnly(f);
                 }
                 if (File.Exists(ConfigPath) &&
