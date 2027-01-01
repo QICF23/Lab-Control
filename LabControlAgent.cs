@@ -25,6 +25,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -40,8 +41,8 @@ using System.ServiceProcess;
 using System.Text;
 using System.Threading;
 
-[assembly: AssemblyVersion("7.2.3.0")]
-[assembly: AssemblyFileVersion("7.2.3.0")]
+[assembly: AssemblyVersion("7.2.4.0")]
+[assembly: AssemblyFileVersion("7.2.4.0")]
 
 namespace LabControl
 {
@@ -340,22 +341,226 @@ namespace LabControl
         // service exe unreadable even for SYSTEM/Administrators
         // (Error 5 on service start, installer Access denied).
         // Now the DACL is built from scratch with .NET: protected
-        // (no inheritance), owner Administrators, exactly two
-        // allow ACEs (SYSTEM + Administrators, Full Control), no
-        // deny ACEs and no Users/Everyone/Authenticated Users.
-        // The previous SDDL is snapshotted first and restored if
-        // verification (rules read back + file actually readable)
-        // fails, so a repair can never lock SYSTEM out.
+        // (no inheritance), exactly two allow ACEs (SYSTEM +
+        // Administrators, Full Control), no deny ACEs and no
+        // Users/Everyone/Authenticated Users. Owner is written
+        // separately (see ResetOne, 7.2.4).
         private static readonly SecurityIdentifier SidSystem =
             new SecurityIdentifier("S-1-5-18");
         private static readonly SecurityIdentifier SidAdmins =
             new SecurityIdentifier("S-1-5-32-544");
 
+        // 7.2.4: a broken DACL can deny even an elevated
+        // administrator the right to rewrite it. The token
+        // privileges that override that (take ownership,
+        // restore, backup) exist in an administrator/SYSTEM
+        // token but are DISABLED by default; nothing enabled
+        // them before, so the owner change failed silently,
+        // the old broken ACL was restored, and verification
+        // then reported the old ACL's missing SYSTEM ACE.
+        [ThreadStatic]
+        private static string lastAclError;
+
+        internal static string LastAclError
+        {
+            get { return lastAclError ?? ""; }
+        }
+
+        private static readonly object AclPrivilegeGate =
+            new object();
+        private static bool aclPrivilegesTried;
+        private static string aclPrivilegeError = "";
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Luid
+        {
+            public uint LowPart;
+            public int HighPart;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TokenPrivileges
+        {
+            public uint PrivilegeCount;
+            public Luid Luid;
+            public uint Attributes;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool OpenProcessToken(
+            IntPtr processHandle, uint desiredAccess,
+            out IntPtr tokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true,
+            CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool LookupPrivilegeValue(
+            string systemName, string name, out Luid luid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AdjustTokenPrivileges(
+            IntPtr tokenHandle, bool disableAllPrivileges,
+            ref TokenPrivileges newState, uint bufferLength,
+            IntPtr previousState, IntPtr returnLength);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint SetNamedSecurityInfo(
+            string objectName, int objectType,
+            uint securityInformation, IntPtr ownerSid,
+            IntPtr groupSid, IntPtr dacl, IntPtr sacl);
+
+        // Enable the three privileges once per process.
+        // Returns "" on success, otherwise why not (kept for
+        // the log; the reset is still attempted, because a
+        // healthy ACL needs no privilege at all).
+        private static string EnableAclPrivileges()
+        {
+            lock (AclPrivilegeGate)
+            {
+                if (aclPrivilegesTried)
+                    return aclPrivilegeError;
+                aclPrivilegesTried = true;
+                if (Environment.OSVersion.Platform !=
+                        PlatformID.Win32NT)
+                    return aclPrivilegeError =
+                        "not Windows, privileges skipped";
+                IntPtr token = IntPtr.Zero;
+                try
+                {
+                    // TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY
+                    if (!OpenProcessToken(GetCurrentProcess(),
+                            0x0020 | 0x0008, out token))
+                        return aclPrivilegeError =
+                            "OpenProcessToken failed: " +
+                            new Win32Exception(
+                                Marshal.GetLastWin32Error())
+                                .Message;
+                    string[] names = {
+                        "SeTakeOwnershipPrivilege",
+                        "SeRestorePrivilege",
+                        "SeBackupPrivilege"
+                    };
+                    List<string> failed = new List<string>();
+                    foreach (string name in names)
+                    {
+                        Luid luid;
+                        if (!LookupPrivilegeValue(null, name,
+                                out luid))
+                        {
+                            failed.Add(name + " lookup: " +
+                                new Win32Exception(
+                                    Marshal.GetLastWin32Error())
+                                    .Message);
+                            continue;
+                        }
+                        TokenPrivileges tp =
+                            new TokenPrivileges();
+                        tp.PrivilegeCount = 1;
+                        tp.Luid = luid;
+                        tp.Attributes = 0x00000002;
+                        bool ok = AdjustTokenPrivileges(token,
+                            false, ref tp, 0, IntPtr.Zero,
+                            IntPtr.Zero);
+                        int err = Marshal.GetLastWin32Error();
+                        // ERROR_NOT_ALL_ASSIGNED (1300): the
+                        // call "succeeds" but the privilege is
+                        // not in this token at all.
+                        if (!ok || err == 1300)
+                            failed.Add(name + ": " +
+                                new Win32Exception(
+                                    err == 0 ? 1300 : err)
+                                    .Message);
+                    }
+                    aclPrivilegeError = failed.Count == 0 ? "" :
+                        "could not enable " +
+                        string.Join(", ", failed.ToArray());
+                    return aclPrivilegeError;
+                }
+                catch (Exception ex)
+                {
+                    return aclPrivilegeError =
+                        "EnableAclPrivileges: " +
+                        ex.GetType().Name + ": " + ex.Message;
+                }
+                finally
+                {
+                    if (token != IntPtr.Zero)
+                        CloseHandle(token);
+                }
+            }
+        }
+
+        // Owner-only write (OWNER_SECURITY_INFORMATION):
+        // .NET SetAccessControl applies only the DACL
+        // section, so the owner baked into Build*Security
+        // was never actually written. With the privileges
+        // above enabled this succeeds even when the current
+        // DACL denies Administrators everything.
+        private static void SetOwnerAdministrators(string path)
+        {
+            byte[] sidBytes =
+                new byte[SidAdmins.BinaryLength];
+            SidAdmins.GetBinaryForm(sidBytes, 0);
+            IntPtr sidPtr = Marshal.AllocHGlobal(
+                sidBytes.Length);
+            try
+            {
+                Marshal.Copy(sidBytes, 0, sidPtr,
+                    sidBytes.Length);
+                // SE_FILE_OBJECT = 1,
+                // OWNER_SECURITY_INFORMATION = 1.
+                uint err = SetNamedSecurityInfo(path, 1, 1,
+                    sidPtr, IntPtr.Zero, IntPtr.Zero,
+                    IntPtr.Zero);
+                if (err != 0)
+                    throw new Win32Exception((int)err,
+                        "setting owner to Administrators " +
+                        "failed for " + path);
+            }
+            finally { Marshal.FreeHGlobal(sidPtr); }
+        }
+
+        private static string OwnerProblem(string path,
+            bool isDir)
+        {
+            try
+            {
+                FileSystemSecurity sec = isDir
+                    ? (FileSystemSecurity)Directory
+                        .GetAccessControl(path,
+                            AccessControlSections.Owner)
+                    : File.GetAccessControl(path,
+                        AccessControlSections.Owner);
+                SecurityIdentifier owner = sec.GetOwner(
+                    typeof(SecurityIdentifier))
+                    as SecurityIdentifier;
+                if (owner == null)
+                    return "owner could not be read";
+                if (owner.Value != "S-1-5-32-544")
+                    return "owner is " + owner.Value +
+                        ", expected Administrators " +
+                        "S-1-5-32-544";
+                return "";
+            }
+            catch (Exception ex)
+            {
+                return "could not read owner: " + ex.Message;
+            }
+        }
+
         internal static DirectorySecurity BuildDirSecurity()
         {
             DirectorySecurity sec = new DirectorySecurity();
             sec.SetAccessRuleProtection(true, false);
-            sec.SetOwner(SidAdmins);
             sec.AddAccessRule(new FileSystemAccessRule(SidSystem,
                 FileSystemRights.FullControl,
                 InheritanceFlags.ContainerInherit |
@@ -373,7 +578,6 @@ namespace LabControl
         {
             FileSecurity sec = new FileSecurity();
             sec.SetAccessRuleProtection(true, false);
-            sec.SetOwner(SidAdmins);
             sec.AddAccessRule(new FileSystemAccessRule(SidSystem,
                 FileSystemRights.FullControl,
                 AccessControlType.Allow));
@@ -473,98 +677,84 @@ namespace LabControl
             catch { return false; }
         }
 
-        // Reset one file or folder. Returns true only when the
-        // new DACL is verified and (for files) the file is
-        // actually readable by this process. On failure the
-        // previous SDDL is restored best-effort.
+        // Reset one file or folder (7.2.4): enable the ACL
+        // privileges, write the owner (Administrators) on
+        // its own, then write the exact DACL (SYSTEM +
+        // Administrators Full Control, protected), then
+        // verify owner + DACL read back and (for files)
+        // actual readability. Any failure leaves the real
+        // exception in LastAclError for the log and returns
+        // false: an incomplete ACL is never reported as
+        // success, and the previous broken ACL is never
+        // restored over a partial repair.
         internal static bool ResetOne(string path, bool isDir)
         {
-            string oldSddl = null;
+            lastAclError = "";
+            string privilegeError = EnableAclPrivileges();
             try
             {
                 if (isDir)
                 {
-                    if (!Directory.Exists(path)) return false;
-                    try { oldSddl = Directory
-                        .GetAccessControl(path)
-                        .GetSecurityDescriptorSddlForm(
-                            AccessControlSections.Access |
-                            AccessControlSections.Owner); }
-                    catch { }
-                    RunIcacls("\"" + path + "\" /setowner " +
-                        "\"*S-1-5-32-544\" /C /Q");
+                    if (!Directory.Exists(path))
+                    {
+                        lastAclError =
+                            "folder does not exist: " + path;
+                        return false;
+                    }
+                    SetOwnerAdministrators(path);
                     Directory.SetAccessControl(path,
                         BuildDirSecurity());
-                    if (!SecurityIsLockedDown(
-                            Directory.GetAccessControl(path)))
-                        throw new IOException("verify failed");
+                    string problem = OwnerProblem(path, true);
+                    if (problem.Length == 0)
+                        problem = SecurityLockdownProblem(
+                            Directory.GetAccessControl(path));
+                    if (problem.Length > 0)
+                        throw new IOException(
+                            "ACL verify failed for " + path +
+                            ": " + problem);
+                    // Actually enumerable by this process.
+                    Directory.GetFiles(path);
                     return true;
                 }
-                if (!File.Exists(path)) return false;
-                try { oldSddl = File.GetAccessControl(path)
-                    .GetSecurityDescriptorSddlForm(
-                        AccessControlSections.Access |
-                        AccessControlSections.Owner); }
-                catch { }
-                RunIcacls("\"" + path + "\" /setowner " +
-                    "\"*S-1-5-32-544\" /C /Q");
+                if (!File.Exists(path))
+                {
+                    lastAclError =
+                        "file does not exist: " + path;
+                    return false;
+                }
+                SetOwnerAdministrators(path);
+                File.SetAccessControl(path,
+                    BuildFileSecurity());
                 ClearReadOnly(path);
-                File.SetAccessControl(path, BuildFileSecurity());
-                ClearReadOnly(path);
-                if (!SecurityIsLockedDown(
-                        File.GetAccessControl(path)) ||
-                    !CanReadFile(path))
-                    throw new IOException("verify failed");
+                string fileProblem = OwnerProblem(path, false);
+                if (fileProblem.Length == 0)
+                    fileProblem = SecurityLockdownProblem(
+                        File.GetAccessControl(path));
+                if (fileProblem.Length > 0)
+                    throw new IOException(
+                        "ACL verify failed for " + path +
+                        ": " + fileProblem);
+                if ((File.GetAttributes(path) &
+                        FileAttributes.ReadOnly) != 0)
+                    throw new IOException(
+                        "read-only attribute could not be " +
+                        "cleared on " + path);
+                if (!CanReadFile(path))
+                    throw new IOException(
+                        "file still not readable after ACL " +
+                        "reset: " + path);
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
-                // If the new DACL is already in place and the
-                // path is readable, keep it: restoring the old
-                // (broken) ACL made every retry fail the same
-                // way and blocked setup forever (7.2.2).
-                try
-                {
-                    bool readable = isDir
-                        ? Directory.GetFiles(path).Length >= 0
-                        : CanReadFile(path);
-                    string problem = isDir
-                        ? SecurityLockdownProblem(
-                            Directory.GetAccessControl(path))
-                        : SecurityLockdownProblem(
-                            File.GetAccessControl(path));
-                    if (readable && problem.Length == 0)
-                        return true;
-                    if (readable && problem.IndexOf(
-                            "unexpected ACE") < 0 &&
-                        problem.IndexOf("deny ACE") < 0)
-                        return true;
-                }
-                catch { }
-                // Restore the previous DACL so a failed repair
-                // never leaves SYSTEM worse off than before.
-                try
-                {
-                    if (oldSddl != null)
-                    {
-                        if (isDir)
-                        {
-                            DirectorySecurity sec =
-                                new DirectorySecurity();
-                            sec.SetSecurityDescriptorSddlForm(
-                                oldSddl);
-                            Directory.SetAccessControl(path, sec);
-                        }
-                        else
-                        {
-                            FileSecurity sec = new FileSecurity();
-                            sec.SetSecurityDescriptorSddlForm(
-                                oldSddl);
-                            File.SetAccessControl(path, sec);
-                        }
-                    }
-                }
-                catch { }
+                lastAclError = ex.GetType().Name + ": " +
+                    ex.Message;
+                if (ex.InnerException != null)
+                    lastAclError += " (" +
+                        ex.InnerException.GetType().Name +
+                        ": " + ex.InnerException.Message + ")";
+                if (privilegeError.Length > 0)
+                    lastAclError += " [" + privilegeError + "]";
                 return false;
             }
         }
@@ -607,6 +797,9 @@ namespace LabControl
                 // and verified. The service exe and config must
                 // end up readable or the repair is a failure.
                 bool ok = ResetOne(dir, true);
+                if (!ok)
+                    Log.Write("WARNING: ACL reset of folder " +
+                        dir + " failed: " + LastAclError);
                 string[] files;
                 try { files = Directory.GetFiles(dir); }
                 catch { files = new string[0]; }
@@ -618,8 +811,14 @@ namespace LabControl
                             StringComparison.OrdinalIgnoreCase) ||
                         fn.Equals("LabControlAgent.exe",
                             StringComparison.OrdinalIgnoreCase);
-                    if (!ResetOne(f, false) && critical)
-                        ok = false;
+                    if (!ResetOne(f, false))
+                    {
+                        Log.Write("WARNING: ACL reset of " + f +
+                            " failed: " + LastAclError +
+                            (critical ? "." :
+                                " (not critical, continuing)."));
+                        if (critical) ok = false;
+                    }
                     ClearReadOnly(f);
                 }
                 foreach (string name in KnownFiles)
@@ -634,7 +833,13 @@ namespace LabControl
                     ok = false;
                 return ok;
             }
-            catch { return false; }
+            catch (Exception ex)
+            {
+                Log.Write("WARNING: ACL repair of " + dir +
+                    " failed: " + ex.GetType().Name + ": " +
+                    ex.Message);
+                return false;
+            }
         }
 
         private static bool RunIcacls(string args)
@@ -908,7 +1113,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "7.2.3";
+        internal const string AgentVersion = "7.2.4";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -2676,11 +2881,17 @@ namespace LabControl
         // exit path.
         private static string AclCmdLine()
         {
-            // Grant SYSTEM+Administrators FIRST, remove ordinary
-            // users, and only then drop inheritance, in separate
-            // commands: the DACL must never pass through an
-            // empty/locked-out state (5.43, Error 5 on a real PC).
-            return "icacls \"%DIR%\" " +
+            // Take ownership for Administrators FIRST (7.2.4:
+            // a broken DACL can otherwise refuse every later
+            // icacls write), then grant SYSTEM+Administrators,
+            // remove ordinary users, and only then drop
+            // inheritance, in separate commands: the DACL must
+            // never pass through an empty/locked-out state
+            // (5.43, Error 5 on a real PC).
+            return "icacls \"%DIR%\" /setowner " +
+                "\"*S-1-5-32-544\" /T /C /Q " +
+                ">>\"%LOG%\" 2>&1 & " +
+                "icacls \"%DIR%\" " +
                 "/grant \"*S-1-5-18:(OI)(CI)F\" " +
                 "\"*S-1-5-32-544:(OI)(CI)F\" /T /C /Q " +
                 ">>\"%LOG%\" 2>&1 & " +
