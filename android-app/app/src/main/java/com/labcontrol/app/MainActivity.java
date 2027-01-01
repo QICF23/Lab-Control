@@ -196,7 +196,7 @@ public class MainActivity extends Activity {
 
     void trackDialog(final Dialog d) {
         if (d == null || openDialogs.contains(d)) return;
-        trackDialog(d);
+        openDialogs.add(d);
         d.setOnDismissListener(new DialogInterface.OnDismissListener() {
             public void onDismiss(DialogInterface di) { openDialogs.remove(d); }
         });
@@ -1144,6 +1144,7 @@ public class MainActivity extends Activity {
     // Light mode needs dark status/navigation icons; edge-to-edge
     // (targetSdk 35+) ignores setStatusBarColor, so set appearance.
     void applySystemBarAppearance() {
+      try {
         if (Build.VERSION.SDK_INT < 35) {
             getWindow().setStatusBarColor(SURFACE);
             getWindow().setNavigationBarColor(BG);
@@ -1166,6 +1167,7 @@ public class MainActivity extends Activity {
             }
             getWindow().getDecorView().setSystemUiVisibility(flags);
         }
+      } catch (Exception ignored) { /* never block startup for bar styling */ }
     }
 
     void applyBarInsets(final View root, final int baseL, final int baseT,
