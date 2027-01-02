@@ -132,7 +132,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "7.4.1";
+    static final String BUNDLED_AGENT_VERSION = "7.4.2";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -183,6 +183,7 @@ public class MainActivity extends Activity {
     static class Result {
         boolean reachable, ok, authFail;
         String message = "", pcName = "", mac = "", agentVersion = "";
+        String updateStage = "", updateMessage = "";
         boolean agentVersionPresent = false;
         Boolean locked = null;
     }
@@ -1900,6 +1901,50 @@ public class MainActivity extends Activity {
                 .setTitle(t("সেটআপ নির্দেশিকা", "Setup guide"))
                 .setView(box)
                 .create();
+        // The setup page link, with copy and share: the PC setup file is
+        // one download from this page.
+        TextView setupLink = text(SETUP_PAGE, 13, ACCENT_TEXT, false);
+        setupLink.setPadding(0, dp(6), 0, dp(6));
+        setupLink.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                            android.net.Uri.parse(SETUP_PAGE)));
+                } catch (Exception e) {
+                    toast(t("ব্রাউজার খুলতে পারেনি", "Could not open the browser"));
+                }
+            }
+        });
+        box.addView(setupLink, lpTop(-1, -2, 0, 6));
+        LinearLayout linkRow = new LinearLayout(this);
+        linkRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button copyLink = neutralButton(t("লিংক কপি", "Copy link"), 0);
+        Button shareLink = neutralButton(t("শেয়ার", "Share"), 0);
+        for (Button b : new Button[]{copyLink, shareLink}) {
+            b.setTextSize(12);
+            b.setSingleLine(true);
+            b.setPadding(dp(4), 0, dp(4), 0);
+        }
+        copyLink.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                copyToClipboard(t("সেটআপ লিংক", "Setup link"), SETUP_PAGE);
+            }
+        });
+        shareLink.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                Intent share = new Intent(Intent.ACTION_SEND);
+                share.setType("text/plain");
+                share.putExtra(Intent.EXTRA_TEXT,
+                        t("Lab Control পিসি সেটআপ: ", "Lab Control PC setup: ") + SETUP_PAGE);
+                startActivity(Intent.createChooser(share,
+                        t("শেয়ার করুন", "Share")));
+            }
+        });
+        linkRow.addView(copyLink, lp(0, ROW, 1));
+        LinearLayout.LayoutParams shareLp = lp(0, ROW, 1);
+        shareLp.leftMargin = dp(8);
+        linkRow.addView(shareLink, shareLp);
+        box.addView(linkRow, lpTop(-1, -2, 0, 6));
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         // Three same-style buttons in one row; widths follow label length
@@ -3178,6 +3223,8 @@ public class MainActivity extends Activity {
             r.pcName = o.optString("pc", "");
             r.agentVersionPresent = o.has("agent");
             r.agentVersion = o.optString("agent", "");
+            r.updateStage = o.optString("update", "");
+            r.updateMessage = o.optString("updateMessage", "");
             String mac = normalizeMac(o.optString("mac", ""));
             r.mac = mac == null ? "" : mac;
             r.locked = o.has("locked") ? (Boolean) o.optBoolean("locked", false) : null;
@@ -4561,6 +4608,33 @@ public class MainActivity extends Activity {
         }
     }
 
+    // What the PC is doing right now, from its own update-state report.
+    String updateStageText(String stage) {
+        if ("received".equals(stage)) return t("আপডেট গ্রহণ করা হয়েছে", "update received");
+        if ("compiling".equals(stage)) return t("নতুন এজেন্ট বানানো হচ্ছে", "building the new agent");
+        if ("selftest".equals(stage)) return t("নতুন এজেন্ট যাচাই হচ্ছে", "self-testing the new agent");
+        if ("handover".equals(stage) || "swapping".equals(stage))
+            return t("পিসির এজেন্ট বদলানো হচ্ছে", "replacing the PC agent");
+        if ("starting".equals(stage)) return t("নতুন এজেন্ট চালু হচ্ছে", "starting the new agent");
+        if ("verifying".equals(stage)) return t("নতুন সংস্করণের সাড়ার অপেক্ষা", "waiting for the new version");
+        if ("done".equals(stage)) return t("আপডেট সম্পন্ন", "update complete");
+        if ("rollingback".equals(stage)) return t("আগের এজেন্টে ফেরানো হচ্ছে", "rolling back to the previous agent");
+        if ("rolledback".equals(stage)) return t("আগের এজেন্ট ফিরে এসেছে", "previous agent restored");
+        if ("failed".equals(stage)) return t("আপডেট ব্যর্থ", "update failed");
+        return t("আপডেট হচ্ছে", "updating");
+    }
+
+    // The final failure message. The PC keeps its previous, working agent:
+    // the swap script restores it before it reports rolledback or failed.
+    String updateFailedText(String stage, String reason) {
+        String why = reason == null || reason.isEmpty() ? "" : " (" + reason + ")";
+        if ("rolledback".equals(stage))
+            return t("আপডেট বসেনি। পিসিতে আগের এজেন্টই চালু আছে" + why + "।",
+                    "The update did not install. The previous agent is running again" + why + ".");
+        return t("আপডেট বসানো যায়নি। পিসিতে আগের এজেন্ট আছে" + why + "।",
+                "The update could not be installed. The PC still has the previous agent" + why + ".");
+    }
+
     String updateOneInner(Pc pc, byte[] source, String signature,
             String targetVersion, ProgressCb cb,
             final TextView status, AtomicLong waitSince) {
@@ -4661,13 +4735,31 @@ public class MainActivity extends Activity {
         // The PC verifies, swaps, waits for the new agent to listen,
         // and rolls back with retries if needed; that can take a
         // while, so wait generously before judging.
-        long until = System.currentTimeMillis() + 150000;
+        // Compiling on the PC can take a minute on an old machine; the
+        // loop ends early as soon as the PC reports done or rolledback.
+        long until = System.currentTimeMillis() + 240000;
         String answeredVersion = "";
         boolean sawDown = false;
         long oldSince = 0;
         while (System.currentTimeMillis() < until) {
             try { Thread.sleep(3000); } catch (Exception ignored) {}
             Result r = httpPost(pc.ip, "/status", 3000);
+            if (r.reachable && !r.updateStage.isEmpty()) {
+                final String stageNow = r.updateStage;
+                final String reasonNow = r.updateMessage;
+                final String pcNow = pc.name;
+                final long secsNow = (System.currentTimeMillis()
+                        - waitSince.get()) / 1000;
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (uiAlive()) status.setText(pcNow + " — "
+                                + updateStageText(stageNow) + " (" + secsNow
+                                + t(" সেকেন্ড)", " s)"));
+                    }
+                });
+                if ("rolledback".equals(stageNow) || "failed".equals(stageNow))
+                    return updateFailedText(stageNow, reasonNow);
+            }
             if (!r.reachable) {
                 // The agent went away: the swap/restart is in
                 // flight, which is expected.

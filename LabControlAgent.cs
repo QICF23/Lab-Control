@@ -41,8 +41,8 @@ using System.ServiceProcess;
 using System.Text;
 using System.Threading;
 
-[assembly: AssemblyVersion("7.4.1.0")]
-[assembly: AssemblyFileVersion("7.4.1.0")]
+[assembly: AssemblyVersion("7.4.2.0")]
+[assembly: AssemblyFileVersion("7.4.2.0")]
 
 namespace LabControl
 {
@@ -1246,7 +1246,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "7.4.1";
+        internal const string AgentVersion = "7.4.2";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -2805,6 +2805,7 @@ namespace LabControl
                         "আপডেটের স্বাক্ষর মেলেনি, তাই বসানো হয়নি।");
                     return;
                 }
+                WriteUpdateState("received", "Update accepted, checking it");
                 Log.Write("Agent update " + AgentVersion + " -> " +
                     sourceVersion + " received from " + remote +
                     ", signature OK. Compiling...");
@@ -2813,6 +2814,7 @@ namespace LabControl
                 if (!PrepareUpdate(source, out detail, out conflict))
                 {
                     Log.Write("Agent update failed: " + detail);
+                    WriteUpdateState("failed", "Update not applied, old agent kept: " + detail);
                     SendJson(stream, conflict ? 409 : 500, false,
                         conflict
                             ? "আপডেট ইতিমধ্যে চলছে। কিছুক্ষণ অপেক্ষা করুন।"
@@ -2959,6 +2961,7 @@ namespace LabControl
                     return false;
                 }
                 try { DeleteRobust(newExe); } catch { }
+                WriteUpdateState("compiling", "Compiling the new agent");
                 string output;
                 int code = RunProcess(csc,
                     "/nologo /target:exe /out:\"" + newExe + "\"" +
@@ -2970,6 +2973,7 @@ namespace LabControl
                     detail = "compile failed: " + output;
                     return false;
                 }
+                WriteUpdateState("selftest", "Self-testing the new agent");
                 code = RunProcess(newExe, "--selftest", 60000, out output);
                 if (code != 0 ||
                     output.IndexOf("SELFTEST OK") < 0)
@@ -2995,6 +2999,7 @@ namespace LabControl
                         "to the swap script." + Environment.NewLine);
                 }
                 catch { }
+                WriteUpdateState("handover", "Handed over to the swap script");
                 string scriptPath = Path.Combine(dir, "apply-update.cmd");
                 WriteTextRobust(scriptPath,
                     UpdateScript(dir, cfg.Port,
@@ -3181,6 +3186,7 @@ namespace LabControl
                 "attrib -R \"%DIR%\\update.lock\" >nul 2>&1",
                 "echo %DATE% %TIME% swap started>>\"%DIR%\\update.lock\"",
                 "call :log \"Applying agent update to %EXPECTED%...\"",
+                "call :stage swapping \"Applying update\"",
                 "sc failure LabControl reset= 86400 actions= restart/5000/restart/10000/restart/30000 >>\"%LOG%\" 2>&1",
                 "sc failureflag LabControl 1 >>\"%LOG%\" 2>&1",
                 "rem Give the HTTP response time to reach the phone.",
@@ -3211,9 +3217,11 @@ namespace LabControl
                 "if errorlevel 1 goto rollback",
                 AclCmdLine(),
                 "call :log \"New agent in place, starting service...\"",
+                "call :stage starting \"Starting the new agent\"",
                 "sc start LabControl >>\"%LOG%\" 2>&1",
                 "call :waitlistening 40",
                 "if not defined LISTENING goto rollbacklog",
+                "call :stage verifying \"Waiting for the new version\"",
                 "call :waitversion 20",
                 "if defined VEROK goto done",
                 "call :log \"New agent is listening but did not prove version %EXPECTED%, rolling back.\"",
@@ -3221,6 +3229,7 @@ namespace LabControl
                 ":rollbacklog",
                 "call :log \"New agent did not come up, rolling back.\"",
                 ":rollback",
+                "call :stage rollingback \"Rolling back to the previous agent\"",
                 "attrib -R \"%DIR%\\update.lock\" >nul 2>&1",
                 "echo %DATE% %TIME% rollback>>\"%DIR%\\update.lock\"",
                 "sc stop LabControl >>\"%LOG%\" 2>&1",
@@ -3245,6 +3254,7 @@ namespace LabControl
                 "  if defined LISTENING goto recovered",
                 ")",
                 "call :log \"ERROR: agent is not listening after update and rollback.\"",
+                "call :stage failed \"Agent did not start after rollback\"",
                 "sc query LabControl >>\"%LOG%\" 2>&1",
                 "del /F /Q \"%DIR%\\update.lock\" >nul 2>&1",
                 "exit /b 1",
@@ -3259,23 +3269,27 @@ namespace LabControl
                 "del /F /Q \"%DIR%\\update.lock\" >nul 2>&1",
                 "exit /b 0",
                 ":rolledback",
+                "call :stage rolledback \"Previous agent restored\"",
                 "call :log \"Rolled back to the previous agent, listening.\"",
                 "if defined COPYOK del /F /Q \"%DIR%\\update-pending.txt\" >nul 2>&1",
                 "if not defined COPYOK call :log \"Rollback copy had failed; pending marker kept for the watchdog.\"",
                 "del /F /Q \"%DIR%\\update.lock\" >nul 2>&1",
                 "exit /b 0",
                 ":abortnonew",
+                "call :stage failed \"Update aborted, old agent kept\"",
                 "call :log \"ERROR: new agent file missing, update aborted, current agent untouched.\"",
                 "sc start LabControl >>\"%LOG%\" 2>&1",
                 "del /F /Q \"%DIR%\\update.lock\" >nul 2>&1",
                 "exit /b 1",
                 ":abortbackup",
+                "call :stage failed \"Update aborted, old agent kept\"",
                 "call :log \"ERROR: could not back up the current agent, update aborted, current agent untouched.\"",
                 "sc start LabControl >>\"%LOG%\" 2>&1",
                 "del /F /Q \"%DIR%\\update.lock\" >nul 2>&1",
                 "exit /b 1",
                 ":done",
                 "call :log \"Agent update applied; new agent listening and version %EXPECTED% confirmed.\"",
+                "call :stage done \"Update applied\"",
                 "del /F /Q \"%DIR%\\LabControlAgent.update.cs\" >nul 2>&1",
                 "del /F /Q \"%DIR%\\update.lock\" >nul 2>&1",
                 "exit /b 0",
@@ -3310,6 +3324,10 @@ namespace LabControl
                 "    if not defined VEROK ping -n 2 127.0.0.1 >nul",
                 "  )",
                 ")",
+                "exit /b 0",
+                ":stage",
+                "echo stage=%~1>\"%DIR%\\update-state.txt\"",
+                "echo message=%~2>>\"%DIR%\\update-state.txt\"",
                 "exit /b 0",
                 ":log",
                 "echo [%DATE% %TIME%] %~1 >> \"%LOG%\"",
@@ -4269,11 +4287,59 @@ namespace LabControl
             SendJson(stream, code, ok, message, null);
         }
 
+        // Update progress. PrepareUpdate and the swap script (:stage) write
+        // update-state.txt; /status reports it. The phone reads it, so a
+        // failed update says where it stopped, instead of only "no answer".
+        private static string UpdateStatePath()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                "update-state.txt");
+        }
+
+        internal static void WriteUpdateState(string stage, string message)
+        {
+            try
+            {
+                string msg = (message ?? "").Replace("\r", " ").Replace("\n", " ");
+                if (msg.Length > 300) msg = msg.Substring(0, 300);
+                string path = UpdateStatePath();
+                AclGuard.ClearReadOnly(path);
+                File.WriteAllText(path,
+                    "stage=" + stage + Environment.NewLine +
+                    "message=" + msg + Environment.NewLine +
+                    "at=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                    Environment.NewLine,
+                    new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        internal static void ReadUpdateState(out string stage, out string message)
+        {
+            stage = "";
+            message = "";
+            try
+            {
+                string path = UpdateStatePath();
+                if (!File.Exists(path)) return;
+                foreach (string raw in File.ReadAllLines(path))
+                {
+                    if (raw.StartsWith("stage=")) stage = raw.Substring(6).Trim();
+                    else if (raw.StartsWith("message=")) message = raw.Substring(8);
+                }
+            }
+            catch { }
+        }
+
         private static void SendJson(NetworkStream stream, int code, bool ok,
             string message, string savedPath)
         {
+            string stage, stageMsg;
+            ReadUpdateState(out stage, out stageMsg);
             string json = "{\"ok\":" + (ok ? "true" : "false") +
                           ",\"agent\":\"" + AgentVersion + "\"" +
+                          ",\"update\":\"" + JsonEscape(stage) + "\"" +
+                          ",\"updateMessage\":\"" + JsonEscape(stageMsg) + "\"" +
                           ",\"locked\":" + (IsWorkstationLocked() ? "true" : "false") +
                           ",\"pc\":\"" + JsonEscape(Environment.MachineName) +
                           "\",\"mac\":\"" + JsonEscape(PrimaryMac()) +

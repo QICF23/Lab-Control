@@ -24,8 +24,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("7.4.1.0")]
-[assembly: AssemblyFileVersion("7.4.1.0")]
+[assembly: AssemblyVersion("7.4.2.0")]
+[assembly: AssemblyFileVersion("7.4.2.0")]
 
 namespace LabControlSetup
 {
@@ -317,7 +317,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "7.4.1";
+        internal const string AgentVersion = "7.4.2";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -382,6 +382,9 @@ namespace LabControlSetup
         private TextBox logBox;
 
         private string latestOnlineVersion = "";
+        private string latestInstallerVersion = "";
+        private bool bangla;
+        private LinkLabel langLink;
         private string ipValue = "";
         private string macValue = "";
         private ToolTip toolTip;
@@ -514,7 +517,7 @@ namespace LabControlSetup
             headerUpdateButton.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
             headerUpdateButton.Size = new Size(74, 26);
             headerUpdateButton.Visible = false;
-            headerUpdateButton.Click += delegate { RunAsync(DoInstall); };
+            headerUpdateButton.Click += delegate { RunAsync(DoHeaderUpdate); };
             header.Controls.Add(headerUpdateButton);
 
             // ---------- PC Info Card (single clean row) ----------
@@ -623,9 +626,8 @@ namespace LabControlSetup
             {
                 if (!VerifySignInSecret()) return;
                 DialogResult r = MessageBox.Show(
-                    "Remove the Lab Control agent from this PC?\n" +
-                    "Saved settings are kept, so installing again later is easy.\n\n" +
-                    "এই PC থেকে Lab Control agent সরাবেন? সংরক্ষিত সেটিং রাখা হবে।",
+                    L("Remove the Lab Control agent from this PC?\nSaved settings are kept, so installing again later is easy.",
+                        "এই PC থেকে Lab Control agent সরাবেন?\nসংরক্ষিত সেটিং থাকবে, তাই পরে আবার ইনস্টল সহজ।"),
                     "Lab Control PC Setup",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (r == DialogResult.Yes) RunAsync(DoUninstall);
@@ -643,6 +645,22 @@ namespace LabControlSetup
             detailsLink.LinkBehavior = LinkBehavior.HoverUnderline;
             detailsLink.BackColor = Color.Transparent;
             detailsLink.Click += delegate { ShowLog(!detailsExpanded); };
+
+            langLink = new LinkLabel();
+            langLink.AutoSize = true;
+            langLink.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            langLink.LinkColor = TextSecondary;
+            langLink.ActiveLinkColor = BrandBlue;
+            langLink.VisitedLinkColor = TextSecondary;
+            langLink.LinkBehavior = LinkBehavior.HoverUnderline;
+            langLink.BackColor = Color.Transparent;
+            langLink.Click += delegate
+            {
+                bangla = !bangla;
+                SaveLanguage();
+                ApplyLanguage();
+            };
+            Controls.Add(langLink);
             Controls.Add(detailsLink);
 
             progress = new ProgressBar();
@@ -664,12 +682,99 @@ namespace LabControlSetup
 
             Load += delegate { LayoutAll(); };
 
+            LoadLanguage();
+            ApplyLanguage();
             RefreshStatus();
             LayoutAll();
             CheckOnlineUpdate();
         }
 
         // Dynamic DPI-safe layout engine so nothing clips or overlaps at 100%, 125%, 150%
+        // ---------- language: English (default) and বাংলা ----------
+        // Every visible text goes through L(). The footer link switches the
+        // whole window at once and the choice is remembered for next time.
+        private string L(string en, string bn)
+        {
+            return bangla ? bn : en;
+        }
+
+        private void LoadLanguage()
+        {
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k =
+                    Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\LabControl"))
+                    bangla = k != null && "bn".Equals(k.GetValue("Language") as string);
+            }
+            catch { bangla = false; }
+        }
+
+        private void SaveLanguage()
+        {
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k =
+                    Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\LabControl"))
+                {
+                    if (k != null) k.SetValue("Language", bangla ? "bn" : "en");
+                }
+            }
+            catch { }
+        }
+
+        private void ApplyLanguage()
+        {
+            subLabel.Text = L("PC Setup", "পিসি সেটআপ");
+            versionPill.Text = L("Agent ", "এজেন্ট ") + AgentVersion;
+            headerUpdateButton.Text = L("Update", "আপডেট");
+            secTitleLabel.Text = L("Security & Sign-in", "নিরাপত্তা ও সাইন-ইন");
+            masterLabel.Text = L("Master password", "মাস্টার পাসওয়ার্ড");
+            masterHelperLabel.Text = L("Same on every PC and the phone app (min. 10 characters)",
+                "সব পিসি ও ফোন অ্যাপে একই (কমপক্ষে ১০ অক্ষর)");
+            pinLabel.Text = L("This PC's sign-in PIN / password",
+                "এই পিসির সাইন-ইন PIN / পাসওয়ার্ড");
+            confirmLabel.Text = L("Confirm PIN / password", "PIN / পাসওয়ার্ড আবার লিখুন");
+            saveButton.Text = L("Save changes", "পরিবর্তন সংরক্ষণ");
+            uninstallButton.Text = L("Uninstall", "আনইনস্টল");
+            toolTip.SetToolTip(copyPcButton, L("Copy PC name", "পিসির নাম কপি"));
+            toolTip.SetToolTip(copyIpButton, L("Copy IP address", "IP ঠিকানা কপি"));
+            toolTip.SetToolTip(copyMacButton, L("Copy MAC address", "MAC ঠিকানা কপি"));
+            if (pcNameLabel != null)
+                pcNameLabel.Text = L("PC: ", "পিসি: ") + Environment.MachineName;
+            langLink.Text = "English  |  বাংলা";
+            detailsLink.Text = detailsExpanded
+                ? L("\u25BE  Hide details & logs", "\u25BE  বিবরণ ও লগ লুকান")
+                : L("\u25B8  Show details & logs", "\u25B8  বিবরণ ও লগ দেখুন");
+            RefreshBadge();
+            RefreshStatus();
+            LayoutAll();
+        }
+
+        // Badge in the header: a newer installer first, then a newer agent.
+        private void RefreshBadge()
+        {
+            if (updateBadge == null || headerUpdateButton == null) return;
+            if (latestInstallerVersion.Length > 0)
+            {
+                updateBadge.Text = L("Installer ", "ইনস্টলার ") + latestInstallerVersion;
+            }
+            else if (latestOnlineVersion.Length > 0)
+            {
+                updateBadge.Text = L("Update ", "আপডেট ") + latestOnlineVersion;
+            }
+            else
+            {
+                updateBadge.Visible = false;
+                headerUpdateButton.Visible = false;
+                LayoutAll();
+                return;
+            }
+            updateBadge.Visible = true;
+            headerUpdateButton.Visible = true;
+            headerUpdateButton.Enabled = !busy;
+            LayoutAll();
+        }
+
         private void LayoutAll()
         {
             if (header == null || infoCard == null || securityCard == null) return;
@@ -765,6 +870,8 @@ namespace LabControlSetup
             // Collapsible Footer (stacked cleanly, zero overlap)
             int fy = buttonRow.Bottom + (int)Math.Round(16 * scale);
             detailsLink.Location = new Point(pad, fy);
+            langLink.Location = new Point(formW - pad - langLink.Width,
+                fy + (detailsLink.Height - langLink.Height) / 2);
 
             int progH = (int)Math.Round(10 * scale);
             progress.SetBounds(pad, detailsLink.Bottom + (int)Math.Round(10 * scale), cardW, progH);
@@ -1335,6 +1442,9 @@ namespace LabControlSetup
         // version than the installed agent shows the red badge
         // in the header plus an Update button.
         // No internet or no newer version: nothing appears.
+        // On open, quietly check GitHub latest.json: a newer signed installer
+        // or a newer signed agent shows the badge and the Update button.
+        // No internet or nothing newer: nothing appears.
         private void CheckOnlineUpdate()
         {
             Thread t = new Thread(new ThreadStart(delegate()
@@ -1342,26 +1452,22 @@ namespace LabControlSetup
                 try
                 {
                     string json = Encoding.UTF8.GetString(
-                        DownloadBytes(UpdateBaseUrl +
-                            "updates/latest.json", 65536));
+                        DownloadBytes(UpdateBaseUrl + "updates/latest.json", 65536));
+                    string installerVer = JsonString(json, "installerVersion");
                     string latest = JsonString(json, "version");
                     string source = JsonString(json, "source");
-                    if (latest.Length == 0 ||
-                        source != "updates/" + latest +
-                            "/LabControlAgent.cs")
-                        return;
-                    if (CompareVersions(latest,
-                            InstalledAgentVersion()) <= 0)
-                        return;
-                    latestOnlineVersion = latest;
-                    BeginInvoke(new Action(delegate
-                    {
-                        updateBadge.Text = "Update " + latest;
-                        updateBadge.Visible = true;
-                        headerUpdateButton.Visible = true;
-                        headerUpdateButton.Enabled = !busy;
-                        LayoutAll();
-                    }));
+                    string installerNew = installerVer.Length > 0 &&
+                        CompareVersions(installerVer, AgentVersion) > 0
+                        ? installerVer : "";
+                    string agentNew = "";
+                    if (latest.Length > 0 &&
+                        source == "updates/" + latest + "/LabControlAgent.cs" &&
+                        CompareVersions(latest, InstalledAgentVersion()) > 0)
+                        agentNew = latest;
+                    if (installerNew.Length == 0 && agentNew.Length == 0) return;
+                    latestInstallerVersion = installerNew;
+                    latestOnlineVersion = agentNew;
+                    BeginInvoke(new Action(delegate { RefreshBadge(); }));
                 }
                 catch { }
             }));
@@ -1378,26 +1484,26 @@ namespace LabControlSetup
             bool running = installed && state == "RUNNING";
             if (running)
             {
-                statusLabel.Text = "Running";
+                statusLabel.Text = L("Running", "চালু আছে");
                 statusDotLabel.ForeColor = Color.FromArgb(74, 222, 128);
                 statusPill.FillColor = Color.FromArgb(20, 63, 52);
-                toolTip.SetToolTip(statusPill, "Installed - This PC is ready.");
+                toolTip.SetToolTip(statusPill, L("Installed - This PC is ready.", "ইনস্টল করা আছে। এই PC প্রস্তুত।"));
             }
             else if (installed)
             {
-                statusLabel.Text = "Stopped";
+                statusLabel.Text = L("Stopped", "বন্ধ");
                 statusDotLabel.ForeColor = Color.FromArgb(251, 191, 36);
                 statusPill.FillColor = Color.FromArgb(78, 52, 18);
-                toolTip.SetToolTip(statusPill, "Installed - Press Setup again to repair.");
+                toolTip.SetToolTip(statusPill, L("Installed - Press Setup again to repair.", "ইনস্টল করা আছে। মেরামতের জন্য আবার সেটআপ চাপুন।"));
             }
             else
             {
-                statusLabel.Text = "Not installed";
+                statusLabel.Text = L("Not installed", "ইনস্টল নেই");
                 statusDotLabel.ForeColor = Color.FromArgb(147, 197, 253);
                 statusPill.FillColor = Color.FromArgb(30, 54, 88);
-                toolTip.SetToolTip(statusPill, "Press Install to set up this PC.");
+                toolTip.SetToolTip(statusPill, L("Press Install to set up this PC.", "এই PC সেটআপ করতে ইনস্টল চাপুন।"));
             }
-            installButton.Text = installed ? "Setup again" : "Install";
+            installButton.Text = installed ? L("Setup again", "আবার সেটআপ") : L("Install", "ইনস্টল");
             saveButton.Enabled = config && !busy;
             uninstallButton.Enabled = installed && !busy;
             SetButtonsEnabled(!busy);
@@ -1405,7 +1511,7 @@ namespace LabControlSetup
             NetworkInfo(out ipValue, out macValue);
             if (ipLabel != null)
             {
-                ipLabel.Text = "IP: " + (ipValue.Length > 0 ? ipValue : "not connected");
+                ipLabel.Text = "IP: " + (ipValue.Length > 0 ? ipValue : L("not connected", "সংযোগ নেই"));
                 macLabel.Text = "MAC: " + (macValue.Length > 0 ? macValue : "-");
             }
             if (config)
@@ -1413,15 +1519,15 @@ namespace LabControlSetup
                 passphraseBox.Text = "";
                 passwordBox.Text = "";
                 confirmBox.Text = "";
-                SetCue(passphraseBox, "Leave empty to keep current");
-                SetCue(passwordBox, "Leave empty to keep current");
-                SetCue(confirmBox, "Leave empty to keep current");
+                SetCue(passphraseBox, L("Leave empty to keep current", "খালি রাখলে আগেরটাই থাকবে"));
+                SetCue(passwordBox, L("Leave empty to keep current", "খালি রাখলে আগেরটাই থাকবে"));
+                SetCue(confirmBox, L("Leave empty to keep current", "খালি রাখলে আগেরটাই থাকবে"));
             }
             else
             {
-                SetCue(passphraseBox, "Choose a Master password");
-                SetCue(passwordBox, "This PC's sign-in PIN / password");
-                SetCue(confirmBox, "Type it again");
+                SetCue(passphraseBox, L("Choose a Master password", "একটি Master password দিন"));
+                SetCue(passwordBox, L("This PC's sign-in PIN / password", "এই পিসির সাইন-ইন PIN / পাসওয়ার্ড"));
+                SetCue(confirmBox, L("Type it again", "আবার লিখুন"));
             }
             LayoutAll();
         }
@@ -1517,8 +1623,8 @@ namespace LabControlSetup
                 catch (Exception ex)
                 {
                     Log("ERROR: " + ex.Message);
-                    ShowMessage("Something went wrong:\n" + ex.Message +
-                        "\n\nThe previous agent, if any, was left as it was.",
+                    ShowMessage(L("Something went wrong:\n", "কিছু একটা ভুল হয়েছে:\n") + ex.Message +
+                        L("\n\nThe previous agent, if any, was left as it was.", "\n\nআগের এজেন্ট (থাকলে) আগের মতোই আছে."),
                         MessageBoxIcon.Error);
                 }
                 BeginInvoke(new Action(delegate
@@ -1611,10 +1717,8 @@ namespace LabControlSetup
                 if (File.Exists(ConfigPath))
                 {
                     MessageBox.Show(
-                        "The existing config in " + Dir + " could not be read. " +
-                        "Nothing was changed. Run this installer as administrator " +
-                        "and try again.\n\n" +
-                        "আগের সেটিং পড়া যায়নি। কিছু বদলানো হয়নি। অ্যাডমিন হিসেবে আবার চালান।",
+                        L("The existing config in " + Dir + " could not be read. Nothing was changed. Run this installer as administrator and try again.",
+                            "আগের সেটিং (" + Dir + ") পড়া যায়নি। কিছু বদলানো হয়নি। অ্যাডমিন হিসেবে আবার চালান।"),
                         "Lab Control PC Setup",
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return false;
@@ -1628,10 +1732,8 @@ namespace LabControlSetup
             catch
             {
                 MessageBox.Show(
-                    "The stored sign-in PIN/password could not be read. " +
-                    "Nothing was changed. Run this installer as administrator " +
-                    "and try again.\n\n" +
-                    "সংরক্ষিত PIN/পাসওয়ার্ড পড়া যায়নি। কিছু বদলানো হয়নি।",
+                    L("The stored sign-in PIN/password could not be read. Nothing was changed. Run this installer as administrator and try again.",
+                        "সংরক্ষিত PIN/পাসওয়ার্ড পড়া যায়নি। কিছু বদলানো হয়নি। অ্যাডমিন হিসেবে আবার চালান।"),
                     "Lab Control PC Setup",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
@@ -1649,8 +1751,8 @@ namespace LabControlSetup
                 dlg.Font = new Font("Segoe UI", 9.5f);
 
                 Label label = new Label();
-                label.Text = "Type this PC's sign-in PIN or password (the one the lock screen asks for).\n" +
-                    "এই PC-র সাইন-ইন PIN বা পাসওয়ার্ড দিন (লক স্ক্রিনে যেটা চায়)।";
+                label.Text = L("Type this PC's sign-in PIN or password (the one the lock screen asks for).",
+                    "এই PC-র সাইন-ইন PIN বা পাসওয়ার্ড দিন (লক স্ক্রিনে যেটা চায়)।");
                 label.ForeColor = TextSecondary;
                 label.BackColor = Color.Transparent;
                 label.Location = new Point(20, 16);
@@ -1688,7 +1790,7 @@ namespace LabControlSetup
                 dlg.Controls.Add(eye);
 
                 RoundedButton cancel = CreateStyledButton(
-                    "Cancel", Color.White, Color.FromArgb(241, 245, 249),
+                    L("Cancel", "বাতিল"), Color.White, Color.FromArgb(241, 245, 249),
                     Color.FromArgb(226, 232, 240), TextPrimary, InputBorder,
                     Color.FromArgb(148, 163, 184), false);
                 cancel.DialogResult = DialogResult.Cancel;
@@ -1698,7 +1800,7 @@ namespace LabControlSetup
                 dlg.Controls.Add(cancel);
 
                 RoundedButton ok = CreateStyledButton(
-                    "Continue", BrandBlue, Color.FromArgb(58, 92, 142),
+                    L("Continue", "চালিয়ে যান"), BrandBlue, Color.FromArgb(58, 92, 142),
                     Color.FromArgb(44, 72, 114), Color.White, BrandBlue,
                     Color.FromArgb(58, 92, 142), false);
                 ok.DialogResult = DialogResult.OK;
@@ -1716,8 +1818,8 @@ namespace LabControlSetup
                 if (typed.Length == 0 || !SameSecret(typed, stored))
                 {
                     MessageBox.Show(
-                        "The sign-in PIN/password is not correct. Nothing was changed.\n\n" +
-                        "সাইন-ইন PIN/পাসওয়ার্ড ভুল। কিছু বদলানো হয়নি।",
+                        L("The sign-in PIN/password is not correct. Nothing was changed.",
+                            "সাইন-ইন PIN / পাসওয়ার্ড ভুল। কিছু বদলানো হয়নি।"),
                         "Lab Control PC Setup",
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return false;
@@ -2466,11 +2568,8 @@ namespace LabControlSetup
             {
                 if (passphrase.Length < 10)
                 {
-                    ShowMessage("The Master password must be at " +
-                        "least 10 characters. Use a phrase, for " +
-                        "example: amar lab pc 2027.\n\n" +
-                        "Master password কমপক্ষে ১০ অক্ষর হতে হবে। " +
-                        "যেমন: amar lab pc 2027",
+                    ShowMessage(L("The Master password must be at least 10 characters. Use a phrase, for example: amar lab pc 2027.",
+                        "Master password কমপক্ষে ১০ অক্ষর হতে হবে। যেমন: amar lab pc 2027"),
                         MessageBoxIcon.Warning);
                     return false;
                 }
@@ -2480,22 +2579,22 @@ namespace LabControlSetup
             }
             else if (!hasConfig || requireNew)
             {
-                ShowMessage("Please type your Master password " +
-                    "(the same on every PC and in the phone app).",
+                ShowMessage(L("Please type your Master password (the same on every PC and in the phone app).",
+                    "অনুগ্রহ করে Master password লিখুন (সব পিসি ও ফোন অ্যাপে একই)।"),
                     MessageBoxIcon.Warning);
                 return false;
             }
             if (password.Length == 0 && (!hasConfig || requireNew))
             {
-                ShowMessage("Please enter this PC's sign-in PIN or " +
-                    "password - whatever the lock screen asks for.",
+                ShowMessage(L("Please enter this PC's sign-in PIN or password - whatever the lock screen asks for.",
+                    "এই PC-র সাইন-ইন PIN বা পাসওয়ার্ড দিন - লক স্ক্রিনে যেটা চায়।"),
                     MessageBoxIcon.Warning);
                 return false;
             }
             if (password.Length > 0 && password != confirm)
             {
-                ShowMessage("The PIN/password does not match the " +
-                    "second box. Please type it again.",
+                ShowMessage(L("The PIN/password does not match the second box. Please type it again.",
+                    "PIN / পাসওয়ার্ড মিলছে না। আবার লিখুন।"),
                     MessageBoxIcon.Warning);
                 return false;
             }
@@ -3296,6 +3395,76 @@ namespace LabControlSetup
             }
         }
 
+        // The header Update button: a newer installer replaces this program
+        // first; otherwise the newest signed agent is installed.
+        private void DoHeaderUpdate()
+        {
+            if (latestInstallerVersion.Length > 0) DoSelfUpdate();
+            else DoInstall();
+        }
+
+        // The installer replaces itself with the newer signed installer from
+        // GitHub. The running exe is renamed (Windows allows that), the new one
+        // takes its name and starts. Any failure puts the old exe back.
+        private void DoSelfUpdate()
+        {
+            string self = Application.ExecutablePath;
+            string next = self + ".new";
+            string old = self + ".old";
+            Log("Downloading the newer installer...");
+            string json = Encoding.UTF8.GetString(
+                DownloadBytes(UpdateBaseUrl + "updates/latest.json", 65536));
+            string ver = JsonString(json, "installerVersion");
+            string file = JsonString(json, "installer");
+            string sigFile = JsonString(json, "installerSignature");
+            if (ver.Length == 0 || file.Length == 0 || sigFile.Length == 0 ||
+                CompareVersions(ver, AgentVersion) <= 0)
+            {
+                Log("This installer is already the latest version.");
+                return;
+            }
+            byte[] data = DownloadBytes(UpdateBaseUrl + file, 8 * 1024 * 1024);
+            string sig = Encoding.UTF8.GetString(
+                DownloadBytes(UpdateBaseUrl + sigFile, 8192));
+            if (!VerifySignature(data, sig))
+                throw new Exception("the new installer's signature did not verify; nothing was changed");
+            if (data.Length < 2 || data[0] != (byte)'M' || data[1] != (byte)'Z')
+                throw new Exception("the download is not a Windows program; nothing was changed");
+            // The published file must really be the version it claims.
+            if (IndexOfBytes(data, Encoding.Unicode.GetBytes(ver)) < 0)
+                throw new Exception("the published file is not version " + ver +
+                    "; nothing was changed");
+            File.WriteAllBytes(next, data);
+            DeleteDirFile(old);
+            File.Move(self, old);
+            try { File.Move(next, self); }
+            catch
+            {
+                try { File.Move(old, self); } catch { }
+                throw;
+            }
+            Log("Installer updated to " + ver + ". Starting it...");
+            BeginInvoke(new Action(delegate
+            {
+                try { Process.Start(self); } catch { }
+                Application.Exit();
+            }));
+        }
+
+        private static int IndexOfBytes(byte[] hay, byte[] needle)
+        {
+            for (int i = 0; i + needle.Length <= hay.Length; i++)
+            {
+                bool same = true;
+                for (int j = 0; j < needle.Length; j++)
+                {
+                    if (hay[i + j] != needle[j]) { same = false; break; }
+                }
+                if (same) return i;
+            }
+            return -1;
+        }
+
         private void DoInstall()
         {
             string token, password;
@@ -3573,13 +3742,9 @@ namespace LabControlSetup
 
             string ips = LocalIPv4Addresses();
             Log("This PC's IP address(es): " + ips);
-            ShowMessage("Done. This PC is ready.\n\n" +
-                "You never need to run this installer again: every " +
-                "later update arrives from the phone app; a red badge " +
-                "on the menu shows when one is available.\n\n" +
-                "On the phone (same Wi-Fi) open the Lab Control app, " +
-                "enter the same Master password, then tap Discover to add this PC." +
-                (ips.Length > 0 ? "\n\nThis PC: " + ips : ""),
+            ShowMessage(L("Done. This PC is ready.\n\nYou never need to run this installer again: every later update arrives from the phone app; a red badge on the menu shows when one is available.\n\nOn the phone (same Wi-Fi) open the Lab Control app, enter the same Master password, then tap Discover to add this PC.",
+                "সম্পন্ন। এই PC প্রস্তুত।\n\nএই installer আর চালাতে হবে না: পরের সব আপডেট ফোন অ্যাপ থেকেই যাবে। আপডেট থাকলে মেনুতে লাল চিহ্ন দেখাবে।\n\nফোনে (একই Wi-Fi) Lab Control অ্যাপ খুলে একই Master password দিন, তারপর Discover চাপুন।")
+                + (ips.Length > 0 ? L("\n\nThis PC: ", "\n\nএই PC: ") + ips : ""),
                 MessageBoxIcon.Information);
         }
 
@@ -3718,8 +3883,9 @@ namespace LabControlSetup
             if (!ReadInputs(false, out token, out password)) return;
             if (token.Length == 0 && password.Length == 0)
             {
-                ShowMessage("Nothing to save. Type a new Master password or a new " +
-                    "PIN/password first.", MessageBoxIcon.Information);
+                ShowMessage(L("Nothing to save. Type a new Master password or a new PIN/password first.",
+                    "সংরক্ষণ করার কিছু নেই। আগে নতুন Master password বা নতুন PIN / পাসওয়ার্ড দিন।"),
+                    MessageBoxIcon.Information);
                 return;
             }
             // Same watchdog guard as install, but the pending
@@ -3766,11 +3932,11 @@ namespace LabControlSetup
                 ? "Service restarted with the new settings."
                 : "WARNING: service did not restart. Press Setup again.");
             ShowMessage(running
-                ? "Saved. Remember to use the same Master password in the phone app."
-                : "Saved, but the service did not restart. " +
-                  "Press Setup again.",
-                running ? MessageBoxIcon.Information
-                        : MessageBoxIcon.Warning);
+                ? L("Saved. Remember to use the same Master password in the phone app.",
+                    "সংরক্ষিত। ফোন অ্যাপে একই Master password ব্যবহার করুন।")
+                : L("Saved, but the service did not restart. Press Setup again.",
+                    "সংরক্ষিত, কিন্তু সার্ভিস চালু হয়নি। আবার সেটআপ চাপুন।"),
+                running ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         }
 
         private void DoUninstall()
@@ -3828,9 +3994,8 @@ namespace LabControlSetup
             SetProgress(100);
             Log("Service, firewall rule and SAS setting removed. " +
                 "Settings in " + Dir + " were kept.");
-            ShowMessage("Lab Control has been removed from this PC.\n" +
-                "Your Master password and PIN/password settings were kept, so " +
-                "installing again later is easy.",
+            ShowMessage(L("Lab Control has been removed from this PC.\nYour Master password and PIN/password settings were kept, so installing again later is easy.",
+                "Lab Control এই PC থেকে সরানো হয়েছে।\nMaster password ও PIN / পাসওয়ার্ড সেটিং রাখা হয়েছে, তাই পরে আবার ইনস্টল সহজ।"),
                 MessageBoxIcon.Information);
         }
     }
