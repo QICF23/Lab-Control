@@ -23,8 +23,13 @@ PATCH resets to 0.
 
 - Every release build gets a new version, including test builds.
 - The Android `versionCode` only ever increases, whatever the version name.
-- App version, agent version, installer version, `updates/<version>/`
-  and `updates/latest.json` always match.
+- One release, one number. Before a release is published, these must all
+  show the same version: the app `versionName`, the agent `AgentVersion`,
+  the installer `AgentVersion`, the `updates/<version>/` folder and
+  `updates/latest.json`. A release that changes only the app still gets a
+  new number, and the agent and installer are re-signed under it, so no part
+  is ever left on an older number than the app.
+- The Android `versionCode` goes up by one for every release (7.4.1 = 76).
 - Old `updates/<version>/` folders stay in the repository so older apps
   can still fetch their matching signed agent.
 
@@ -51,5 +56,8 @@ whole history by the rules above gives seven major steps:
 | 6.1.1 | Security hardening and update/ACL bug fixes |
 | 7.0.0 | Master password replaces token input, reset from the phone |
 | 7.0.1 | Android audit bug fixes (status bar, schedule, dialogs, PIN lockout) |
+| 7.1.0 – 7.3.1 | Not recorded in this file. Add the changes from each release here. |
+| 7.4.1 | Installer UI polish, PC PIN verification on Setup/Save/Uninstall, privacy link in app, setup file merged into guide, clearer update errors. |
+| 7.4.0 | Signed PC requests with a one-time nonce: the Master password is no longer sent to 7.4.0+ PCs, old phones still work. Master password minimum 10 characters. Exact-alarm permission removed (inexact schedule). Uninstall asks before deleting saved passwords; Ctrl+Alt+Del setting restored on uninstall. Install stops instead of closing another program on port 8765. |
 
-So the current correct version is **7.0.1**.
+So the current correct version is **7.4.1**.

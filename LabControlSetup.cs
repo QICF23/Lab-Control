@@ -24,8 +24,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("7.4.0.0")]
-[assembly: AssemblyFileVersion("7.4.0.0")]
+[assembly: AssemblyVersion("7.4.1.0")]
+[assembly: AssemblyFileVersion("7.4.1.0")]
 
 namespace LabControlSetup
 {
@@ -159,12 +159,19 @@ namespace LabControlSetup
             base.OnEnabledChanged(e);
         }
 
+        // Nearest parent with a solid colour (transparent panels are skipped).
+        private static Color OpaqueParentColor(Control c)
+        {
+            Control p = c.Parent;
+            while (p != null && p.BackColor.A < 255) p = p.Parent;
+            return p != null ? p.BackColor : SystemColors.Control;
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            g.Clear(UseCustomParentFill ? CustomParentFill
-                : (Parent != null ? Parent.BackColor : SystemColors.Control));
+            g.Clear(UseCustomParentFill ? CustomParentFill : OpaqueParentColor(this));
 
             Color fill = !Enabled ? DisabledBackColor
                 : isPressed ? PressedBackColor
@@ -217,9 +224,100 @@ namespace LabControlSetup
 
     }
 
+    // Rounded shapes are painted with anti-aliasing. GDI Region clipping is
+    // not smooth (jagged edges) and cut the tops of the pills, so no control
+    // in this installer uses a Region any more. A transparent BackColor lets
+    // the parent paint behind the corners, so the corners are never squared.
+    internal static class RoundedShape
+    {
+        internal static void Paint(Graphics g, Rectangle bounds, int radius,
+            Color fill, Color border, float borderWidth)
+        {
+            if (bounds.Width < 2 || bounds.Height < 2) return;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            RectangleF r = new RectangleF(
+                bounds.X + borderWidth / 2f, bounds.Y + borderWidth / 2f,
+                bounds.Width - borderWidth, bounds.Height - borderWidth);
+            float rad = Math.Min(radius, Math.Min(r.Width, r.Height) / 2f);
+            if (rad < 1f) rad = 1f;
+            using (System.Drawing.Drawing2D.GraphicsPath path = Outline(r, rad))
+            {
+                if (fill.A > 0)
+                    using (SolidBrush brush = new SolidBrush(fill))
+                        g.FillPath(brush, path);
+                if (border.A > 0)
+                    using (Pen pen = new Pen(border, borderWidth))
+                        g.DrawPath(pen, path);
+            }
+        }
+
+        internal static System.Drawing.Drawing2D.GraphicsPath Outline(RectangleF r, float rad)
+        {
+            float d = rad * 2f;
+            System.Drawing.Drawing2D.GraphicsPath p = new System.Drawing.Drawing2D.GraphicsPath();
+            p.AddArc(r.X, r.Y, d, d, 180f, 90f);
+            p.AddArc(r.Right - d, r.Y, d, d, 270f, 90f);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0f, 90f);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90f, 90f);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    // Anti-aliased rounded panel. Used for cards, the status pill and input
+    // frames. Children with a transparent BackColor sit on top of it.
+    internal class RoundedPanel : Panel
+    {
+        public int CornerRadius = 10;
+        public Color FillColor = Color.White;
+        public Color BorderColor = Color.Transparent;
+        public float BorderWidth = 1f;
+        public bool DrawBorder;
+
+        public RoundedPanel()
+        {
+            SetStyle(
+                ControlStyles.UserPaint |
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw |
+                ControlStyles.SupportsTransparentBackColor,
+                true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            RoundedShape.Paint(e.Graphics, ClientRectangle, CornerRadius,
+                FillColor, DrawBorder ? BorderColor : Color.Transparent,
+                BorderWidth);
+            base.OnPaint(e);
+        }
+    }
+
+    // Anti-aliased rounded label (version pill, update badge). The text is
+    // drawn by the normal Label painting on top of the rounded fill.
+    internal class RoundedLabel : Label
+    {
+        public int CornerRadius = 10;
+        public Color FillColor = Color.Transparent;
+
+        public RoundedLabel()
+        {
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            RoundedShape.Paint(e.Graphics, ClientRectangle, CornerRadius,
+                FillColor, Color.Transparent, 1f);
+            base.OnPaint(e);
+        }
+    }
+
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "7.4.0";
+        internal const string AgentVersion = "7.4.1";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -244,11 +342,11 @@ namespace LabControlSetup
         private PictureBox logoBox;
         private Label titleLabel;
         private Label subLabel;
-        private Label versionPill;
-        private Panel statusPill;
+        private RoundedLabel versionPill;
+        private RoundedPanel statusPill;
         private Label statusDotLabel;
         private Label statusLabel;
-        private Label updateBadge;
+        private RoundedLabel updateBadge;
         private RoundedButton headerUpdateButton;
 
         private Panel infoCard;
@@ -277,6 +375,7 @@ namespace LabControlSetup
         private RoundedButton installButton;
         private RoundedButton saveButton;
         private RoundedButton uninstallButton;
+        private bool installedNow;
 
         private LinkLabel detailsLink;
         private ProgressBar progress;
@@ -336,7 +435,6 @@ namespace LabControlSetup
             logoBox.SizeMode = PictureBoxSizeMode.Zoom;
             logoBox.Size = new Size(48, 48);
             logoBox.BackColor = Color.Transparent;
-            logoBox.Resize += delegate { RoundControl(logoBox, Math.Max(8, logoBox.Width / 5)); };
             header.Controls.Add(logoBox);
 
             titleLabel = new Label();
@@ -355,31 +453,24 @@ namespace LabControlSetup
             subLabel.AutoSize = true;
             header.Controls.Add(subLabel);
 
-            versionPill = new Label();
+            versionPill = new RoundedLabel();
             versionPill.Text = "Agent " + AgentVersion;
             versionPill.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
             versionPill.ForeColor = Color.White;
-            versionPill.BackColor = Color.FromArgb(95, 130, 178);
+            versionPill.FillColor = Color.FromArgb(95, 130, 178);
+            versionPill.CornerRadius = 10;
             versionPill.AutoSize = true;
             versionPill.Padding = new Padding(8, 3, 8, 3);
-            versionPill.Resize += delegate { RoundControl(versionPill, 10); };
             header.Controls.Add(versionPill);
 
             // Agent Running / Stopped status pill right inside the header
-            statusPill = new Panel();
-            statusPill.BackColor = Color.FromArgb(32, 54, 86);
+            statusPill = new RoundedPanel();
+            statusPill.FillColor = Color.FromArgb(32, 54, 86);
+            statusPill.BorderColor = Color.FromArgb(115, 146, 189);
+            statusPill.DrawBorder = true;
+            statusPill.CornerRadius = 14;
             statusPill.Height = 28;
             statusPill.Width = 156;
-            statusPill.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                Rectangle r = new Rectangle(0, 0, statusPill.Width - 1, statusPill.Height - 1);
-                using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRect(r, 14))
-                using (Pen pen = new Pen(Color.FromArgb(115, 146, 189), 1f))
-                {
-                    e.Graphics.DrawPath(pen, path);
-                }
-            };
             statusPill.Resize += delegate { RoundControl(statusPill, 14); };
             header.Controls.Add(statusPill);
 
@@ -399,14 +490,14 @@ namespace LabControlSetup
             statusLabel.AutoSize = true;
             statusPill.Controls.Add(statusLabel);
 
-            updateBadge = new Label();
+            updateBadge = new RoundedLabel();
             updateBadge.Font = new Font("Segoe UI", 8f, FontStyle.Bold);
             updateBadge.ForeColor = Color.White;
-            updateBadge.BackColor = Color.FromArgb(220, 38, 38);
+            updateBadge.FillColor = Color.FromArgb(220, 38, 38);
+            updateBadge.CornerRadius = 9;
             updateBadge.AutoSize = true;
             updateBadge.Padding = new Padding(7, 2, 7, 2);
             updateBadge.Visible = false;
-            updateBadge.Resize += delegate { RoundControl(updateBadge, 9); };
             header.Controls.Add(updateBadge);
 
             headerUpdateButton = new RoundedButton();
@@ -471,7 +562,7 @@ namespace LabControlSetup
             passphraseWrap = CreatePasswordField(securityCard, out passphraseBox);
 
             masterHelperLabel = new Label();
-            masterHelperLabel.Text = "Same on every PC and the phone app (min. 6 characters)";
+            masterHelperLabel.Text = "Same on every PC and the phone app (min. 10 characters)";
             masterHelperLabel.Font = new Font("Segoe UI", 8.5f);
             masterHelperLabel.ForeColor = TextMuted;
             masterHelperLabel.BackColor = Color.Transparent;
@@ -489,16 +580,22 @@ namespace LabControlSetup
             buttonRow.BackColor = Color.Transparent;
             Controls.Add(buttonRow);
 
+            // The three action buttons share one size and one style.
             installButton = CreateStyledButton(
                 "Install",
-                BrandBlue,
-                Color.FromArgb(58, 92, 142),
-                Color.FromArgb(44, 72, 114),
                 Color.White,
-                BrandBlue,
-                Color.FromArgb(58, 92, 142),
-                true);
-            installButton.Click += delegate { RunAsync(DoInstall); };
+                Color.FromArgb(241, 245, 249),
+                Color.FromArgb(226, 232, 240),
+                TextPrimary,
+                InputBorder,
+                Color.FromArgb(148, 163, 184),
+                false);
+            installButton.Click += delegate
+            {
+                // Setup again on an installed PC needs the sign-in PIN/password.
+                if (installedNow && !VerifySignInSecret()) return;
+                RunAsync(DoInstall);
+            };
             buttonRow.Controls.Add(installButton);
 
             saveButton = CreateStyledButton(
@@ -506,28 +603,29 @@ namespace LabControlSetup
                 Color.White,
                 Color.FromArgb(241, 245, 249),
                 Color.FromArgb(226, 232, 240),
-                Color.FromArgb(51, 65, 85),
+                TextPrimary,
                 InputBorder,
                 Color.FromArgb(148, 163, 184),
                 false);
-            saveButton.Click += delegate { if (VerifyCurrentMasterPassword()) RunAsync(DoSaveChanges); };
+            saveButton.Click += delegate { if (VerifySignInSecret()) RunAsync(DoSaveChanges); };
             buttonRow.Controls.Add(saveButton);
 
             uninstallButton = CreateStyledButton(
                 "Uninstall",
-                DangerBg,
-                Color.FromArgb(254, 226, 226),
-                Color.FromArgb(254, 202, 202),
-                DangerText,
-                DangerBorder,
-                Color.FromArgb(248, 113, 113),
+                Color.White,
+                Color.FromArgb(241, 245, 249),
+                Color.FromArgb(226, 232, 240),
+                TextPrimary,
+                InputBorder,
+                Color.FromArgb(148, 163, 184),
                 false);
             uninstallButton.Click += delegate
             {
+                if (!VerifySignInSecret()) return;
                 DialogResult r = MessageBox.Show(
                     "Remove the Lab Control agent from this PC?\n" +
-                    "Your Master password and PIN/password settings will be kept, " +
-                    "so installing again later is easy.",
+                    "Saved settings are kept, so installing again later is easy.\n\n" +
+                    "এই PC থেকে Lab Control agent সরাবেন? সংরক্ষিত সেটিং রাখা হবে।",
                     "Lab Control PC Setup",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (r == DialogResult.Yes) RunAsync(DoUninstall);
@@ -599,7 +697,7 @@ namespace LabControlSetup
             titleLabel.Location = new Point(textX, (int)Math.Round(18 * scale));
             subLabel.Location = new Point(textX + 1, titleLabel.Bottom - (int)Math.Round(2 * scale));
             versionPill.Location = new Point(subLabel.Right + (int)Math.Round(10 * scale),
-                subLabel.Top + (subLabel.Height - versionPill.Height) / 2);
+                Math.Max(0, subLabel.Top + (subLabel.Height - versionPill.Height) / 2));
             RoundControl(versionPill, (int)Math.Round(10 * scale));
 
             LayoutHeaderRight(formW, pad, scale);
@@ -649,20 +747,20 @@ namespace LabControlSetup
             securityCard.Invalidate();
 
             // Action Buttons Row
-            int btnH = (int)Math.Round(38 * scale);
+            int btnH = (int)Math.Round(40 * scale);
             int btnGap = (int)Math.Round(12 * scale);
-            int installW = (int)Math.Round(142 * scale);
-            int saveW = (int)Math.Round(138 * scale);
-            int uninstallW = (int)Math.Round(112 * scale);
+            int btnW = (cardW - btnGap * 2) / 3;
+            int btnRadius = (int)Math.Round(10 * scale);
 
             buttonRow.SetBounds(pad, securityCard.Bottom + gap + (int)Math.Round(2 * scale), cardW, btnH);
-            installButton.SetBounds(0, 0, installW, btnH);
-            saveButton.SetBounds(installButton.Right + btnGap, 0, saveW, btnH);
-            uninstallButton.SetBounds(saveButton.Right + btnGap, 0, uninstallW, btnH);
-
-            installButton.CornerRadius = (int)Math.Round(8 * scale); installButton.Invalidate();
-            saveButton.CornerRadius = (int)Math.Round(8 * scale); saveButton.Invalidate();
-            uninstallButton.CornerRadius = (int)Math.Round(8 * scale); uninstallButton.Invalidate();
+            installButton.SetBounds(0, 0, btnW, btnH);
+            saveButton.SetBounds(btnW + btnGap, 0, btnW, btnH);
+            uninstallButton.SetBounds(2 * (btnW + btnGap), 0, cardW - 2 * (btnW + btnGap), btnH);
+            foreach (RoundedButton rb in new RoundedButton[] { installButton, saveButton, uninstallButton })
+            {
+                rb.CornerRadius = btnRadius;
+                rb.Invalidate();
+            }
 
             // Collapsible Footer (stacked cleanly, zero overlap)
             int fy = buttonRow.Bottom + (int)Math.Round(16 * scale);
@@ -754,19 +852,13 @@ namespace LabControlSetup
 
         private Panel Card()
         {
-            Panel p = new Panel();
-            p.BackColor = CardBg;
-            p.Paint += delegate(object sender, PaintEventArgs e)
+            return new RoundedPanel
             {
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                Rectangle r = new Rectangle(0, 0, p.Width - 1, p.Height - 1);
-                using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRect(r, 10))
-                using (Pen pen = new Pen(CardBorder, 1f))
-                {
-                    e.Graphics.DrawPath(pen, path);
-                }
+                FillColor = CardBg,
+                BorderColor = CardBorder,
+                DrawBorder = true,
+                CornerRadius = 10,
             };
-            return p;
         }
 
         private static System.Drawing.Drawing2D.GraphicsPath RoundedRect(Rectangle r, int radius)
@@ -785,16 +877,19 @@ namespace LabControlSetup
             return path;
         }
 
+        // Rounded look comes from RoundedPanel / RoundedLabel. Nothing here
+        // sets a Region (not anti-aliased, and it clipped the pills).
         private static void RoundControl(Control c, int radius)
         {
-            if (c.Width <= 2 || c.Height <= 2) return;
-            c.Region = new Region(RoundedRect(new Rectangle(0, 0, c.Width, c.Height), radius));
+            RoundedPanel rp = c as RoundedPanel;
+            if (rp != null) { rp.CornerRadius = radius; rp.Invalidate(); return; }
+            RoundedLabel rl = c as RoundedLabel;
+            if (rl != null) { rl.CornerRadius = radius; rl.Invalidate(); }
         }
 
         private static void RoundButton(Button b, int radius)
         {
-            if (b.Width <= 2 || b.Height <= 2) return;
-            b.Region = new Region(RoundedRect(new Rectangle(0, 0, b.Width, b.Height), radius));
+            // RoundedButton paints its own anti-aliased shape.
         }
 
         private Label InfoLabel(Panel parent, string text, bool bold)
@@ -1050,8 +1145,11 @@ namespace LabControlSetup
 
         private Panel CreatePasswordField(Panel parent, out TextBox box)
         {
-            Panel wrap = new Panel();
-            wrap.BackColor = Color.White;
+            RoundedPanel wrap = new RoundedPanel();
+            wrap.FillColor = Color.White;
+            wrap.BorderColor = InputBorder;
+            wrap.DrawBorder = true;
+            wrap.CornerRadius = 7;
             TextBox inner = new TextBox();
             inner.UseSystemPasswordChar = true;
             inner.BorderStyle = BorderStyle.None;
@@ -1060,19 +1158,8 @@ namespace LabControlSetup
             inner.ForeColor = TextPrimary;
 
             wrap.Tag = inner;
-            wrap.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                bool focused = inner.Focused;
-                Rectangle r = new Rectangle(0, 0, wrap.Width - 1, wrap.Height - 1);
-                using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRect(r, 7))
-                using (Pen pen = new Pen(focused ? BrandBlue : InputBorder, focused ? 1.5f : 1f))
-                {
-                    e.Graphics.DrawPath(pen, path);
-                }
-            };
-            inner.Enter += delegate { wrap.Invalidate(); };
-            inner.Leave += delegate { wrap.Invalidate(); };
+            inner.Enter += delegate { SetFieldFocus(wrap, true); };
+            inner.Leave += delegate { SetFieldFocus(wrap, false); };
             wrap.Click += delegate { inner.Focus(); };
             wrap.Controls.Add(inner);
 
@@ -1166,6 +1253,13 @@ namespace LabControlSetup
                     Clipboard.SetText(text);
             }
             catch { }
+        }
+
+        private static void SetFieldFocus(RoundedPanel wrap, bool focused)
+        {
+            wrap.BorderColor = focused ? BrandBlue : InputBorder;
+            wrap.BorderWidth = focused ? 1.5f : 1f;
+            wrap.Invalidate();
         }
 
         private static Image EyeIcon(bool open)
@@ -1278,6 +1372,7 @@ namespace LabControlSetup
         private void RefreshStatus()
         {
             bool installed = File.Exists(ExePath);
+            installedNow = installed;
             bool config = File.Exists(ConfigPath);
             string state = ServiceState();
             bool running = installed && state == "RUNNING";
@@ -1285,21 +1380,21 @@ namespace LabControlSetup
             {
                 statusLabel.Text = "Running";
                 statusDotLabel.ForeColor = Color.FromArgb(74, 222, 128);
-                statusPill.BackColor = Color.FromArgb(20, 63, 52);
+                statusPill.FillColor = Color.FromArgb(20, 63, 52);
                 toolTip.SetToolTip(statusPill, "Installed - This PC is ready.");
             }
             else if (installed)
             {
                 statusLabel.Text = "Stopped";
                 statusDotLabel.ForeColor = Color.FromArgb(251, 191, 36);
-                statusPill.BackColor = Color.FromArgb(78, 52, 18);
+                statusPill.FillColor = Color.FromArgb(78, 52, 18);
                 toolTip.SetToolTip(statusPill, "Installed - Press Setup again to repair.");
             }
             else
             {
                 statusLabel.Text = "Not installed";
                 statusDotLabel.ForeColor = Color.FromArgb(147, 197, 253);
-                statusPill.BackColor = Color.FromArgb(30, 54, 88);
+                statusPill.FillColor = Color.FromArgb(30, 54, 88);
                 toolTip.SetToolTip(statusPill, "Press Install to set up this PC.");
             }
             installButton.Text = installed ? "Setup again" : "Install";
@@ -1448,17 +1543,12 @@ namespace LabControlSetup
         }
 
 
-        // ---------- current Master password gate ----------
-        // Once this PC is set up, the stored Master password and
-        // PIN/password are never shown anywhere in this installer:
-        // the boxes stay empty and empty means "keep current".
-        // Only Save changes asks for the CURRENT Master password
-        // first, so the stored secrets cannot be replaced without
-        // knowing it. Setup again, the header Update and
-        // Uninstall do not ask: administrator rights (UAC) are
-        // the gate there. Only the Master password's derived
-        // hash is stored, so the check compares hashes; the
-        // secret itself is never read back.
+        // ---------- PC sign-in gate ----------
+        // Setup again, Save changes and Uninstall ask for this PC's sign-in
+        // PIN/password. It is compared with the stored value (DPAPI,
+        // LocalMachine, the same scheme the agent uses). It is never shown
+        // or written anywhere; the boxes stay empty, and empty means
+        // "keep current".
         private string StoredTokenHash()
         {
             try
@@ -1475,95 +1565,159 @@ namespace LabControlSetup
             return null;
         }
 
-        private bool VerifyCurrentMasterPassword()
+        private string StoredPasswordEnc()
         {
-            // Repair a broken ACL BEFORE reading config: an
-            // unreadable config must never look like first setup
-            // (that bypassed the token gate and then failed with
-            // Access denied, reported 2027-01-01).
+            try
+            {
+                if (!File.Exists(ConfigPath)) return null;
+                foreach (string raw in File.ReadAllLines(ConfigPath))
+                {
+                    string line = raw.Trim();
+                    if (line.StartsWith("passwordenc="))
+                        return line.Substring(12).Trim();
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static string DecryptPassword(string encBase64)
+        {
+            byte[] entropy = Encoding.UTF8.GetBytes("LabControl-v1");
+            byte[] plain = ProtectedData.Unprotect(
+                Convert.FromBase64String(encBase64), entropy,
+                DataProtectionScope.LocalMachine);
+            return Encoding.UTF8.GetString(plain);
+        }
+
+        private static bool SameSecret(string typed, string stored)
+        {
+            byte[] a = Encoding.UTF8.GetBytes(typed);
+            byte[] b = Encoding.UTF8.GetBytes(stored);
+            if (a.Length != b.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            return diff == 0;
+        }
+
+        private bool VerifySignInSecret()
+        {
+            // Repair a broken ACL BEFORE reading config, so an unreadable
+            // config can never look like a first setup.
             if (Directory.Exists(Dir)) ResetAclTree();
-            string hash = StoredTokenHash();
-            if (string.IsNullOrEmpty(hash))
+            string enc = StoredPasswordEnc();
+            if (enc == null)
             {
                 if (File.Exists(ConfigPath))
                 {
                     MessageBox.Show(
-                        "The existing config in " + Dir +
-                        " could not be read even after repairing " +
-                        "its permissions. Nothing was changed. " +
-                        "Run this installer as administrator " +
-                        "and try again.",
+                        "The existing config in " + Dir + " could not be read. " +
+                        "Nothing was changed. Run this installer as administrator " +
+                        "and try again.\n\n" +
+                        "আগের সেটিং পড়া যায়নি। কিছু বদলানো হয়নি। অ্যাডমিন হিসেবে আবার চালান।",
                         "Lab Control PC Setup",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning);
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return false;
                 }
-                return true; // first setup
+                return true; // first setup: nothing to verify yet
             }
+            if (enc.Length == 0) return true; // no sign-in secret stored
+
+            string stored;
+            try { stored = DecryptPassword(enc); }
+            catch
+            {
+                MessageBox.Show(
+                    "The stored sign-in PIN/password could not be read. " +
+                    "Nothing was changed. Run this installer as administrator " +
+                    "and try again.\n\n" +
+                    "সংরক্ষিত PIN/পাসওয়ার্ড পড়া যায়নি। কিছু বদলানো হয়নি।",
+                    "Lab Control PC Setup",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+
             using (Form dlg = new Form())
             {
                 dlg.Text = "Lab Control PC Setup";
-                dlg.Width = 420;
-                dlg.Height = 196;
+                dlg.ClientSize = new Size(440, 212);
                 dlg.StartPosition = FormStartPosition.CenterParent;
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.MaximizeBox = false;
                 dlg.MinimizeBox = false;
-                dlg.Font = new Font("Segoe UI", 10f);
+                dlg.BackColor = PageBg;
+                dlg.Font = new Font("Segoe UI", 9.5f);
+
                 Label label = new Label();
-                label.Text = "This PC is already set up. Type the " +
-                    "current Master password to continue. " +
-                    "The stored Master password and PIN/password are never shown.";
-                label.Location = new Point(18, 14);
-                label.Width = 370;
-                label.Height = 52;
+                label.Text = "Type this PC's sign-in PIN or password (the one the lock screen asks for).\n" +
+                    "এই PC-র সাইন-ইন PIN বা পাসওয়ার্ড দিন (লক স্ক্রিনে যেটা চায়)।";
+                label.ForeColor = TextSecondary;
+                label.BackColor = Color.Transparent;
+                label.Location = new Point(20, 16);
+                label.Size = new Size(400, 54);
                 dlg.Controls.Add(label);
+
+                RoundedPanel frame = new RoundedPanel();
+                frame.FillColor = Color.White;
+                frame.BorderColor = InputBorder;
+                frame.DrawBorder = true;
+                frame.CornerRadius = 8;
+                frame.Location = new Point(20, 82);
+                frame.Size = new Size(350, 40);
+                dlg.Controls.Add(frame);
+
                 TextBox box = new TextBox();
-                box.Location = new Point(18, 72);
-                box.Width = 300;
+                box.BorderStyle = BorderStyle.None;
+                box.Font = new Font("Segoe UI", 10f);
+                box.BackColor = Color.White;
+                box.ForeColor = TextPrimary;
                 box.UseSystemPasswordChar = true;
-                dlg.Controls.Add(box);
+                box.Location = new Point(12, 11);
+                box.Width = 326;
+                frame.Controls.Add(box);
+
                 Button eye = IconButton(EyeIcon(false), "Show");
-                eye.Location = new Point(326, 70);
+                eye.Location = new Point(380, 90);
                 eye.Click += delegate
                 {
-                    box.UseSystemPasswordChar =
-                        !box.UseSystemPasswordChar;
+                    box.UseSystemPasswordChar = !box.UseSystemPasswordChar;
                     bool shown = !box.UseSystemPasswordChar;
                     eye.Image = EyeIcon(shown);
                     toolTip.SetToolTip(eye, shown ? "Hide" : "Show");
                 };
                 dlg.Controls.Add(eye);
-                Button ok = new Button();
-                ok.Text = "Continue";
-                ok.Location = new Point(196, 116);
-                ok.Width = 92;
-                ok.DialogResult = DialogResult.OK;
-                dlg.Controls.Add(ok);
-                Button cancel = new Button();
-                cancel.Text = "Cancel";
-                cancel.Location = new Point(296, 116);
-                cancel.Width = 92;
+
+                RoundedButton cancel = CreateStyledButton(
+                    "Cancel", Color.White, Color.FromArgb(241, 245, 249),
+                    Color.FromArgb(226, 232, 240), TextPrimary, InputBorder,
+                    Color.FromArgb(148, 163, 184), false);
                 cancel.DialogResult = DialogResult.Cancel;
+                cancel.CornerRadius = 10;
+                cancel.Size = new Size(120, 40);
+                cancel.Location = new Point(440 - 20 - 120, 156);
                 dlg.Controls.Add(cancel);
+
+                RoundedButton ok = CreateStyledButton(
+                    "Continue", BrandBlue, Color.FromArgb(58, 92, 142),
+                    Color.FromArgb(44, 72, 114), Color.White, BrandBlue,
+                    Color.FromArgb(58, 92, 142), false);
+                ok.DialogResult = DialogResult.OK;
+                ok.CornerRadius = 10;
+                ok.Size = new Size(120, 40);
+                ok.Location = new Point(cancel.Left - 12 - 120, 156);
+                dlg.Controls.Add(ok);
+
                 dlg.AcceptButton = ok;
                 dlg.CancelButton = cancel;
                 if (dlg.ShowDialog(this) != DialogResult.OK)
                     return false;
-                string typed = box.Text.Trim();
+                string typed = box.Text;
                 box.Text = "";
-                // Accept the easy passphrase as well as the token
-                // itself: both derive/check against the same hash.
-                bool verified = typed.Length > 0 &&
-                    (Sha256Hex(typed) == hash.ToLowerInvariant() ||
-                     (NormalizePassphrase(typed).Length >= 6 &&
-                      Sha256Hex(DeriveToken(typed)) ==
-                          hash.ToLowerInvariant()));
-                if (!verified)
+                if (typed.Length == 0 || !SameSecret(typed, stored))
                 {
                     MessageBox.Show(
-                        "The current Master password is not correct. " +
-                        "Nothing was changed.",
+                        "The sign-in PIN/password is not correct. Nothing was changed.\n\n" +
+                        "সাইন-ইন PIN/পাসওয়ার্ড ভুল। কিছু বদলানো হয়নি।",
                         "Lab Control PC Setup",
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return false;

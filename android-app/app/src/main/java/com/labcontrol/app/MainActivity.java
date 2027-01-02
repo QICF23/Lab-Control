@@ -132,7 +132,7 @@ public class MainActivity extends Activity {
     // agent-only release published there shows the update badge and
     // can be sent to the PCs without an app update. The PC still
     // verifies the RSA signature before installing anything.
-    static final String BUNDLED_AGENT_VERSION = "7.2.4";
+    static final String BUNDLED_AGENT_VERSION = "7.4.1";
     static final String LATEST_AGENT_URL =
             "https://raw.githubusercontent.com/QICF23/Lab-Control/main/updates/latest.json";
     // Newest agent version seen in latest.json (persisted), "" if none.
@@ -876,6 +876,7 @@ public class MainActivity extends Activity {
         // Leaving the app re-locks it.
         persistUiState();
         if (pinSet()) sessionUnlocked = false;
+        applySecureFlag();
     }
 
     void applySecureFlag() {
@@ -886,9 +887,13 @@ public class MainActivity extends Activity {
             return;
         }
         if (!uiAlive()) return;
-        // No FLAG_SECURE: screenshots inside the app must work. The lock
-        // gate overlay covers the screen whenever the app is re-entered.
-        getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        // FLAG_SECURE only while the PIN gate is up: no screenshot or
+        // app-switcher preview of the PC list while locked. Unlocked,
+        // screenshots work as before.
+        if (pinSet() && !sessionUnlocked)
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        else
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
     }
 
     // ---------- app lock (PIN) ----------
@@ -1017,6 +1022,7 @@ public class MainActivity extends Activity {
 
     // Full-screen gate shown instead of the main UI until the right PIN is entered.
     void showPinGate() {
+        applySecureFlag();
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
         v.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -1123,6 +1129,7 @@ public class MainActivity extends Activity {
 
     void unlockSession() {
         sessionUnlocked = true;
+        applySecureFlag();
         restoreHiddenDialogs();
         if (gateOverlay != null && gateOverlay.getParent() != null)
             ((ViewGroup) gateOverlay.getParent()).removeView(gateOverlay);
@@ -1369,11 +1376,11 @@ public class MainActivity extends Activity {
         hp.bottomMargin = dp(6);
         panel.addView(hairline, hp);
         String[] labels = {t("পিসি যোগ করুন", "Add a PC"), t("মাস্টার পাসওয়ার্ড", "Master password"), t("সময়সূচি", "Schedule"),
-                t("কার্যের ইতিহাস", "Action history"), t("সেটআপ নির্দেশিকা", "Setup guide"), t("পিসি সেটআপ ফাইল", "PC setup file"),
+                t("কার্যের ইতিহাস", "Action history"), t("সেটআপ নির্দেশিকা", "Setup guide"),
                 t("অ্যাপ লক", "App lock"), t("পিসি আপডেট", "PC update"),
                 t("ভাষা / Language", "ভাষা / Language")};
         int[] icons = {R.drawable.ic_plus, R.drawable.ic_key, R.drawable.ic_clock,
-                R.drawable.ic_history, R.drawable.ic_guide, R.drawable.ic_download,
+                R.drawable.ic_history, R.drawable.ic_guide,
                 R.drawable.ic_lock, R.drawable.ic_update, R.drawable.ic_language};
         for (int i = 0; i < labels.length; i++) {
             final int id = i + 1;
@@ -1389,7 +1396,7 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams llp = lp(-2, -2, 0);
             llp.leftMargin = dp(12);
             row.addView(label, llp);
-            if (id == 8) {
+            if (id == 7) {
                 int upd = updateAvailableCount();
                 if (upd > 0) {
                     TextView badge = text(String.valueOf(upd), 11, Color.WHITE, true);
@@ -1409,9 +1416,8 @@ public class MainActivity extends Activity {
                     else if (id == 3) scheduleDialog();
                     else if (id == 4) showHistory();
                     else if (id == 5) setupGuideDialog();
-                    else if (id == 6) pcSetupDialog();
-                    else if (id == 7) appLockDialog();
-                    else if (id == 8) pcUpdateDialog();
+                    else if (id == 6) appLockDialog();
+                    else if (id == 7) pcUpdateDialog();
                     else languageDialog();
                 }
             });
@@ -1434,6 +1440,19 @@ public class MainActivity extends Activity {
         footer.setPadding(dp(20), dp(10), dp(20), dp(4));
         footer.setLineSpacing(0, 1.2f);
         panel.addView(footer, lp(-1, -2, 0));
+        TextView privacy = text(t("গোপনীয়তা নীতি", "Privacy policy"), 13, ACCENT_TEXT, false);
+        privacy.setPadding(dp(20), dp(8), dp(20), dp(8));
+        privacy.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                            android.net.Uri.parse(PRIVACY_URL)));
+                } catch (Exception e) {
+                    toast(t("ব্রাউজার খুলতে পারেনি", "Could not open the browser"));
+                }
+            }
+        });
+        panel.addView(privacy, lp(-1, -2, 0));
         ScrollView menuScroll = new ScrollView(this);
         menuScroll.setBackgroundColor(SURFACE);
         menuScroll.addView(panel, new ViewGroup.LayoutParams(-1, -2));
@@ -1561,81 +1580,11 @@ public class MainActivity extends Activity {
     }
 
     static final String SETUP_PAGE = "https://qicf23.github.io/Lab-Control/setup/";
-
-    void pcSetupDialog() {
-        LinearLayout box = dialogBox();
-        TextView msg = text(t("পিসিতে agent বসানোর LabControlSetup.exe ফাইলটি ফোনে ডাউনলোড করে পিসিতে নিতে পারেন, ", "You can download LabControlSetup.exe for installing the agent on the PC to your phone and take it to the PC, ")
-                + t("অথবা লিংকটি কপি/শেয়ার করে সরাসরি পিসিতে পাঠাতে পারেন।", "or copy/share the link to send it straight to the PC."), 14, INK, false);
-        msg.setLineSpacing(0, 1.2f);
-        box.addView(msg);
-        TextView link = text(SETUP_PAGE, 14, ACCENT_TEXT, false);
-        box.addView(link, lpTop(-1, -2, 0, 12));
-        final AlertDialog dlg = new TrackedBuilder(this)
-                .setTitle(t("পিসি সেটআপ ফাইল", "PC setup file"))
-                .setView(box)
-                .create();
-        // Same three-button row style as the setup guide dialog.
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        String copyLabel = t("লিংক কপি", "Copy link");
-        String shareLabel = t("শেয়ার", "Share");
-        String dlLabel = t("ডাউনলোড", "Download");
-        Button copy = neutralButton(copyLabel, 0);
-        Button share = neutralButton(shareLabel, 0);
-        Button dl = softButton(dlLabel, 0);
-        Button[] btns = {copy, share, dl};
-        for (Button b : btns) {
-            b.setTextSize(12);
-            b.setSingleLine(true);
-            b.setPadding(dp(4), 0, dp(4), 0);
-        }
-        copy.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                copyToClipboard(t("সেটআপ লিংক", "Setup link"), SETUP_PAGE);
-                dismissSafe(dlg);
-            }
-        });
-        share.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                Intent send = new Intent(Intent.ACTION_SEND);
-                send.setType("text/plain");
-                send.putExtra(Intent.EXTRA_TEXT,
-                        t("Lab Control পিসি সেটআপ: ", "Lab Control PC setup: ") + SETUP_PAGE);
-                startActivity(Intent.createChooser(send, t("সেটআপ লিংক পাঠান", "Send setup link")));
-                dismissSafe(dlg);
-            }
-        });
-        dl.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { downloadPcSetup(); dismissSafe(dlg); }
-        });
-        btnRow.addView(copy, lp(0, ROW, 100));
-        LinearLayout.LayoutParams bp1 = lp(0, ROW, 80);
-        bp1.leftMargin = dp(6);
-        btnRow.addView(share, bp1);
-        LinearLayout.LayoutParams bp2 = lp(0, ROW, 110);
-        bp2.leftMargin = dp(6);
-        btnRow.addView(dl, bp2);
-        LinearLayout.LayoutParams brp = lpTop(-1, -2, 0, 16);
-        brp.bottomMargin = dp(4);
-        box.setPadding(dp(20), dp(6), dp(20), dp(18));
-        box.addView(btnRow, brp);
-        dlg.show();
-        trackDialog(dlg);
-        fitButtonRow(btns, new String[]{copyLabel, shareLabel, dlLabel}, 12f);
-    }
+    static final String PRIVACY_URL = "https://qicf23.github.io/Lab-Control/privacy/";
 
     // ---------- schedule (1): daily auto power-on/unlock and shutdown ----------
     void scheduleDialog() {
         LinearLayout box = dialogBox();
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
-            android.app.AlarmManager am =
-                    (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
-            if (am != null && !am.canScheduleExactAlarms()) {
-                TextView warn = text(t("অনুমতি নেই, সময়মতো নাও চলতে পারে।", "Alarm permission off. May run late."),
-                        12, WARN_TEXT, false);
-                box.addView(warn, lpTop(-1, -2, 0, 0));
-            }
-        }
         box.addView(scheduleBlock(t("সব চালু ও আনলক", "Turn on & unlock all"), "sched_on", 8, 0), lpTop(-1, -2, 0, 8));
         box.addView(scheduleBlock(t("সব বন্ধ", "Shut down all"), "sched_off", 17, 0), lpTop(-1, -2, 0, 10));
         box.addView(text(t("প্রতিদিন এই সময়ে চলবে • ফোন ও পিসি একই Wi-Fi-তে থাকতে হবে।",
@@ -1801,7 +1750,6 @@ public class MainActivity extends Activity {
                 paintSwitch.run();
                 prefs.edit().putBoolean(key + "_enabled", now).apply();
                 ScheduleReceiver.arm(MainActivity.this);
-                if (now) ensureExactAlarmPermission();
                 state.setText(now ? t("চালু আছে", "On") : t("বন্ধ আছে", "Off"));
                 state.setTextColor(now ? ACCENT_TEXT : MUTED);
             }
@@ -1863,20 +1811,6 @@ public class MainActivity extends Activity {
         prefs.edit().putString(key + "_days", sb.toString()).apply();
     }
 
-    void ensureExactAlarmPermission() {
-        if (android.os.Build.VERSION.SDK_INT < 31) return;
-        android.app.AlarmManager am =
-                (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
-        if (am != null && !am.canScheduleExactAlarms()) {
-            toast(t("ঠিক সময়ে কাজের জন্য Alarms অনুমতি দিন", "Allow the Alarms permission so it runs on time"));
-            try {
-                Intent i = new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                        android.net.Uri.parse("package:" + getPackageName()));
-                startActivity(i);
-            } catch (Exception ignored) {}
-        }
-    }
-
     // One setup-guide block: a numbered circle for the steps (null for
     // the plain sections), then the title and body beside it.
     View guideBlock(String number, String title, String bodyText) {
@@ -1927,7 +1861,7 @@ public class MainActivity extends Activity {
             + t("• পিসি অন করতে LAN কেবল লাগানো থাকা ভালো", "• A LAN cable should be connected to turn a PC on")));
         guide.addView(guideBlock(t("১", "1"),
             t("পিসিতে সেটআপ (প্রতিটি পিসিতে একবার)", "Set up the PC (once on each PC)"),
-            t("মেনু থেকে \"পিসি সেটআপ ফাইল\" ডাউনলোড করে LabControlSetup.exe ফাইলটি পিসিতে নিন। ", "From the menu, download the \"PC setup file\" and take LabControlSetup.exe to the PC. ")
+            t("এই নির্দেশিকার \"ফাইল ডাউনলোড\" চাপুন, তারপর LabControlSetup.exe ফাইলটি পিসিতে নিন। ", "Tap \"Download file\" in this guide, then take LabControlSetup.exe to the PC. ")
             + t("LabControlSetup.exe চালান। নীল সতর্কবার্তা (Windows protected your PC) এলে প্রথমে More info চাপুন, তারপর Run anyway বোতাম আসবে, সেটা চাপুন। এরপর Windows অনুমতি চাইলে Yes দিন। ", "Run LabControlSetup.exe. If the blue warning (Windows protected your PC) appears, first tap More info, then a Run anyway button will appear - tap that. Then choose Yes if Windows asks for permission. ")
             + t("নিজের পছন্দের Master password লিখুন (সব পিসি ও ফোনে একই), তারপর ওই পিসির সাইন-ইন PIN বা পাসওয়ার্ড দিয়ে Install চাপুন, ", "Type your own Master password (the same on every PC and the phone), then that PC's sign-in PIN or password and press Install, ")
             + t("লক স্ক্রিনে যেটা চায় ঠিক সেটাই। এই সেটআপ প্রতিটি পিসিতে একবারই করতে হবে; এরপরের সব আপডেট অ্যাপ থেকেই যাবে, exe আর চালাতে হবে না।", "exactly what the lock screen asks for. This setup is done only once on each PC; every later update comes from the app, so you never need to run the exe again.")));
@@ -1954,7 +1888,7 @@ public class MainActivity extends Activity {
             t("সমস্যা হলে", "If something goes wrong"),
             t("• পিসি পাওয়া যাচ্ছে না: পিসি চালু ও একই Wi-Fi-তে আছে কি না, agent চলছে কি না দেখুন\n", "• PC not found: check the PC is on, on the same Wi-Fi, and the agent is running\n")
             + t("• Password ভুল দেখালে: ফোন ও পিসিতে একই Master password লেখা হয়েছে কি না মিলিয়ে নিন\n", "• If it says the password is wrong: check the same Master password was typed on the phone and the PC\n")
-            + t("• আনলক না হলে: পিসির PIN/পাসওয়ার্ড বদলে থাকলে পিসিতে LabControlSetup.exe খুলে Save changes দিয়ে হালনাগাদ করুন\n", "• If it does not unlock: if the PC's PIN/password has changed, open LabControlSetup.exe on the PC and use Save changes to update it\n")
+            + t("• আনলক না হলে: পিসির PIN/পাসওয়ার্ড বদলে থাকলে পিসিতে LabControlSetup.exe খুলে \"Setup again\" চাপুন এবং নতুন PIN/পাসওয়ার্ড দিন\n", "• If it does not unlock: if the PC's PIN/password has changed, open LabControlSetup.exe on the PC, tap \"Setup again\" and enter the new PIN/password\n")
             + t("• পিসির IP বদলে গেলে আবার \"নেটওয়ার্কে পিসি খুঁজুন\" চাপুন, রাউটারে DHCP reservation করে রাখলে IP বদলাবে না", "• If a PC's IP changes, tap \"Find PCs on the network\" again; a DHCP reservation on the router keeps the IP fixed")));
         guide.addView(guideBlock(null,
             t("নিরাপত্তা", "Security"),
@@ -2095,8 +2029,8 @@ public class MainActivity extends Activity {
         final EditText passF = field(t("যেমন: amar lab pc 2027", "e.g. amar lab pc 2027"), true);
         box.addView(eyeRow(passF, t("password দেখুন", "Show password"),
                 t("password লুকান", "Hide password")), lpTop(-1, -2, 0, 6));
-        box.addView(text(t("সব পিসি ও ফোনে একই • কমপক্ষে ৬ অক্ষর।",
-                "Same on all PCs & phone • at least 6 characters."),
+        box.addView(text(t("সব পিসি ও ফোনে একই • কমপক্ষে ১০ অক্ষর।",
+                "Same on all PCs & phone • at least 10 characters."),
                 12, MUTED, false), lpTop(-1, -2, 0, 6));
 
         // Checkbox: when checked, saving also updates all PCs on this Wi-Fi
@@ -2148,8 +2082,8 @@ public class MainActivity extends Activity {
                     return;
                 }
                 final String phrase = normalizePassphrase(raw);
-                if (phrase.length() < 6) {
-                    toast(t("Password কমপক্ষে ৬ অক্ষর হতে হবে", "Password must be at least 6 characters"));
+                if (phrase.length() < 10) {
+                    toast(t("Password কমপক্ষে ১০ অক্ষর হতে হবে", "Password must be at least 10 characters"));
                     return;
                 }
                 final Button saveBtn = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -2210,9 +2144,9 @@ public class MainActivity extends Activity {
             toast(t("আগে বর্তমান password দিন", "Enter the current password first"));
             return;
         }
-        if (phrase.length() < 6) {
-            toast(t("নতুন password কমপক্ষে ৬ অক্ষর হতে হবে",
-                    "New password must be at least 6 characters"));
+        if (phrase.length() < 10) {
+            toast(t("নতুন password কমপক্ষে ১০ অক্ষর হতে হবে",
+                    "New password must be at least 10 characters"));
             return;
         }
         final List<Pc> targets = currentPcs();
@@ -2291,8 +2225,11 @@ public class MainActivity extends Activity {
     boolean changePasswordOnPc(Pc pc, String newToken) {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL("http://" + pc.ip + ":" + PORT
-                    + "/password/change");
+            String tk = token();
+            if (tk.isEmpty()) return false;
+            LanAuth.Nonce nz = nonceFor(pc.ip, pc.agentVersion);
+            if (nz.value == null && !nz.unsupported) return false;
+            URL url = new URL("http://" + pc.ip + ":" + PORT + "/password/change");
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(5000);
@@ -2300,9 +2237,20 @@ public class MainActivity extends Activity {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             JSONObject body = new JSONObject();
-            body.put("token", token());
-            body.put("newToken", newToken);
+            if (nz.unsupported) {
+                body.put("token", tk);
+                body.put("newToken", newToken);
+            } else {
+                // The new password is never sent in clear: it is XOR-ed
+                // with a key stream tied to the current token and to this
+                // one-time nonce. The request itself is signed.
+                byte[] enc = LanAuth.xorStream(LanAuth.keyFor(tk), nz.value,
+                        newToken.getBytes(Charset.forName("UTF-8")));
+                body.put("newTokenEnc", Base64.encodeToString(enc, Base64.NO_WRAP));
+            }
             byte[] bytes = body.toString().getBytes(Charset.forName("UTF-8"));
+            if (!nz.unsupported)
+                LanAuth.sign(conn, tk, "POST", "/password/change", nz.value, LanAuth.sha256Hex(bytes));
             OutputStream os = conn.getOutputStream();
             os.write(bytes);
             os.close();
@@ -2435,6 +2383,9 @@ public class MainActivity extends Activity {
             cachedToken = new String(c.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), "UTF-8").trim();
             return cachedToken;
         } catch (Exception e) {
+            // The Keystore could not open the saved Master password. Log it,
+            // so this is not mistaken for a wrong password.
+            android.util.Log.w("LabControl", "Master password unreadable", e);
             return "";
         }
     }
@@ -2893,6 +2844,16 @@ public class MainActivity extends Activity {
     String translateAgentMessage(String msg) {
         if (msg == null || msg.isEmpty() || !I18n.isEnglish(this)) return msg;
         String[][] exact = {
+            {"এই অ্যাপ পুরনো। Lab Control অ্যাপ আপডেট করুন।",
+             "This app is too old. Update the Lab Control app."},
+            {"সেশন শেষ হয়েছে। আবার চেষ্টা করুন।",
+             "Session expired. Try again."},
+            {"অনেক অনুরোধ। একটু পরে আবার চেষ্টা করুন।",
+             "Too many requests. Try again shortly."},
+            {"ফাইল পুরোপুরি পৌঁছায়নি বা বদলে গেছে। আবার চেষ্টা করুন।",
+             "The file did not arrive intact or changed. Try again."},
+            {"অনুরোধ ঠিক নয়। আবার চেষ্টা করুন।",
+             "Bad request. Try again."},
             {"টোকেন ভুল। মোবাইলে সঠিক টোকেন দিন।",
              "Wrong Master password. Enter the correct Master password on the phone."},
             {"Master password ভুল। মোবাইলে সঠিক Master password দিন।",
@@ -3146,6 +3107,16 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Auth style for one PC. A PC whose version is known to be older than
+    // 7.4.0 is spoken to with the old protocol without a probe; otherwise
+    // the agent is asked for a nonce, and 404 means an old agent.
+    LanAuth.Nonce nonceFor(String ip, String version) {
+        if (version != null && !version.isEmpty()
+                && compareVersions(version, LanAuth.MIN_MAC_VERSION) < 0)
+            return new LanAuth.Nonce(null, true);
+        return LanAuth.fetchNonce(ip, PORT, 3000);
+    }
+
     Result httpPost(String ip, String path, int timeoutMs) {
         return httpPost(ip, path, timeoutMs, null);
     }
@@ -3155,6 +3126,18 @@ public class MainActivity extends Activity {
         if (job != null && job.cancelled) { r.message = t("বাতিল করা হয়েছে", "Cancelled"); return r; }
         HttpURLConnection conn = null;
         try {
+            String tk = token();
+            if (tk.isEmpty()) {
+                r.message = t("Master password সংরক্ষিত নেই। মেনু থেকে আবার দিন।",
+                        "Master password is not saved. Enter it again from the menu.");
+                return r;
+            }
+            Pc authPc = findByIp(ip);
+            LanAuth.Nonce nz = nonceFor(ip, authPc == null ? "" : authPc.agentVersion);
+            if (nz.value == null && !nz.unsupported) {
+                r.message = t("সাড়া পাওয়া যাচ্ছে না", "No response");
+                return r;
+            }
             URL url = new URL("http://" + ip + ":" + PORT + path);
             conn = (HttpURLConnection) url.openConnection();
             if (job != null) job.conn = conn;
@@ -3164,8 +3147,10 @@ public class MainActivity extends Activity {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             JSONObject body = new JSONObject();
-            body.put("token", token());
+            if (nz.unsupported) body.put("token", tk);
             byte[] bytes = body.toString().getBytes(Charset.forName("UTF-8"));
+            if (!nz.unsupported)
+                LanAuth.sign(conn, tk, "POST", path, nz.value, LanAuth.sha256Hex(bytes));
             OutputStream os = conn.getOutputStream();
             os.write(bytes);
             os.close();
@@ -3276,10 +3261,16 @@ public class MainActivity extends Activity {
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("Connection", "close");
             JSONObject body = new JSONObject();
-            body.put("token", token());
+            String tk = token();
+            if (tk.isEmpty()) throw new java.io.IOException("no master password");
+            LanAuth.Nonce nz = nonceFor(pc.ip, pc.agentVersion);
+            if (nz.value == null && !nz.unsupported) throw new java.io.IOException("no response");
+            if (nz.unsupported) body.put("token", tk);
             if (name != null) body.put("name", name);
             if (dirPath != null) body.put("path", dirPath);
             byte[] bytes = body.toString().getBytes(Charset.forName("UTF-8"));
+            if (!nz.unsupported)
+                LanAuth.sign(conn, tk, "POST", path, nz.value, LanAuth.sha256Hex(bytes));
             conn.setFixedLengthStreamingMode(bytes.length);
             OutputStream os = conn.getOutputStream();
             os.write(bytes);
@@ -3566,10 +3557,17 @@ public class MainActivity extends Activity {
                     conn.setRequestProperty("Content-Type", "application/json");
                     conn.setRequestProperty("Connection", "close");
                     JSONObject body = new JSONObject();
-                    body.put("token", token());
+                    String dlTk = token();
+                    LanAuth.Nonce dlNz = nonceFor(pc.ip, pc.agentVersion);
+                    if (dlTk.isEmpty() || (dlNz.value == null && !dlNz.unsupported))
+                        throw new java.io.IOException("not reachable");
+                    if (dlNz.unsupported) body.put("token", dlTk);
                     body.put("name", rf.path);
                     byte[] bodyBytes = body.toString()
                             .getBytes(Charset.forName("UTF-8"));
+                    if (!dlNz.unsupported)
+                        LanAuth.sign(conn, dlTk, "POST", "/files/download", dlNz.value,
+                                LanAuth.sha256Hex(bodyBytes));
                     conn.setFixedLengthStreamingMode(bodyBytes.length);
                     OutputStream os = conn.getOutputStream();
                     os.write(bodyBytes);
@@ -3879,17 +3877,25 @@ public class MainActivity extends Activity {
         try {
             String enc = java.net.URLEncoder.encode(name, "UTF-8")
                     .replace("+", "%20");
-            conn = (HttpURLConnection) new URL("http://" + pc.ip + ":" + PORT
-                    + "/files/upload?name=" + enc)
-                    .openConnection();
+            String target = "/files/upload?name=" + enc;
+            String tk = token();
+            LanAuth.Nonce nz = nonceFor(pc.ip, pc.agentVersion);
+            if (tk.isEmpty() || (nz.value == null && !nz.unsupported))
+                return t("সাড়া পাওয়া যাচ্ছে না", "No response");
+            // The whole file is hashed before sending. The PC checks the
+            // received body against this hash and discards it on mismatch.
+            String fileHash = nz.unsupported ? "" : LanAuth.sha256HexFile(tmp);
+            conn = (HttpURLConnection) new URL("http://" + pc.ip + ":"
+                    + PORT + target).openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(120000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/octet-stream");
-            conn.setRequestProperty("X-LabControl-Token", token());
+            if (nz.unsupported) conn.setRequestProperty("X-LabControl-Token", tk);
+            else LanAuth.sign(conn, tk, "POST", target, nz.value, fileHash);
             conn.setRequestProperty("Connection", "close");
-            conn.setFixedLengthStreamingMode(size);
+            conn.setFixedLengthStreamingMode(size);            conn.setFixedLengthStreamingMode(size);
             OutputStream os = conn.getOutputStream();
             java.io.FileInputStream in = new java.io.FileInputStream(tmp);
             byte[] buf = new byte[65536];
@@ -4116,6 +4122,43 @@ public class MainActivity extends Activity {
             if (needsAgentUpdate(pc) && pc.status == 1
                     && safeToUpdateFromApp(pc)) out.add(pc);
         return out;
+    }
+
+    // The real reason an update file could not be fetched. Only a real
+    // connection failure gets the "check internet" text; a missing file
+    // (HTTP 404), a version mismatch or an empty file say so.
+    String updateFetchReason(String step, String version, Exception e) {
+        String msg = e.getMessage() == null ? "" : e.getMessage();
+        if (e instanceof java.net.UnknownHostException
+                || e instanceof java.net.ConnectException
+                || e instanceof java.net.NoRouteToHostException
+                || e instanceof java.net.SocketTimeoutException) {
+            return t("GitHub-এ পৌঁছানো যাচ্ছে না। ফোনের ইন্টারনেট দেখে আবার চেষ্টা করুন।",
+                    "Cannot reach GitHub. Check the phone's internet and try again.");
+        }
+        if (msg.startsWith("http 404")) {
+            return t("আপডেট ফাইল " + version + " GitHub-এ পাওয়া যায়নি (" + step
+                            + ", HTTP 404)। মালিককে জানান।",
+                    "Update file " + version + " was not found on GitHub ("
+                            + step + ", HTTP 404). Tell the owner.");
+        }
+        if (msg.startsWith("http ")) {
+            return t("GitHub আপডেট ফাইল দেয়নি (" + step + ", " + msg + ")।",
+                    "GitHub did not return the update file (" + step + ", " + msg + ").");
+        }
+        if (msg.startsWith("version mismatch")) {
+            String found = msg.substring(msg.indexOf(':') + 1).trim();
+            return t("GitHub-এর ফাইলে ভার্সন " + found + ", কিন্তু " + version
+                            + " দরকার। updates/latest.json ঠিক আছে কি না দেখুন।",
+                    "The file on GitHub is version " + found + " but " + version
+                            + " is needed. Check updates/latest.json.");
+        }
+        if (msg.equals("empty")) {
+            return t("আপডেট ফাইল (" + step + ") খালি।",
+                    "The update file (" + step + ") is empty.");
+        }
+        return t("আপডেট ফাইল নামানো যায়নি (" + step + "): " + msg,
+                "Could not download the update file (" + step + "): " + msg);
     }
 
     byte[] downloadBytes(String url, long maxBytes) throws Exception {
@@ -4352,10 +4395,12 @@ public class MainActivity extends Activity {
                 String signature = "";
                 String targetVersion = targetAgentVersion();
                 String downloadError = null;
+                String step = t("সোর্স ফাইল", "source file");
                 try {
                     String bust = "?t=" + System.currentTimeMillis();
                     source = downloadBytes(agentSourceUrl(targetVersion) + bust,
                             2L * 1024 * 1024);
+                    step = t("signature ফাইল", "signature file");
                     // The .sig file is base64; strip every whitespace
                     // character, because a newline inside an HTTP
                     // header value makes HttpURLConnection throw and
@@ -4364,19 +4409,15 @@ public class MainActivity extends Activity {
                             agentSignatureUrl(targetVersion) + bust, 8192),
                             Charset.forName("UTF-8"))
                             .replaceAll("\\s+", "");
+                    step = t("ভার্সন যাচাই", "version check");
                     String v = sourceAgentVersion(new String(source,
                             Charset.forName("UTF-8")));
                     if (!targetVersion.equals(v))
-                        throw new Exception("version mismatch");
+                        throw new Exception("version mismatch: " + v);
                     if (source.length == 0 || signature.isEmpty())
                         throw new Exception("empty");
                 } catch (Exception e) {
-                    String why = e.getMessage() == null ? ""
-                            : " (" + e.getMessage() + ")";
-                    downloadError = t(
-                            "আপডেট ফাইল নামানো যায়নি। ফোনে ইন্টারনেট আছে কি না দেখুন।",
-                            "Could not download the update. Check the phone has internet.")
-                            + why;
+                    downloadError = updateFetchReason(step, targetVersion, e);
                 }
                 int okCount = 0;
                 final List<String> lines = new ArrayList<String>();
@@ -4525,6 +4566,10 @@ public class MainActivity extends Activity {
             final TextView status, AtomicLong waitSince) {
         HttpURLConnection conn = null;
         try {
+            String tk = token();
+            LanAuth.Nonce nz = nonceFor(pc.ip, pc.agentVersion);
+            if (tk.isEmpty() || (nz.value == null && !nz.unsupported))
+                return t("সাড়া পাওয়া যাচ্ছে না", "No response");
             conn = (HttpURLConnection) new URL("http://" + pc.ip + ":"
                     + PORT + "/agent/update").openConnection();
             conn.setRequestMethod("POST");
@@ -4533,7 +4578,9 @@ public class MainActivity extends Activity {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type",
                     "application/octet-stream");
-            conn.setRequestProperty("X-LabControl-Token", token());
+            if (nz.unsupported) conn.setRequestProperty("X-LabControl-Token", tk);
+            else LanAuth.sign(conn, tk, "POST", "/agent/update", nz.value,
+                    LanAuth.sha256Hex(source));
             conn.setRequestProperty("X-LabControl-Signature", signature);
             conn.setRequestProperty("X-LabControl-Version",
                     targetVersion);

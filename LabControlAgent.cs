@@ -41,8 +41,8 @@ using System.ServiceProcess;
 using System.Text;
 using System.Threading;
 
-[assembly: AssemblyVersion("7.4.0.0")]
-[assembly: AssemblyFileVersion("7.4.0.0")]
+[assembly: AssemblyVersion("7.4.1.0")]
+[assembly: AssemblyFileVersion("7.4.1.0")]
 
 namespace LabControl
 {
@@ -1246,7 +1246,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "7.4.0";
+        internal const string AgentVersion = "7.4.1";
 
         private readonly Config cfg;
         private TcpListener listener;

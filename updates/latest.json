@@ -1,7 +1,7 @@
 {
-  "version": "7.4.0",
-  "source": "updates/7.4.0/LabControlAgent.cs",
-  "signature": "updates/7.4.0/LabControlAgent.cs.sig",
+  "version": "7.4.1",
+  "source": "updates/7.4.1/LabControlAgent.cs",
+  "signature": "updates/7.4.1/LabControlAgent.cs.sig",
   "installer": "LabControlSetup.exe",
   "installerSignature": "LabControlSetup.exe.sig"
 }
