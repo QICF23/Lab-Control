@@ -24,8 +24,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Lab Control PC Setup")]
 [assembly: AssemblyProduct("Lab Control")]
-[assembly: AssemblyVersion("7.2.4.0")]
-[assembly: AssemblyFileVersion("7.2.4.0")]
+[assembly: AssemblyVersion("7.4.0.0")]
+[assembly: AssemblyFileVersion("7.4.0.0")]
 
 namespace LabControlSetup
 {
@@ -219,7 +219,7 @@ namespace LabControlSetup
 
     internal class SetupForm : Form
     {
-        internal const string AgentVersion = "7.2.4";
+        internal const string AgentVersion = "7.4.0";
         private const string Dir = @"C:\ProgramData\LabControl";
         private static readonly string ExePath =
             Path.Combine(Dir, "LabControlAgent.exe");
@@ -2310,11 +2310,13 @@ namespace LabControlSetup
             bool hasConfig = File.Exists(ConfigPath);
             if (passphrase.Length > 0)
             {
-                if (passphrase.Length < 6)
+                if (passphrase.Length < 10)
                 {
                     ShowMessage("The Master password must be at " +
-                        "least 6 characters. A few easy words are " +
-                        "good, for example: amar lab pc 2027.",
+                        "least 10 characters. Use a phrase, for " +
+                        "example: amar lab pc 2027.\n\n" +
+                        "Master password কমপক্ষে ১০ অক্ষর হতে হবে। " +
+                        "যেমন: amar lab pc 2027",
                         MessageBoxIcon.Warning);
                     return false;
                 }

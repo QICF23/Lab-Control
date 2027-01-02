@@ -41,8 +41,8 @@ using System.ServiceProcess;
 using System.Text;
 using System.Threading;
 
-[assembly: AssemblyVersion("7.2.4.0")]
-[assembly: AssemblyFileVersion("7.2.4.0")]
+[assembly: AssemblyVersion("7.4.0.0")]
+[assembly: AssemblyFileVersion("7.4.0.0")]
 
 namespace LabControl
 {
@@ -52,6 +52,9 @@ namespace LabControl
         public string TokenHash = "";
         public string PasswordEnc = "";
         public string Path = "";
+        // 1 = also accept the old token-in-body protocol (phone app
+        // before 7.4.0). Turn to 0 once every phone is on 7.4.0+.
+        public bool LegacyToken = true;
 
         public static Config Load(string path)
         {
@@ -77,6 +80,7 @@ namespace LabControl
                 if (key == "port") { int p; if (int.TryParse(val, out p)) c.Port = p; }
                 else if (key == "tokenhash") c.TokenHash = val.ToLowerInvariant();
                 else if (key == "passwordenc") c.PasswordEnc = val;
+                else if (key == "legacytoken") c.LegacyToken = val != "0";
             }
             return c;
         }
@@ -119,6 +123,7 @@ namespace LabControl
             sb.AppendLine("port=" + Port);
             sb.AppendLine("tokenhash=" + TokenHash);
             sb.AppendLine("passwordenc=" + PasswordEnc);
+            sb.AppendLine("legacytoken=" + (LegacyToken ? "1" : "0"));
             string dir = System.IO.Path.GetDirectoryName(
                 System.IO.Path.GetFullPath(Path));
             bool protectedDir = AclGuard.IsProtectedDir(dir);
@@ -918,6 +923,15 @@ namespace LabControl
         internal static int Check(string remote, string token,
             string expectedHash, out int lockedSeconds)
         {
+            return Evaluate(remote, Crypto.TokenMatches(token, expectedHash),
+                out lockedSeconds);
+        }
+
+        // Lockout bookkeeping for one request whose credential check
+        // was already done by the caller.
+        internal static int Evaluate(string remote, bool matched,
+            out int lockedSeconds)
+        {
             lockedSeconds = 0;
             string key = string.IsNullOrEmpty(remote) ? "?" : remote;
             lock (Gate)
@@ -931,7 +945,7 @@ namespace LabControl
                 }
                 e.LastSeenUtc = DateTime.UtcNow;
                 DateTime now = DateTime.UtcNow;
-                if (Crypto.TokenMatches(token, expectedHash))
+                if (matched)
                 {
                     e.Failures = 0;
                     e.LockLevel = 0;
@@ -971,6 +985,46 @@ namespace LabControl
         }
     }
 
+    // One-time nonces for signed requests (protocol 7.4.0+). A nonce
+    // lives 30 seconds and is removed the first time it is used, so a
+    // captured request cannot be replayed.
+    internal static class LanNonces
+    {
+        private static readonly object Gate = new object();
+        private static readonly Dictionary<string, DateTime> Pending =
+            new Dictionary<string, DateTime>();
+
+        // Null when too many nonces are waiting (flood guard).
+        internal static string Issue()
+        {
+            byte[] b = new byte[16];
+            using (RandomNumberGenerator rng = RandomNumberGenerator.Create())
+                rng.GetBytes(b);
+            string n = Convert.ToBase64String(b);
+            lock (Gate)
+            {
+                DateTime now = DateTime.UtcNow;
+                foreach (string k in new List<string>(Pending.Keys))
+                    if (Pending[k] < now) Pending.Remove(k);
+                if (Pending.Count >= 256) return null;
+                Pending[n] = now.AddSeconds(30);
+            }
+            return n;
+        }
+
+        internal static bool Consume(string nonce)
+        {
+            if (string.IsNullOrEmpty(nonce)) return false;
+            lock (Gate)
+            {
+                DateTime exp;
+                if (!Pending.TryGetValue(nonce, out exp)) return false;
+                Pending.Remove(nonce);
+                return exp >= DateTime.UtcNow;
+            }
+        }
+    }
+
     internal static class Crypto
     {
         private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("LabControl-v1");
@@ -984,6 +1038,85 @@ namespace LabControl
                 foreach (byte b in hash) sb.Append(b.ToString("x2"));
                 return sb.ToString();
             }
+        }
+
+        internal static byte[] HexToBytes(string hex)
+        {
+            byte[] b = new byte[hex.Length / 2];
+            for (int i = 0; i < b.Length; i++)
+                b[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+            return b;
+        }
+
+        internal static string BytesToHex(byte[] data)
+        {
+            StringBuilder sb = new StringBuilder(data.Length * 2);
+            foreach (byte b in data) sb.Append(b.ToString("x2"));
+            return sb.ToString();
+        }
+
+        internal static string Sha256HexBytes(byte[] data)
+        {
+            using (SHA256 sha = SHA256.Create())
+                return BytesToHex(sha.ComputeHash(data));
+        }
+
+        internal static string Sha256FileHex(string path)
+        {
+            using (FileStream fs = File.OpenRead(path))
+            using (SHA256 sha = SHA256.Create())
+                return BytesToHex(sha.ComputeHash(fs));
+        }
+
+        internal static byte[] HmacSha256(byte[] key, string message)
+        {
+            using (HMACSHA256 h = new HMACSHA256(key))
+                return h.ComputeHash(Encoding.UTF8.GetBytes(message));
+        }
+
+        // The signed text. Every field is bound: the method, the exact
+        // request target (with query), the one-time nonce and the hash
+        // of the body.
+        internal static string MacPayload(string method, string target,
+            string nonce, string bodyHashHex)
+        {
+            return "LC1\n" + method + "\n" + target + "\n" + nonce +
+                "\n" + bodyHashHex;
+        }
+
+        // key = SHA-256(token) = the stored tokenhash (32 bytes).
+        internal static bool MacMatches(string tokenHashHex, string method,
+            string target, string nonce, string bodyHashHex, string macB64)
+        {
+            if (string.IsNullOrEmpty(tokenHashHex) ||
+                tokenHashHex.Length != 64) return false;
+            byte[] expect = HmacSha256(HexToBytes(tokenHashHex),
+                MacPayload(method, target, nonce, bodyHashHex));
+            byte[] got;
+            try { got = Convert.FromBase64String(macB64); }
+            catch { return false; }
+            if (got.Length != expect.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < got.Length; i++) diff |= got[i] ^ expect[i];
+            return diff == 0;
+        }
+
+        // XOR key stream from HMAC(key, nonce, counter). Used only to hide
+        // the NEW password inside /password/change; the body itself is
+        // already authenticated by the MAC.
+        internal static byte[] XorStream(byte[] key, string nonce, byte[] data)
+        {
+            byte[] output = new byte[data.Length];
+            int pos = 0;
+            for (int counter = 0; pos < data.Length; counter++)
+            {
+                byte[] block = HmacSha256(key, "LC1-ENC\n" + nonce + "\n" +
+                    counter.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture));
+                for (int i = 0; i < block.Length && pos < data.Length; i++, pos++)
+                    output[pos] = (byte)(data[pos] ^ block[i]);
+            }
+            return output;
         }
 
         public static bool TokenMatches(string supplied, string expectedHash)
@@ -1113,7 +1246,7 @@ namespace LabControl
 
     internal class AgentServer
     {
-        internal const string AgentVersion = "7.2.4";
+        internal const string AgentVersion = "7.4.0";
 
         private readonly Config cfg;
         private TcpListener listener;
@@ -1312,6 +1445,18 @@ namespace LabControl
                         return;
                     }
 
+                    if (method == "GET" && path == "/auth/nonce")
+                    {
+                        string issued = LanNonces.Issue();
+                        if (issued == null)
+                            SendJson(stream, 503, false,
+                                "অনেক অনুরোধ। একটু পরে আবার চেষ্টা করুন।");
+                        else
+                            Send(stream, 200, "application/json; charset=utf-8",
+                                "{\"ok\":true,\"nonce\":\"" + issued + "\"}");
+                        return;
+                    }
+
                     if (method == "GET" && (path == "/" || path == "/index.html"))
                     {
                         Send(stream, 200, "text/plain; charset=utf-8",
@@ -1322,8 +1467,11 @@ namespace LabControl
 
                     if (method == "POST" && IsActionPath(path))
                     {
-                        string token = ExtractToken(body);
-                        if (!CheckToken(stream, remote, token, path))
+                        string macNonce;
+                        if (!Authorize(stream, remote, path,
+                                path + (query.Length > 0 ? "?" + query : ""),
+                                method, headers, body, ExtractToken(body),
+                                out macNonce))
                             return;
 
                         if (path == "/status")
@@ -1351,8 +1499,27 @@ namespace LabControl
                             // and it takes effect immediately, so the
                             // owner can change the password on every
                             // PC from the phone in one go.
-                            string newToken = ExtractJsonString(body,
-                                "newToken");
+                            string newToken;
+                            if (macNonce != null &&
+                                body.IndexOf("newTokenEnc",
+                                    StringComparison.Ordinal) >= 0)
+                            {
+                                newToken = "";
+                                try
+                                {
+                                    byte[] enc = Convert.FromBase64String(
+                                        ExtractJsonString(body, "newTokenEnc"));
+                                    newToken = Encoding.UTF8.GetString(
+                                        Crypto.XorStream(
+                                            Crypto.HexToBytes(cfg.TokenHash),
+                                            macNonce, enc));
+                                }
+                                catch { newToken = ""; }
+                            }
+                            else
+                            {
+                                newToken = ExtractJsonString(body, "newToken");
+                            }
                             bool valid = newToken.Length >= 16 &&
                                 newToken.Length <= 128;
                             foreach (char ch in newToken)
@@ -1508,6 +1675,85 @@ namespace LabControl
 
         // Shared token check with per-IP lockout (TokenGuard).
         // Sends the 401 itself; true means the token was correct.
+        // Every authenticated request goes through here.
+        // 7.4.0+ phones send MAC headers and the token never crosses the
+        // network. Older phones send the token itself; that is accepted
+        // only while cfg.LegacyToken is on.
+        private bool Authorize(NetworkStream stream, string remote,
+            string path, string target, string method,
+            Dictionary<string, string> headers, string bodyText,
+            string legacyToken, out string usedNonce)
+        {
+            usedNonce = null;
+            string mac;
+            if (!headers.TryGetValue("x-lc-mac", out mac))
+            {
+                if (!cfg.LegacyToken)
+                {
+                    Log.Write("Rejected " + path + " from " + remote +
+                        " (legacy token turned off)");
+                    SendJson(stream, 401, false,
+                        "এই অ্যাপ পুরনো। Lab Control অ্যাপ আপডেট করুন।");
+                    return false;
+                }
+                return CheckToken(stream, remote, legacyToken, path);
+            }
+
+            string nonce, bodyHash;
+            if (!headers.TryGetValue("x-lc-nonce", out nonce) ||
+                !headers.TryGetValue("x-lc-body-sha256", out bodyHash) ||
+                string.IsNullOrEmpty(nonce))
+            {
+                Log.Write("Rejected " + path + " from " + remote +
+                    " (auth headers missing)");
+                SendJson(stream, 400, false,
+                    "অনুরোধ ঠিক নয়। আবার চেষ্টা করুন।");
+                return false;
+            }
+            // An expired or reused nonce is not a wrong password, so it
+            // does not count toward the lockout.
+            if (!LanNonces.Consume(nonce))
+            {
+                Log.Write("Rejected " + path + " from " + remote +
+                    " (nonce expired or reused)");
+                SendJson(stream, 401, false,
+                    "সেশন শেষ হয়েছে। আবার চেষ্টা করুন।");
+                return false;
+            }
+            usedNonce = nonce;
+            bodyHash = bodyHash.ToLowerInvariant();
+            bool bodyOk = bodyText == null ||
+                string.Equals(Crypto.Sha256Hex(bodyText), bodyHash,
+                    StringComparison.Ordinal);
+            bool matched = bodyOk && Crypto.MacMatches(cfg.TokenHash,
+                method, target, nonce, bodyHash, mac);
+
+            int lockedSeconds;
+            int result = TokenGuard.Evaluate(remote, matched,
+                out lockedSeconds);
+            if (result == TokenGuard.Ok)
+            {
+                tokenProved = true;
+                return true;
+            }
+            if (result == TokenGuard.Locked)
+            {
+                Log.Write("Rejected " + path + " from " + remote +
+                    " (token lockout, " + lockedSeconds + " s left)");
+                Thread.Sleep(1000);
+                SendJson(stream, 401, false,
+                    "অনেকবার ভুল Master password দেওয়া হয়েছে। " +
+                    lockedSeconds +
+                    " সেকেন্ড পরে আবার চেষ্টা করুন।");
+                return false;
+            }
+            Log.Write("Rejected " + path + " from " + remote + " (bad MAC)");
+            Thread.Sleep(1000);
+            SendJson(stream, 401, false,
+                "Master password ভুল। মোবাইলে সঠিক Master password দিন।");
+            return false;
+        }
+
         private bool CheckToken(NetworkStream stream, string remote,
             string token, string path)
         {
@@ -2468,8 +2714,14 @@ namespace LabControl
             string token;
             if (!headers.TryGetValue("x-labcontrol-token", out token))
                 token = "";
-            if (!CheckToken(stream, remote, token, "/agent/update"))
+            string updNonce;
+            if (!Authorize(stream, remote, "/agent/update", "/agent/update",
+                    "POST", headers, null, token, out updNonce))
                 return;
+            bool macUpdate = updNonce != null;
+            string updBodyHash = "";
+            if (macUpdate) headers.TryGetValue("x-lc-body-sha256",
+                out updBodyHash);
             string signature, claimedVersion;
             if (!headers.TryGetValue("x-labcontrol-signature",
                     out signature)) signature = "";
@@ -2511,6 +2763,17 @@ namespace LabControl
                 {
                     SendJson(stream, 400, false,
                         "আপডেট ফাইল পুরোপুরি পৌঁছায়নি, আবার চেষ্টা করুন।");
+                    return;
+                }
+                if (macUpdate && !string.Equals(
+                        Crypto.Sha256HexBytes(data),
+                        updBodyHash.ToLowerInvariant(),
+                        StringComparison.Ordinal))
+                {
+                    Log.Write("Agent update rejected from " + remote +
+                        ": body hash mismatch");
+                    SendJson(stream, 400, false,
+                        "আপডেট ফাইলটি ঠিক নয়। আবার চেষ্টা করুন।");
                     return;
                 }
                 string source = Encoding.UTF8.GetString(data);
@@ -3561,7 +3824,15 @@ namespace LabControl
             {
                 token = ExtractToken(body);
             }
-            if (!CheckToken(stream, remote, token, path)) return;
+            string fileNonce;
+            if (!Authorize(stream, remote, path,
+                    path + (query.Length > 0 ? "?" + query : ""), "POST",
+                    headers, path == "/files/upload" ? null : body, token,
+                    out fileNonce)) return;
+            bool macFile = fileNonce != null;
+            string fileBodyHash = "";
+            if (macFile) headers.TryGetValue("x-lc-body-sha256",
+                out fileBodyHash);
 
             if (path == "/files/list")
             {
@@ -3854,6 +4125,19 @@ namespace LabControl
                         try { File.Delete(tmp); } catch { }
                         SendJson(stream, 400, false,
                             "ফাইল পুরোপুরি পৌঁছায়নি, আবার চেষ্টা করুন।");
+                        return;
+                    }
+                    if (macFile && !string.Equals(
+                            Crypto.Sha256FileHex(tmp),
+                            fileBodyHash.ToLowerInvariant(),
+                            StringComparison.Ordinal))
+                    {
+                        unreadBodyBytes = 0;
+                        try { File.Delete(tmp); } catch { }
+                        Log.Write("File upload rejected from " + remote +
+                            ": body hash mismatch");
+                        SendJson(stream, 400, false,
+                            "ফাইল পুরোপুরি পৌঁছায়নি বা বদলে গেছে। আবার চেষ্টা করুন।");
                         return;
                     }
                     if (File.Exists(dest))
